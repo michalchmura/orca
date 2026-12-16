@@ -3,7 +3,10 @@ import type {
   AgentReadRetry
 } from '#shared/agent-conversations/agent-conversation-contracts'
 import type { AgentSessionTurnActivity } from '#shared/agent-session/agent-session-turn-activity-wire'
-import { agentChatEntryOf } from '../../../../../shared/agent-conversations/agent-chat-entries'
+import {
+  agentChatEntryOf,
+  agentReadEntryMeta
+} from '../../../../../shared/agent-conversations/agent-chat-entries'
 import {
   AGENT_SESSION_HISTORY_MAX_LIMIT,
   type AgentSessionLatestTurn
@@ -167,7 +170,13 @@ function entryOf(
 ): AgentReadEntry | null {
   const entry: AgentReadEntry | null =
     item.body.kind === 'status' && item.body.presentation === 'history-item-too-large'
-      ? { kind: 'message', role: 'system', text: String(item.body.text), shortened: true }
+      ? {
+          kind: 'message',
+          role: 'system',
+          text: String(item.body.text),
+          ...agentReadEntryMeta(item, 'system'),
+          shortened: true
+        }
       : agentChatEntryOf(item, waiting)
   if (!entry) {
     return null
@@ -181,6 +190,7 @@ function entryOf(
     kind: 'message',
     role: 'system',
     text: marker.kind === 'status' ? String(marker.text) : '',
+    ...agentReadEntryMeta(item, 'system'),
     shortened: true
   }
 }
