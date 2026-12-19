@@ -7,6 +7,15 @@ const { resolve } = require('node:path')
 for (const name of ['ORCA_MAC_RELEASE', 'ORCA_MAC_HOURLY', 'ORCA_MAC_ADHOC', 'CSC_LINK', 'CSC_NAME']) {
   if (process.env[name]) throw new Error(`${name} must not be set for an nq build`)
 }
+// Upstream's template check wants its eight server targets; this build ships three. Give the check
+// our list before upstream's config takes its copy of the function, so it still verifies each one.
+const TEMPLATE_TARGETS = ['linux-x64-glibc', 'linux-arm64-glibc', `darwin-${process.arch}`]
+const template = require(
+  resolve(process.cwd(), 'config/scripts/orcad-distribution/template/verify-packaged-orcad-template.cjs')
+)
+const verifyTemplate = template.verifyPackagedOrcadTemplate
+template.verifyPackagedOrcadTemplate = (resourcesDir) => verifyTemplate(resourcesDir, TEMPLATE_TARGETS)
+
 const upstream = require(resolve(process.cwd(), 'config/electron-builder.config.cjs'))
 if (upstream.appId !== 'com.stablyai.orca' || upstream.productName !== 'Orca') {
   throw new Error('Upstream changed its app id or name; the fork shares its data and keychain item by both')
