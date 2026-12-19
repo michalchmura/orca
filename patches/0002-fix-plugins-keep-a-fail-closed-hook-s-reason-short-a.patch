@@ -1,0 +1,92 @@
+From e139ab15beb9df60f5b0b8b9fae0eab7210189ff Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sat, 19 Dec 2026 10:15:02 +0000
+Subject: [PATCH 2/2] fix(plugins): keep a fail-closed hook's reason short and
+ stack-free
+
+A hook with onError: "deny" that throws used the worker's whole error text
+as the refusal reason. Paired clients saw the worker stack with host paths,
+and a launch veto's reason over the ledger cap replayed truncated. Keep the
+first line, capped at the 500 characters a plugin's own { deny } allows.
+The full text stays in the plugin log.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../plugins/workers/plugin-hook-chain.test.ts | 25 +++++++++++++++++++
+ .../plugins/workers/plugin-hook-chain.ts      | 14 ++++++++++-
+ 2 files changed, 38 insertions(+), 1 deletion(-)
+ create mode 100644 src/shared/plugins/workers/plugin-hook-chain.test.ts
+
+diff --git a/src/shared/plugins/workers/plugin-hook-chain.test.ts b/src/shared/plugins/workers/plugin-hook-chain.test.ts
+new file mode 100644
+index 00000000000..201f5c28531
+--- /dev/null
++++ b/src/shared/plugins/workers/plugin-hook-chain.test.ts
+@@ -0,0 +1,25 @@
++import { describe, expect, it } from 'vitest'
++import { runPluginHookChain } from './plugin-hook-chain'
++
++describe('runPluginHookChain fail-closed reason', () => {
++  it('keeps a throwing hook’s stack and overlong text out of the refusal', async () => {
++    const stack = `Error: ${'x'.repeat(7000)}\n    at handler (/home/host-user/.config/orca/plugins/p/index.js:1:1)`
++    const outcome = await runPluginHookChain({
++      event: 'agent.launch.before',
++      payload: {},
++      participants: ['local.guard'],
++      invoke: async () => {
++        throw new Error(stack)
++      },
++      log: () => {},
++      now: () => 0,
++      failsClosed: () => true
++    })
++    expect(outcome.kind).toBe('deny')
++    const reason = outcome.kind === 'deny' ? outcome.reason : ''
++    expect(reason.startsWith('local.guard failed and denies on error: Error: xxx')).toBe(true)
++    expect(reason).not.toContain('/home/host-user')
++    expect(reason).not.toContain('\n')
++    expect(reason.length).toBeLessThanOrEqual(500)
++  })
++})
+diff --git a/src/shared/plugins/workers/plugin-hook-chain.ts b/src/shared/plugins/workers/plugin-hook-chain.ts
+index ca16f52368b..d3e161ddc66 100644
+--- a/src/shared/plugins/workers/plugin-hook-chain.ts
++++ b/src/shared/plugins/workers/plugin-hook-chain.ts
+@@ -2,6 +2,7 @@ import type { PluginHookName } from '../contributions/plugin-hook-contribution'
+ import { PLUGIN_HOOK_SPECS } from '../events/plugin-hook-payloads'
+ import { isPluginJsonObject } from '../manifest/plugin-json-object'
+ import { pluginWorkerHookDecisionSchema } from './plugin-worker-hooks'
++import { sliceAtCodeUnitLimit } from '../../text/surrogate-safe-text-slice'
+ 
+ /** What the chain decided: Orca goes on with `payload`, or a plugin refused the action. */
+ export type PluginHookChainOutcome =
+@@ -29,6 +30,17 @@ function errorText(error: unknown): string {
+   return error instanceof Error ? error.message : String(error)
+ }
+ 
++/** Same cap as a plugin's own `{ deny }`; callers see only the first line, never a worker stack. */
++const FAIL_CLOSED_REASON_MAX_LENGTH = 500
++
++function failClosedReason(pluginKey: string, reason: string): string {
++  const firstLine = reason.split(/\r?\n/u, 1)[0]?.trim() || 'the hook failed'
++  const text = `${pluginKey} failed and denies on error: ${firstLine}`
++  return text.length > FAIL_CLOSED_REASON_MAX_LENGTH
++    ? `${sliceAtCodeUnitLimit(text, FAIL_CLOSED_REASON_MAX_LENGTH - 1)}…`
++    : text
++}
++
+ function withinDeadline<T>(work: Promise<T>, deadlineMs: number, what = 'timed out'): Promise<T> {
+   let timer: ReturnType<typeof setTimeout> | undefined
+   const deadline = new Promise<never>((_resolve, reject) => {
+@@ -85,7 +97,7 @@ export async function runPluginHookChain(
+         return {
+           kind: 'deny',
+           pluginKey,
+-          reason: `${pluginKey} failed and denies on error: ${reason}`
++          reason: failClosedReason(pluginKey, reason)
+         }
+       }
+       input.log(pluginKey, `hook ${event} skipped after ${elapsed()}ms: ${reason}`)
+-- 
+2.43.0
+

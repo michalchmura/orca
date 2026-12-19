@@ -1,0 +1,336 @@
+name: nq sync and release
+
+# Hourly: mirror upstream main, re-apply patches/ on the latest upstream release tag, build and
+# smoke the headless orca-server tarballs, and publish them as <upstream tag>-nq.<n>.
+# A conflict or failed check opens (or updates) one issue and releases nothing.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: Upstream release tag to build (blank = latest stable stablyai/orca release)
+        type: string
+        default: ''
+      rebuild:
+        description: Release again even when this tag and patch series are already released
+        type: boolean
+        default: false
+
+# One run at a time; a scheduled run waits for the one in flight instead of racing it.
+concurrency:
+  group: nq-sync-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: stablyai/orca
+  FAILURE_LABEL: nq-sync-failure
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      series: ${{ steps.plan.outputs.series }}
+      skip: ${{ steps.plan.outputs.skip }}
+      tests: ${{ steps.plan.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Pick the upstream release and the next fork version
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            # "Latest" is the newest stable desktop release; mobile pre-releases never are.
+            tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Upstream tag '$tag' is not a stable vX.Y.Z release"
+            exit 1
+          fi
+          series="$(cat patches/*.patch | sha256sum | cut -c1-16)"
+          tests="$(grep -h '^+++ b/' patches/*.patch | sed 's#^+++ b/##' | grep -E '\.test\.tsx?$' | sort -u | tr '\n' ' ')"
+          n=0
+          skip=false
+          while read -r existing; do
+            [ -n "$existing" ] || continue
+            k="${existing##*-nq.}"
+            if [ "$k" -gt "$n" ]; then n="$k"; fi
+            if gh release view "$existing" -R "$GITHUB_REPOSITORY" --json body -q .body | grep -qx "nq-series: $series"; then
+              [ "$REBUILD" = "true" ] || skip=true
+            fi
+          done < <(gh release list -R "$GITHUB_REPOSITORY" --limit 300 --json tagName -q '.[].tagName' | grep -E "^${tag//./\\.}-nq\.[0-9]+$" || true)
+          version="${tag}-nq.$((n + 1))"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "series=$series"
+            echo "skip=$skip"
+            echo "tests=$tests"
+          } >> "$GITHUB_OUTPUT"
+          echo "### Plan" >> "$GITHUB_STEP_SUMMARY"
+          echo "upstream \`$tag\`, patch series \`$series\`, next \`$version\`, skip=$skip" >> "$GITHUB_STEP_SUMMARY"
+
+  # Upstream main + patches: an early warning that the next release will conflict.
+  track-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: .nq
+          persist-credentials: false
+      - name: Mirror upstream main into this fork's main
+        env:
+          GH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          # Fast-forward only. GITHUB_TOKEN cannot push upstream workflow-file changes, so without
+          # NQ_PUSH_TOKEN this step warns instead of failing.
+          if ! out="$(gh api -X POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch=main 2>&1)"; then
+            echo "::warning::main mirror not updated (add an NQ_PUSH_TOKEN secret with contents+workflows): $out"
+          else
+            echo "$out"
+          fi
+      - name: Apply patches on upstream main
+        run: |
+          set -euo pipefail
+          git init -q src && cd src
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          git fetch -q --filter=blob:none --depth=50 upstream main
+          git checkout -q -B nq/main FETCH_HEAD
+          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way ../.nq/patches/*.patch
+          echo "nq/main = upstream main $(git rev-parse --short FETCH_HEAD) + $(ls ../.nq/patches/*.patch | wc -l) patches" >> "$GITHUB_STEP_SUMMARY"
+      - name: Push nq/main
+        env:
+          PUSH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PUSH_TOKEN:-}" ]; then
+            echo "::notice::NQ_PUSH_TOKEN not set; nq/main not pushed"
+            exit 0
+          fi
+          cd src
+          git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/main:refs/heads/nq/main
+      - name: Quarantine upstream workflows in this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Mirrored pushes to main register upstream workflows here; keep them off and cancel their runs.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate -q '.workflows[] | select(.state == "active") | select(.path != ".github/workflows/nq-sync-release.yml") | .id' |
+            while read -r id; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/disable" || true; done
+          gh run list -R "$GITHUB_REPOSITORY" --limit 100 --json databaseId,workflowName,status -q '.[] | select(.workflowName != "nq sync and release") | select(.status != "completed") | .databaseId' |
+            while read -r run; do gh run cancel -R "$GITHUB_REPOSITORY" "$run" || true; done
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      TARGET: linux-${{ matrix.arch }}-glibc
+    steps:
+      - name: Check out upstream ${{ needs.plan.outputs.tag }}
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.plan.outputs.tag }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: .nq
+          persist-credentials: false
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way .nq/patches/*.patch
+          git log --oneline -n "$(ls .nq/patches/*.patch | wc -l)"
+      - uses: ./.github/actions/install-node-dependencies
+      - name: Typecheck
+        run: pnpm tc:node
+      - name: Run the patch series' tests
+        if: needs.plan.outputs.tests != ''
+        run: pnpm test ${{ needs.plan.outputs.tests }} --maxWorkers=2
+      - uses: ./.github/actions/build-mobile-web-bundle
+      - name: Ensure Rust toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add "$(uname -m)-unknown-linux-musl" || true
+      - name: Build the orcad template
+        run: pnpm build:orcad-template --targets "$TARGET"
+      - name: Pack the tarball
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" node config/scripts/orcad-distribution/server-artifact/pack-orcad-server-artifact.mjs --template out/orcad-template --target "$TARGET" --expected-runtime node --out-dir out/orca-server
+          cat out/orca-server/*.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - name: Upstream smoke (start, pair, terminal)
+        run: node config/scripts/orcad-distribution/server-artifact/smoke-orcad-server-artifact.mjs --archive "out/orca-server/orca-server-linux-${{ matrix.arch }}.tar.gz"
+      - name: Plugin smoke (plugin service on orcad)
+        run: node .nq/scripts/nq-plugin-smoke.mjs --archive "out/orca-server/orca-server-linux-${{ matrix.arch }}.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: orca-server-linux-${{ matrix.arch }}
+          path: out/orca-server/orca-server-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: .nq
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: orca-server-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Record the patched source
+        id: source
+        env:
+          PUSH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git init -q src && cd src
+          git fetch -q --depth=1 "https://github.com/$UPSTREAM_REPO.git" "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q -B nq/release "$TAG"
+          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way ../.nq/patches/*.patch
+          echo "patched=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          target="$GITHUB_SHA"
+          if [ -n "${PUSH_TOKEN:-}" ] &&
+            git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/release:refs/heads/nq/release; then
+            target="$(git rev-parse HEAD)"
+          else
+            echo "::notice::nq/release not pushed (no NQ_PUSH_TOKEN); the release tag marks the automation commit"
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+      - name: Publish ${{ needs.plan.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SERIES: ${{ needs.plan.outputs.series }}
+          PATCHED: ${{ steps.source.outputs.patched }}
+          TARGET: ${{ steps.source.outputs.target }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum orca-server-linux-*.tar.gz > orca-server-sha256sums.txt
+          {
+            echo "Headless orca-server built from upstream [\`$TAG\`](https://github.com/$UPSTREAM_REPO/releases/tag/$TAG) plus this fork's patches/ (plugin host on orcad, stablyai/orca#54680)."
+            echo
+            echo "Patched source: \`$PATCHED\` (\`git am\` of [patches/](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/patches) on \`$TAG\`). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "Install on a host: see [README](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#pick-up-a-release)."
+            echo
+            echo '```'
+            cat orca-server-sha256sums.txt
+            echo '```'
+            echo
+            echo "nq-upstream: $TAG"
+            echo "nq-series: $SERIES"
+          } > notes.md
+          gh release create "$VERSION" -R "$GITHUB_REPOSITORY" --target "$TARGET" --title "$VERSION" --notes-file notes.md --latest \
+            orca-server-linux-x64.tar.gz orca-server-linux-arm64.tar.gz orca-server-sha256sums.txt
+          echo "Released [$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"
+
+  report-failure:
+    needs: [plan, track-main, build, publish]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Open or update the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --paginate \
+            -q '.jobs[] | select(.conclusion == "failure") | "- **\(.name)** → step: " + ([.steps[] | select(.conclusion == "failure") | .name] | join(", "))')"
+          log="$(gh run view "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" --log-failed 2>/dev/null | sed -E 's/^[^\t]*\t[^\t]*\t//' | grep -v '^\s*$' | tail -n 80 || true)"
+          {
+            echo "The hourly sync failed, so nothing was released. Upstream tag: \`${TAG:-unknown}\`. Run: $RUN_URL"
+            echo
+            echo "$failed"
+            echo
+            echo "<details><summary>Last 80 log lines of the failed steps</summary>"
+            echo
+            echo '```'
+            printf '%s\n' "$log" | cut -c1-400
+            echo '```'
+            echo "</details>"
+            echo
+            echo "A conflict in **Apply patches** means patches/ needs a rebase onto the new upstream; see README.md#updating-the-patches."
+          } > body.md
+          gh label create "$FAILURE_LABEL" -R "$GITHUB_REPOSITORY" --color B60205 --description 'nq sync/release failed' 2>/dev/null || true
+          issue="$(gh issue list -R "$GITHUB_REPOSITORY" --label "$FAILURE_LABEL" --state open --limit 1 --json number -q '.[0].number')"
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" -R "$GITHUB_REPOSITORY" --body-file body.md
+            gh issue comment "$issue" -R "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "nq sync: patches or checks fail on upstream" --label "$FAILURE_LABEL" --body-file body.md
+          fi
+
+  close-failure:
+    needs: [plan, track-main, build, publish]
+    if: success() || (needs.plan.result == 'success' && needs.track-main.result == 'success' && needs.build.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Close the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          for issue in $(gh issue list -R "$GITHUB_REPOSITORY" --label "$FAILURE_LABEL" --state open --json number -q '.[].number'); do
+            gh issue close "$issue" -R "$GITHUB_REPOSITORY" --comment "Green again: $RUN_URL"
+          done

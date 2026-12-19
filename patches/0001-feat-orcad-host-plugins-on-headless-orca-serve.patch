@@ -1,0 +1,998 @@
+From 4c3472f5b67754d7035b813efbfcfa891f9a1772 Mon Sep 17 00:00:00 2001
+From: chuck <cblasek@gmail.com>
+Date: Sat, 19 Dec 2026 10:15:01 +0000
+Subject: [PATCH 1/2] feat(orcad): host plugins on headless orca serve
+
+Squash of stablyai/orca#54680 (CBlasek, feat/orcad-plugin-host @ b7cf53b448f),
+ported onto current main:
+
+- orcad-plugin-host uses main's createOfficialMarketplaceSeedRequester,
+  createPluginEditorTypographySource/watchPluginEditorTypography,
+  isPluginSystemEffectivelyEnabled and the WatchTeamPluginPolicyOptions
+  shape (initialRefresh + onPolicyChanged), and unbinds every slot it
+  sets on cleanup, as desktop's rollbacks do.
+- team-plugin-policy-reconciliation drops its electron import; desktop
+  passes the window broadcast as onRequiredPluginFailuresChanged.
+- Desktop frame RPC services move to register-plugin-image-protocol.ts,
+  where main now calls bindPluginRpcServices.
+- plugin-host-entry.js is listed next to main's new
+  browser-cookie-source-sites worker entry.
+
+Refs: https://github.com/stablyai/orca/pull/54680
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../server-bundle/orcad-entry-build.mjs       |   4 +-
+ .../orcad/host-runtime/orcad-plugin-host.ts   | 230 ++++++++++++++++++
+ .../host-runtime/orcad-runtime-attachments.ts |   4 +
+ .../events/plugin-worktree-lifecycle-event.ts |  37 +++
+ .../plugins/hooks/plugin-hook-dispatch.ts     |   9 +
+ .../plugins/plugin-service-store-options.ts   |  34 +++
+ .../storage/plugin-secrets-store.test.ts      |  29 ++-
+ .../plugins/storage/plugin-secrets-store.ts   |  38 +--
+ .../host-api/plugin-host-service-bindings.ts  |   2 +-
+ .../agent-launch-execution-outcome.ts         |   9 +-
+ .../agent-launch/agent-launch-failure-code.ts |  11 +
+ .../agent-launch-veto-replay.test.ts          |  51 ++++
+ .../runtime/rpc/responses/rpc-response.ts     |   2 +
+ .../lazy-plugin-marketplace-services.ts       |  12 +-
+ .../plugin-startup/main-process-plugin-rpc.ts |  21 +-
+ .../plugin-startup/main-process-plugins.ts    |  10 +-
+ .../plugin-startup-background-tasks.ts        |   2 +-
+ .../register-plugin-image-protocol.ts         |  23 +-
+ .../team-plugin-policy-reconciliation.ts      |  10 +-
+ .../pty-startup/main-process-pty-startup.ts   |  30 +--
+ .../orcad-distribution/orcad-artifacts.ts     |   2 +
+ .../orcad-standalone-artifacts.ts             |   1 +
+ 22 files changed, 502 insertions(+), 69 deletions(-)
+ create mode 100644 src/main/orcad/host-runtime/orcad-plugin-host.ts
+ create mode 100644 src/main/plugins/events/plugin-worktree-lifecycle-event.ts
+ create mode 100644 src/main/plugins/plugin-service-store-options.ts
+ create mode 100644 src/main/runtime/rpc/methods/agent-launch/agent-launch-veto-replay.test.ts
+
+diff --git a/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs b/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
+index f676bec0fa7..fdaeaa4ea5b 100644
+--- a/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
++++ b/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
+@@ -58,7 +58,9 @@ export const ORCAD_CHILD_ENTRY_POINTS = {
+   computerSidecar: 'src/main/computer/computer-sidecar.ts',
+   googlePdfText: 'src/main/google/google-pdf-text-worker-entry.ts',
+   cookieSourceSites:
+-    'src/main/browser/cookies/sources/source-sites/browser-cookie-source-sites-worker-entry.ts'
++    'src/main/browser/cookies/sources/source-sites/browser-cookie-source-sites-worker-entry.ts',
++  // Forked per plugin worker; orcad runs plugins like the desktop main process.
++  pluginHost: 'src/main/plugins/workers/plugin-host-entry.ts'
+ }
+ 
+ /** Each child ships flat beside orcad.js under its source basename; the runtime resolvers look there. */
+diff --git a/src/main/orcad/host-runtime/orcad-plugin-host.ts b/src/main/orcad/host-runtime/orcad-plugin-host.ts
+new file mode 100644
+index 00000000000..1b63b4007c9
+--- /dev/null
++++ b/src/main/orcad/host-runtime/orcad-plugin-host.ts
+@@ -0,0 +1,230 @@
++import { join } from 'node:path'
++import type { Store } from '../../persistence/loading-store/store'
++import type { BackendServiceCleanup } from '../../backend/service-composition'
++import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
++import type { AgentHookServer } from '../../agent-hooks/server/agent-hook-server'
++import { getAppEnvironment } from '../../../shared/app-lifecycle/app-environment'
++import { pluginHostVersion } from '../../../shared/plugins/installation/plugin-host-version'
++import { defaultOrcadAppVersion } from '../updates/orcad-remote-updater-eligibility'
++import { PluginService } from '../../plugins/plugin-service'
++import { PluginKillListService } from '../../plugins/catalog/plugin-kill-list-service'
++import { PluginImageCache } from '../../plugins/media/plugin-image-cache'
++import { getPluginsDataDir } from '../../plugins/discovery/plugin-discovery'
++import { findTeamPluginBlock } from '../../plugins/installation/plugin-team-install-policy'
++import { pluginServiceStoreOptions } from '../../plugins/plugin-service-store-options'
++import {
++  createPluginEditorTypographySource,
++  watchPluginEditorTypography
++} from '../../plugins/appearance/plugin-editor-typography'
++import {
++  bindPluginRuntime,
++  createPluginAgentStatusForwarder,
++  watchPluginWorkspaceContext
++} from '../../plugins/runtime/plugin-runtime-binding'
++import { setPluginHookRunner } from '../../plugins/hooks/plugin-hook-dispatch'
++import { projectPluginAgentStatusChangedPayload } from '../../plugins/events/plugin-agent-status-event'
++import { emitPluginWorktreeLifecycle } from '../../plugins/events/plugin-worktree-lifecycle-event'
++import {
++  currentWorkerEntryLayout,
++  resolveWorkerThreadEntryPath
++} from '../../worker-threads/worker-thread-entry-path'
++import {
++  createLazyPluginMarketplaceServicesLoader,
++  type PluginMarketplaceServicesHost
++} from '../../startup/plugin-startup/lazy-plugin-marketplace-services'
++import { createOfficialMarketplaceSeedRequester } from '../../startup/plugin-startup/plugin-startup-background-tasks'
++import { isPluginSystemEffectivelyEnabled } from '../../startup/plugin-startup/idle-plugin-inventory'
++import { bindPluginRpcServices } from '../../startup/plugin-startup/main-process-plugin-rpc'
++import {
++  teamPluginPolicySnapshot,
++  watchTeamPluginPolicy
++} from '../../startup/plugin-startup/team-plugin-policy-reconciliation'
++import {
++  setPluginInstallServicesForRpc,
++  setPluginServiceForRpc
++} from '../../runtime/rpc/methods/plugins/plugin-rpc-slots'
++
++// Like desktop: catalog fetches and team policy must not compete with startup.
++const PLUGIN_MARKETPLACE_STARTUP_DELAY_MS = 15_000
++
++/** Plugins on headless `orca serve`: desktop's hooks, events and RPC, minus windows and panels. */
++export async function startOrcadPluginHost(input: {
++  runtime: OrcaRuntimeService
++  store: Store
++  agentHookServer: AgentHookServer
++  userDataPath: string
++  registerCleanup: (cleanup: BackendServiceCleanup) => void
++}): Promise<PluginService> {
++  const { runtime, store, agentHookServer, userDataPath, registerCleanup } = input
++  const app = getAppEnvironment()
++  // The shipped app's version, as desktop checks it; app.getVersion() is the server slot's.
++  const hostVersion = pluginHostVersion(defaultOrcadAppVersion())
++  const pluginsDataDir = getPluginsDataDir(userDataPath)
++  const pluginSystemEnabled = (): boolean => isPluginSystemEffectivelyEnabled(store.getSettings())
++  const killList = new PluginKillListService({ pluginsDataDir })
++  const host: PluginMarketplaceServicesHost = {
++    pluginService: null,
++    pluginKillListService: killList,
++    pluginMarketplaceService: null,
++    pluginMarketplaceInstaller: null,
++    ensurePluginMarketplaceServices: null
++  }
++  // As on desktop, cached revocations load before any discovery path (startup, settings, policy).
++  await killList
++    .initialize()
++    .catch((error) => console.warn('[plugins] failed to load plugin safety list:', error))
++  const getPluginBlock = (key: string) => killList.find(key) ?? findTeamPluginBlock(key)
++  const ensureMarketplaceServices = createLazyPluginMarketplaceServicesLoader({
++    core: host,
++    store,
++    pluginsDataDir,
++    userDataPath,
++    hostVersion,
++    imageCache: new PluginImageCache(join(pluginsDataDir, 'image-cache')),
++    getPluginBlock
++  })
++  host.ensurePluginMarketplaceServices = ensureMarketplaceServices
++  const requestCatalogSeed = createOfficialMarketplaceSeedRequester({
++    core: host,
++    store,
++    ensureMarketplaceServices
++  })
++  const service = new PluginService({
++    userDataPath,
++    hostVersion,
++    ...pluginServiceStoreOptions(store),
++    getPluginKillListEntry: getPluginBlock,
++    // Plain Node forks the worker host from beside this bundle, like orcad's other workers.
++    hostEntryPath: resolveWorkerThreadEntryPath(
++      currentWorkerEntryLayout(__dirname),
++      'plugin-host-entry.js'
++    ),
++    editorTypography: createPluginEditorTypographySource(store)
++  })
++  host.pluginService = service
++
++  const cleanups: (() => void)[] = []
++  cleanups.push(watchPluginEditorTypography({ store, events: () => service }))
++  cleanups.push(
++    killList.onChanged(() => {
++      void service
++        .reconcileActivationState()
++        .catch((error) =>
++          console.warn('[plugins] failed to apply plugin safety-list refresh:', error)
++        )
++    })
++  )
++  const syncKillList = (enabled: boolean): void => {
++    // Packaged only, as on desktop: dev and e2e runs must not reach the network unasked.
++    if (!app.isPackaged()) {
++      return
++    }
++    if (enabled) {
++      void killList
++        .refresh()
++        .catch((error) =>
++          console.warn('[plugins] failed to refresh plugin safety list; using cached state:', error)
++        )
++    }
++    killList.syncPeriodicRefresh(enabled)
++  }
++  let effectivelyEnabled = pluginSystemEnabled()
++  const syncEffectiveEnablement = (): void => {
++    const enabled = pluginSystemEnabled()
++    if (enabled === effectivelyEnabled) {
++      return
++    }
++    effectivelyEnabled = enabled
++    syncKillList(enabled)
++    if (enabled) {
++      requestCatalogSeed()
++    }
++  }
++  cleanups.push(
++    store.onSettingsChanged((updates) => {
++      if (updates.pluginSystemEnabled !== undefined) {
++        syncEffectiveEnablement()
++      }
++      if ('pluginSystemEnabled' in updates || 'devPluginPaths' in updates) {
++        void service.refresh().catch((error) => {
++          console.warn('[plugins] failed to apply plugin settings change:', error)
++        })
++      }
++    })
++  )
++
++  cleanups.push(() => setPluginHookRunner(null))
++  const delegate = bindPluginRuntime(service, runtime, agentHookServer, undefined, undefined, (c) =>
++    cleanups.push(c)
++  )
++  cleanups.push(() => {
++    setPluginServiceForRpc(null)
++    setPluginInstallServicesForRpc(null)
++  })
++  bindPluginRpcServices(store, service, ensureMarketplaceServices)
++  const forwardAgentStatus = createPluginAgentStatusForwarder(delegate, service)
++  cleanups.push(
++    agentHookServer.subscribeEnrichedStatus((enriched) =>
++      forwardAgentStatus(
++        () => projectPluginAgentStatusChangedPayload(enriched, store),
++        enriched.terminalHandle
++      )
++    )
++  )
++  cleanups.push(
++    watchPluginWorkspaceContext({
++      delegate,
++      events: service,
++      onSessionWritten: (listener) => store.onWorkspaceSessionWritten(listener),
++      onStateWritten: (listener) => store.onStateWritten(listener)
++    })
++  )
++  cleanups.push(runtime.onWorktreeLifecycle((event) => emitPluginWorktreeLifecycle(service, event)))
++
++  // Hook dispatch reads discovery's result, so the host is not ready (and no launch starts) before it.
++  const initialPolicySnapshot = teamPluginPolicySnapshot()
++  const initialRefresh = service.initialize()
++  const initialRefreshScanId = service.getLatestEnqueuedScanId()
++  await initialRefresh.catch((error) =>
++    console.warn('[plugins] failed to initialize plugin service:', error)
++  )
++  syncKillList(effectivelyEnabled)
++  // No windows to notify of required-plugin failures; `orca plugin list` reads them.
++  cleanups.push(
++    watchTeamPluginPolicy(
++      service,
++      ensureMarketplaceServices,
++      PLUGIN_MARKETPLACE_STARTUP_DELAY_MS,
++      store,
++      {
++        initialRefresh: {
++          snapshot: initialPolicySnapshot,
++          scanId: initialRefreshScanId,
++          promise: initialRefresh
++        },
++        onPolicyChanged: syncEffectiveEnablement
++      }
++    )
++  )
++
++  const catalogSeedTimer = setTimeout(() => {
++    if (effectivelyEnabled) {
++      requestCatalogSeed()
++    }
++  }, PLUGIN_MARKETPLACE_STARTUP_DELAY_MS)
++  catalogSeedTimer.unref?.()
++
++  registerCleanup(async () => {
++    clearTimeout(catalogSeedTimer)
++    for (const undo of cleanups.toReversed()) {
++      try {
++        undo()
++      } catch (error) {
++        console.warn('[plugins] failed to release a plugin host binding:', error)
++      }
++    }
++    killList.dispose()
++    await service.dispose()
++  })
++  return service
++}
+diff --git a/src/main/orcad/host-runtime/orcad-runtime-attachments.ts b/src/main/orcad/host-runtime/orcad-runtime-attachments.ts
+index dbeef8f4887..7558669fc15 100644
+--- a/src/main/orcad/host-runtime/orcad-runtime-attachments.ts
++++ b/src/main/orcad/host-runtime/orcad-runtime-attachments.ts
+@@ -78,6 +78,10 @@ export async function attachOrcadRuntimeServices(args: {
+   const { watchRemovedRuntimeEnvironmentTransports } =
+     await import('../../ipc/runtime-environments/catalog/runtime-environment-removed-transports')
+   registerCleanup(watchRemovedRuntimeEnvironmentTransports(userDataPath))
++  // The caller registers PTYs next: no launch may start before plugin discovery settles.
++  const { startOrcadPluginHost } = await import('./orcad-plugin-host')
++  const { agentHookServer } = await import('../../agent-hooks/server/agent-hook-server')
++  await startOrcadPluginHost({ runtime, store, agentHookServer, userDataPath, registerCleanup })
+   return relay
+ }
+ 
+diff --git a/src/main/plugins/events/plugin-worktree-lifecycle-event.ts b/src/main/plugins/events/plugin-worktree-lifecycle-event.ts
+new file mode 100644
+index 00000000000..88bebbdb7a1
+--- /dev/null
++++ b/src/main/plugins/events/plugin-worktree-lifecycle-event.ts
+@@ -0,0 +1,37 @@
++import { parseWorkspaceKey } from '../../../shared/workspace/identity/workspace-scope'
++import { shortPluginBranchName } from '../../../shared/plugins/events/plugin-events'
++import type { RuntimeWorktreeLifecycleEvent } from '../../runtime/workspaces/lifecycle/worktree-lifecycle-event'
++import { notifyWorkspaceCreatedPluginHook } from '../hooks/workspace-create-plugin-hook'
++import { pluginListedWorkspaceId } from '../workers/host-api/plugin-workspace-projection'
++import type { PluginService } from '../plugin-service'
++
++/** `workspace.create.after` and `workspace.created`/`.removed` for the desktop and orcad hosts. */
++export function emitPluginWorktreeLifecycle(
++  pluginService: Pick<PluginService, 'emitEvent'> | null | undefined,
++  event: RuntimeWorktreeLifecycleEvent
++): void {
++  const folder = parseWorkspaceKey(event.worktreeId)?.type === 'folder'
++  if (event.kind === 'created') {
++    notifyWorkspaceCreatedPluginHook({ ...event, folder })
++  }
++  // Public worktree events retain their Git-only scope.
++  if (folder) {
++    return
++  }
++  const workspaceListId = pluginListedWorkspaceId({
++    id: event.worktreeId,
++    identityKey: event.identityKey
++  })
++  const identity = {
++    workspaceId: event.worktreeId,
++    ...(workspaceListId ? { workspaceListId } : {}),
++    kind: 'worktree',
++    path: event.path
++  }
++  pluginService?.emitEvent(
++    event.kind === 'created' ? 'workspace.created' : 'workspace.removed',
++    event.kind === 'created'
++      ? { ...identity, branch: shortPluginBranchName(event.branch) }
++      : identity
++  )
++}
+diff --git a/src/main/plugins/hooks/plugin-hook-dispatch.ts b/src/main/plugins/hooks/plugin-hook-dispatch.ts
+index 994b9d58818..9861b558e02 100644
+--- a/src/main/plugins/hooks/plugin-hook-dispatch.ts
++++ b/src/main/plugins/hooks/plugin-hook-dispatch.ts
+@@ -1,5 +1,6 @@
+ import type { z } from 'zod'
+ import {
++  isPluginHookName,
+   PLUGIN_HOOK_DENIED_CODE,
+   type PluginHookName
+ } from '../../../shared/plugins/contributions/plugin-hook-contribution'
+@@ -43,6 +44,14 @@ export class PluginHookDeniedError extends Error {
+     this.name = 'PluginHookDeniedError'
+     this.data = { event, pluginKey, reason }
+   }
++
++  /** Rebuilds a recorded denial from its message, the form a replayed refusal keeps. */
++  static fromMessage(message: string): PluginHookDeniedError | null {
++    const match = /^(\S+) denied by plugin (\S+): ([\s\S]*)$/.exec(message)
++    return match && isPluginHookName(match[1])
++      ? new PluginHookDeniedError(match[1], match[2], match[3])
++      : null
++  }
+ }
+ 
+ /** The payload Orca should act on; throws {@link PluginHookDeniedError} when a plugin refuses. */
+diff --git a/src/main/plugins/plugin-service-store-options.ts b/src/main/plugins/plugin-service-store-options.ts
+new file mode 100644
+index 00000000000..42deb321f4c
+--- /dev/null
++++ b/src/main/plugins/plugin-service-store-options.ts
+@@ -0,0 +1,34 @@
++import type { Store } from '../persistence/loading-store/store'
++import {
++  normalizePluginConsents,
++  normalizePluginIdList
++} from '../../shared/plugins/approval/plugin-consent-state'
++import { getActiveTeamCapabilities } from '../orca-profiles/cloud-auth/active-team-capabilities'
++import { getCatalogManagingTeams } from './catalog/plugin-marketplace-team-policy'
++import { getRequiredTeamPlugins } from './installation/plugin-team-install-policy'
++import { isPluginSystemEffectivelyEnabled } from '../startup/plugin-startup/idle-plugin-inventory'
++import type { PluginServiceOptions } from './plugin-service-options'
++
++export type PluginServiceStoreOptions = Pick<
++  PluginServiceOptions,
++  | 'isPluginSystemEnabled'
++  | 'getDisabledPlugins'
++  | 'getRequiredPlugins'
++  | 'getCatalogManagingTeams'
++  | 'getPluginConsents'
++  | 'getDevPluginPaths'
++>
++
++/** The PluginService options read from settings and team policy, as desktop builds them. */
++export function pluginServiceStoreOptions(store: Store): PluginServiceStoreOptions {
++  return {
++    // With the setting off or team policy disabled, discovery returns nothing.
++    isPluginSystemEnabled: () => isPluginSystemEffectivelyEnabled(store.getSettings()),
++    getDisabledPlugins: () => normalizePluginIdList(store.getSettings().disabledPlugins),
++    getRequiredPlugins: getRequiredTeamPlugins,
++    getCatalogManagingTeams: (source) =>
++      getCatalogManagingTeams(source, getActiveTeamCapabilities()),
++    getPluginConsents: () => normalizePluginConsents(store.getSettings().pluginConsents),
++    getDevPluginPaths: () => normalizePluginIdList(store.getSettings().devPluginPaths)
++  }
++}
+diff --git a/src/main/plugins/storage/plugin-secrets-store.test.ts b/src/main/plugins/storage/plugin-secrets-store.test.ts
+index deca42a1a7c..3ace4a7bbef 100644
+--- a/src/main/plugins/storage/plugin-secrets-store.test.ts
++++ b/src/main/plugins/storage/plugin-secrets-store.test.ts
+@@ -25,7 +25,12 @@ vi.mock('electron', () => ({
+   }
+ }))
+ 
+-import { PluginSecretsStore } from './plugin-secrets-store'
++import { PluginSecretsStore, pluginSecretsProtection } from './plugin-secrets-store'
++import { ElectronSecretStore } from '../../host/electron-secret-store'
++import {
++  _resetSecretStoreForTests,
++  setSecretStore
++} from '../../../shared/secure-storage/secret-store'
+ 
+ const roots: string[] = []
+ const originalPlatform = process.platform
+@@ -37,6 +42,7 @@ async function tempRoot(): Promise<string> {
+ }
+ 
+ beforeEach(() => {
++  setSecretStore(new ElectronSecretStore())
+   storageMocks.available = true
+   storageMocks.backend = 'gnome_libsecret'
+   storageMocks.encryptString.mockImplementation((value) =>
+@@ -52,6 +58,7 @@ beforeEach(() => {
+ })
+ 
+ afterEach(async () => {
++  _resetSecretStoreForTests()
+   Object.defineProperty(process, 'platform', { value: originalPlatform })
+   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+ })
+@@ -68,4 +75,24 @@ describe('PluginSecretsStore', () => {
+       code: 'ENOENT'
+     })
+   })
++
++  it('refuses host-key sealing even when encryption is available, as on orcad', async () => {
++    const root = await tempRoot()
++    const encryptString = vi.fn((value: string) => Buffer.from(`host-key:${value}`, 'utf8'))
++    setSecretStore({
++      isEncryptionAvailable: () => true,
++      encryptString,
++      decryptString: (cipher) => cipher.toString('utf8').slice('host-key:'.length),
++      describeProtectionGap: () => 'sealed with a key stored on this host',
++      describeSealing: () => ({ kind: 'host-key', warning: 'anyone who can read this host' })
++    })
++    const store = new PluginSecretsStore(root, 'acme.demo')
++
++    expect(pluginSecretsProtection()).toBe('unavailable')
++    expect(store.set('token', 'secret')).toMatchObject({ ok: false })
++    expect(encryptString).not.toHaveBeenCalled()
++    await expect(readFile(join(root, 'acme.demo', 'secrets.json.enc'))).rejects.toMatchObject({
++      code: 'ENOENT'
++    })
++  })
+ })
+diff --git a/src/main/plugins/storage/plugin-secrets-store.ts b/src/main/plugins/storage/plugin-secrets-store.ts
+index 8d04e2cce1e..a511053d511 100644
+--- a/src/main/plugins/storage/plugin-secrets-store.ts
++++ b/src/main/plugins/storage/plugin-secrets-store.ts
+@@ -1,10 +1,10 @@
+ import { existsSync, readFileSync, statSync } from 'node:fs'
+ import { join } from 'node:path'
+-import { guardedSafeStorage as safeStorage } from '../../host/safe-storage-availability'
+ import {
+-  assessSecretProtection,
+-  type SecretProtectionAssessment
+-} from '../../host/electron-secret-store'
++  getSecretStore,
++  hasSecretStore,
++  type SecretStore
++} from '../../../shared/secure-storage/secret-store'
+ import { isUnreadableError, writeSecureFile } from '../../../shared/secure-storage/secure-file'
+ import {
+   PLUGIN_STORAGE_KEY_LIMIT,
+@@ -12,7 +12,7 @@ import {
+ } from '../../../shared/plugins/workers/plugin-host-api-storage-schemas'
+ import { pluginDataDir } from './plugin-storage-store'
+ 
+-// SafeStorage vault writes fail without OS encryption; never fall back to plaintext.
++// Vault writes fail without OS-keychain sealing; never fall back to plaintext or a host key.
+ 
+ type PersistedSecretsFile = {
+   version: 1
+@@ -24,9 +24,17 @@ export type PluginSecretsResult<T> = { ok: true; value: T } | { ok: false; error
+ 
+ const UNREADABLE_VAULT_ERROR = 'secret vault exists but could not be read; refusing to overwrite it'
+ 
++/** The host's sealer (the OS keychain on desktop, orcad's own store when headless), if installed. */
++function sealer(): SecretStore | null {
++  return hasSecretStore() ? getSecretStore() : null
++}
++
+ /** At-rest protection plugin secrets get; backs the `secrets.protection` host method. */
+-export function pluginSecretsProtection(): SecretProtectionAssessment {
+-  return assessSecretProtection()
++export function pluginSecretsProtection(): 'os-keyring' | 'unavailable' {
++  const store = sealer()
++  return store?.isEncryptionAvailable() && store.describeSealing?.().kind === 'os-keychain'
++    ? 'os-keyring'
++    : 'unavailable'
+ }
+ 
+ export class PluginSecretsStore {
+@@ -80,26 +88,28 @@ export class PluginSecretsStore {
+     if (typeof ciphertext !== 'string') {
+       return { ok: true, value: null }
+     }
+-    if (!safeStorage.isEncryptionAvailable()) {
++    const store = sealer()
++    if (!store?.isEncryptionAvailable()) {
+       return { ok: false, error: 'OS-backed encryption is unavailable' }
+     }
+     try {
+-      return { ok: true, value: safeStorage.decryptString(Buffer.from(ciphertext, 'base64')) }
++      return { ok: true, value: store.decryptString(Buffer.from(ciphertext, 'base64')) }
+     } catch {
+       return { ok: false, error: 'failed to decrypt stored secret' }
+     }
+   }
+ 
+   set(key: string, value: string): PluginSecretsResult<true> {
+-    if (!safeStorage.isEncryptionAvailable()) {
++    const store = sealer()
++    if (!store?.isEncryptionAvailable()) {
+       return { ok: false, error: 'OS-backed encryption is unavailable; secret not stored' }
+     }
+-    // Why: Linux basic_text seals with a built-in key, which is plaintext to anyone reading the file.
+-    if (pluginSecretsProtection().level === 'obfuscated') {
++    // Why: Linux basic_text and host keys seal with a key anyone reading this host can use.
++    if (pluginSecretsProtection() !== 'os-keyring') {
+       return {
+         ok: false,
+         error:
+-          'OS keyring is unavailable (Linux basic_text backend); secret not stored. Install and unlock gnome-keyring or kwallet, then restart Orca.'
++          `OS keyring is unavailable; secret not stored. ${store.describeProtectionGap() ?? ''}`.trim()
+       }
+     }
+     const file = this.read()
+@@ -112,7 +122,7 @@ export class PluginSecretsStore {
+     ) {
+       return { ok: false, error: `secret vault exceeds the ${PLUGIN_STORAGE_KEY_LIMIT}-key limit` }
+     }
+-    file.ciphertexts[key] = safeStorage.encryptString(value).toString('base64')
++    file.ciphertexts[key] = store.encryptString(value).toString('base64')
+     const nextFile = JSON.stringify(file, null, 2)
+     if (Buffer.byteLength(nextFile, 'utf8') > PLUGIN_STORAGE_TOTAL_MAX_BYTES) {
+       return { ok: false, error: `secret vault exceeds ${PLUGIN_STORAGE_TOTAL_MAX_BYTES} bytes` }
+diff --git a/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
+index 7e2b86fb6c4..118a91dc62e 100644
+--- a/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
++++ b/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
+@@ -127,7 +127,7 @@ export function bindPluginHostServices(input: {
+       get: (key, itemKey) => new PluginSecretsStore(pluginsDataDir, key).get(itemKey),
+       set: (key, itemKey, value) => new PluginSecretsStore(pluginsDataDir, key).set(itemKey, value),
+       delete: (key, itemKey) => new PluginSecretsStore(pluginsDataDir, key).delete(itemKey),
+-      protection: () => (pluginSecretsProtection().level === 'os' ? 'os-keyring' : 'unavailable')
++      protection: () => pluginSecretsProtection()
+     },
+     settings: {
+       getAll: (key) => ({
+diff --git a/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts b/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
+index e578d2ebbc9..902e13ca88a 100644
+--- a/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
++++ b/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
+@@ -10,6 +10,8 @@ import type { RpcContext } from '../../core'
+ import { readsAgentLaunchTabClosed, type AgentLaunchRefusal } from './agent-launch-replay'
+ import type { EarlyAgentLaunchTab } from './agent-launch-tab-publication'
+ import { agentLaunchFailureCode } from './agent-launch-failure-code'
++import { PluginHookDeniedError } from '../../../../plugins/hooks/plugin-hook-dispatch'
++import { PLUGIN_HOOK_DENIED_CODE } from '../../../../../shared/plugins/contributions/plugin-hook-contribution'
+ 
+ export class AgentLaunchExecutionError extends Error {
+   constructor(
+@@ -27,7 +29,12 @@ export class AgentLaunchExecutionError extends Error {
+ 
+ /** A replayed refusal, in the words it was refused with when its record kept them. */
+ export function agentLaunchRefusalError(refusal: AgentLaunchRefusal): Error {
+-  return Object.assign(new Error(refusal.said ?? refusal.code), { code: refusal.code })
++  // A plugin veto replays with the plugin and reason as structured data, as first answered.
++  const veto =
++    refusal.code === PLUGIN_HOOK_DENIED_CODE && refusal.said
++      ? PluginHookDeniedError.fromMessage(refusal.said)
++      : null
++  return veto ?? Object.assign(new Error(refusal.said ?? refusal.code), { code: refusal.code })
+ }
+ 
+ export function settleQuietly(settlement: Promise<void>): Promise<void> {
+diff --git a/src/main/runtime/rpc/methods/agent-launch/agent-launch-failure-code.ts b/src/main/runtime/rpc/methods/agent-launch/agent-launch-failure-code.ts
+index 8ab8c02a04a..5c298db7c94 100644
+--- a/src/main/runtime/rpc/methods/agent-launch/agent-launch-failure-code.ts
++++ b/src/main/runtime/rpc/methods/agent-launch/agent-launch-failure-code.ts
+@@ -22,6 +22,7 @@ import type { TerminalSpawnDispatch } from '../../../../agent-launch/agent-launc
+ import { FolderWorkspaceCreateRefusedError } from '../../../../project-groups/folder-workspace-create-refusal'
+ import { WorktreeCreateSetupChoiceRefusedError } from '../../../workspaces/creation/worktree-create-setup-choice-refusal'
+ import { AgentLaunchSurfaceUnavailableError } from '../../../../agent-launch/agent-launch-surface-refusal'
++import { PluginHookDeniedError } from '../../../../plugins/hooks/plugin-hook-dispatch'
+ 
+ /** Long enough for every code this path raises, with room for one a later guard adds. */
+ const LAUNCH_FAILURE_CODE_MAX_LENGTH = 128
+@@ -46,6 +47,7 @@ export function agentLaunchFailureMessage(
+   return (
+     formatTerminalStartFailure(error) ??
+     (error instanceof OrchestrationError ||
++    isAgentLaunchVeto(error) ||
+     (error instanceof RuntimeLineageError &&
+       error.code === LINEAGE_PARENT_AMBIGUOUS &&
+       targetKind === 'create-worktree')
+@@ -54,6 +56,11 @@ export function agentLaunchFailureMessage(
+   )
+ }
+ 
++/** `agent.launch.before` runs before the spawn leaves this Orca, so its deny proves the agent never started. */
++function isAgentLaunchVeto(error: unknown): error is PluginHookDeniedError {
++  return error instanceof PluginHookDeniedError && error.event === 'agent.launch.before'
++}
++
+ /** Keep a refused folder's full path or only its code; truncating the path would name a different folder. */
+ function folderCreateRefusalCode(error: FolderWorkspaceCreateRefusedError): string {
+   const { message } = error
+@@ -97,6 +104,10 @@ export function launchFailureWithoutEffectsCode(
+   if (error instanceof AgentLaunchSessionAlreadyExistsError && targetKind === 'existing') {
+     return AGENT_LAUNCH_SESSION_ALREADY_EXISTS_CODE
+   }
++  // A create target already made its workspace before the agent's hook ran.
++  if (isAgentLaunchVeto(error) && targetKind === 'existing') {
++    return error.code
++  }
+   if (terminalSpawn.failedBeforeDispatch(error) && targetKind === 'existing') {
+     return agentLaunchFailureCode(error)
+   }
+diff --git a/src/main/runtime/rpc/methods/agent-launch/agent-launch-veto-replay.test.ts b/src/main/runtime/rpc/methods/agent-launch/agent-launch-veto-replay.test.ts
+new file mode 100644
+index 00000000000..778a4c1acc4
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/agent-launch/agent-launch-veto-replay.test.ts
+@@ -0,0 +1,51 @@
++import { describe, expect, it } from 'vitest'
++import { classifyAgentLaunchReplayRefusal } from '../../../../../shared/agent-launch/contracts/agent-launch-replay-refusal'
++import { trackTerminalSpawnDispatch } from '../../../../agent-launch/agent-launch-not-started'
++import { PluginHookDeniedError } from '../../../../plugins/hooks/plugin-hook-dispatch'
++import { mapDispatcherError } from '../../responses/dispatcher-error-response'
++import {
++  agentLaunchFailureMessage,
++  launchFailureWithoutEffectsCode
++} from './agent-launch-failure-code'
++import { agentLaunchRefusalError } from './agent-launch-execution-outcome'
++
++const request = { id: 'r1', authToken: 't', method: 'agent.launchReplay', params: {} }
++const meta = { runtimeId: 'rt' }
++
++describe('agent.launch.before veto on the replay-safe launch path', () => {
++  it('is a definite refusal for an existing workspace, first time and on replay', () => {
++    const veto = new PluginHookDeniedError('agent.launch.before', 'acme.guard', 'no agents here')
++    // terminal-create marks the spawn dispatched before the PTY host runs the hook.
++    const spawn = trackTerminalSpawnDispatch()
++    spawn.onPtySpawnDispatched()
++
++    const code = launchFailureWithoutEffectsCode(veto, 'existing', spawn)
++    expect(code).toBe('denied_by_plugin')
++    expect(launchFailureWithoutEffectsCode(veto, 'create-worktree', spawn)).toBeNull()
++
++    const first = mapDispatcherError(request, meta, veto)
++    expect(first.ok).toBe(false)
++    const firstError = !first.ok ? first.error : null
++    expect(firstError?.code).toBe('denied_by_plugin')
++    expect(firstError?.message).toContain('no agents here')
++
++    const said = agentLaunchFailureMessage(veto, 'existing')
++    const replay = mapDispatcherError(
++      request,
++      meta,
++      agentLaunchRefusalError({ code: code!, message: said!, said })
++    )
++    const replayError = !replay.ok ? replay.error : null
++    expect(replayError?.code).toBe('denied_by_plugin')
++    expect(replayError?.message).toBe(
++      'agent.launch.before denied by plugin acme.guard: no agents here'
++    )
++    expect(replayError?.data).toEqual(firstError?.data)
++    expect(replayError?.data).toEqual({
++      event: 'agent.launch.before',
++      pluginKey: 'acme.guard',
++      reason: 'no agents here'
++    })
++    expect(classifyAgentLaunchReplayRefusal(replayError!, true)).toBe('failed')
++  })
++})
+diff --git a/src/main/runtime/rpc/responses/rpc-response.ts b/src/main/runtime/rpc/responses/rpc-response.ts
+index 549fa3926d3..c37ff24185c 100644
+--- a/src/main/runtime/rpc/responses/rpc-response.ts
++++ b/src/main/runtime/rpc/responses/rpc-response.ts
+@@ -95,6 +95,8 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
+   WORKTREE_CREATE_EXACT_NAME_TAKEN_CODE,
+   AGENT_LAUNCH_SURFACE_UNAVAILABLE_CODE,
+   ACCOUNTS_MANAGED_BY_DESKTOP_ERROR_CODE,
++  // PLUGIN_HOOK_DENIED_CODE: a replayed launch veto, in the plugin's words.
++  'denied_by_plugin',
+   'worktree_id_requires_full_path',
+   // A workspace selector's choices ride in data; a plain Error('selector_ambiguous') keeps the bare code.
+   'selector_ambiguous',
+diff --git a/src/main/startup/plugin-startup/lazy-plugin-marketplace-services.ts b/src/main/startup/plugin-startup/lazy-plugin-marketplace-services.ts
+index ae6f787ff07..7582624352a 100644
+--- a/src/main/startup/plugin-startup/lazy-plugin-marketplace-services.ts
++++ b/src/main/startup/plugin-startup/lazy-plugin-marketplace-services.ts
+@@ -11,8 +11,18 @@ export type PluginMarketplaceServicesPair = {
+   installer: PluginMarketplaceInstaller
+ }
+ 
++/** The host's plugin services the loader reads and fills; the desktop core or orcad's own. */
++export type PluginMarketplaceServicesHost = Pick<
++  DesktopCore,
++  | 'pluginService'
++  | 'pluginKillListService'
++  | 'pluginMarketplaceService'
++  | 'pluginMarketplaceInstaller'
++  | 'ensurePluginMarketplaceServices'
++>
++
+ export function createLazyPluginMarketplaceServicesLoader(deps: {
+-  core: DesktopCore
++  core: PluginMarketplaceServicesHost
+   store: Store
+   pluginsDataDir: string
+   userDataPath: string
+diff --git a/src/main/startup/plugin-startup/main-process-plugin-rpc.ts b/src/main/startup/plugin-startup/main-process-plugin-rpc.ts
+index 6a85e66b9f4..5b07e091c26 100644
+--- a/src/main/startup/plugin-startup/main-process-plugin-rpc.ts
++++ b/src/main/startup/plugin-startup/main-process-plugin-rpc.ts
+@@ -10,11 +10,18 @@ import {
+   type PluginCliCatalogsSource
+ } from '../../runtime/rpc/methods/plugins/plugin-rpc-slots'
+ 
++/** Panel and editor frames: only hosts that draw them (the desktop) pass these. */
++export type PluginRpcFrameServices = {
++  openDevTools: (pluginKey: string) => Promise<number>
++  clearStorage: (pluginKey: string) => Promise<void>
++}
++
+ /** Headless RPC resolves these too; consent shares the desktop hash-keyed write path. */
+ export function bindPluginRpcServices(
+   store: Store,
+   pluginService: PluginService,
+-  catalogs: PluginCliCatalogsSource
++  catalogs: PluginCliCatalogsSource,
++  frames?: PluginRpcFrameServices
+ ): void {
+   setPluginServiceForRpc(pluginService, {
+     applyConsent: (request) => applyPluginConsent({ store, pluginService, ...request }),
+@@ -24,21 +31,13 @@ export function bindPluginRpcServices(
+       store.updateSettings({ pluginSystemEnabled }, { notifyListeners: true }),
+     setDevPluginPaths: (devPluginPaths) =>
+       store.updateSettings({ devPluginPaths }, { notifyListeners: true }),
+-    openFrameDevTools: async (pluginKey) => {
+-      const { openPluginFrameGuestDevTools } =
+-        await import('../../plugins/panels/guest-isolation/plugin-frame-guest-diagnostics')
+-      return openPluginFrameGuestDevTools(pluginKey)
+-    }
++    ...(frames ? { openFrameDevTools: frames.openDevTools } : {})
+   })
+   setPluginInstallServicesForRpc({
+     pluginService,
+     catalogs,
+     applyConsent: (request) => applyPluginConsent({ store, pluginService, ...request }),
+     store,
+-    afterUninstall: async (pluginKey) => {
+-      const { clearPluginFrameStorage } =
+-        await import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions')
+-      return clearPluginFrameStorage(pluginKey)
+-    }
++    ...(frames ? { afterUninstall: frames.clearStorage } : {})
+   })
+ }
+diff --git a/src/main/startup/plugin-startup/main-process-plugins.ts b/src/main/startup/plugin-startup/main-process-plugins.ts
+index a60df676478..9681778e0e5 100644
+--- a/src/main/startup/plugin-startup/main-process-plugins.ts
++++ b/src/main/startup/plugin-startup/main-process-plugins.ts
+@@ -271,7 +271,15 @@ export async function initializeMainProcessPlugins(
+           scanId: initialRefreshScanId,
+           promise: initialRefresh
+         },
+-        onPolicyChanged: () => effectiveEnablementSync.sync()
++        onPolicyChanged: () => effectiveEnablementSync.sync(),
++        onRequiredPluginFailuresChanged: () => {
++          const event = { contentPacksChanged: false, requiredPluginFailuresChanged: true }
++          for (const window of BrowserWindow.getAllWindows()) {
++            if (!window.isDestroyed()) {
++              window.webContents.send('plugins:changed', event)
++            }
++          }
++        }
+       }
+     )
+     core.stopTeamPluginPolicy = stopTeamPluginPolicy
+diff --git a/src/main/startup/plugin-startup/plugin-startup-background-tasks.ts b/src/main/startup/plugin-startup/plugin-startup-background-tasks.ts
+index b85f9873505..84556b12a53 100644
+--- a/src/main/startup/plugin-startup/plugin-startup-background-tasks.ts
++++ b/src/main/startup/plugin-startup/plugin-startup-background-tasks.ts
+@@ -5,7 +5,7 @@ import type { PluginMarketplaceServicesPair } from './lazy-plugin-marketplace-se
+ import { isPluginSystemEffectivelyEnabled } from './idle-plugin-inventory'
+ 
+ export function createOfficialMarketplaceSeedRequester(input: {
+-  core: DesktopCore
++  core: Pick<DesktopCore, 'ensurePluginMarketplaceServices'>
+   store: Store
+   ensureMarketplaceServices: () => Promise<PluginMarketplaceServicesPair>
+ }): () => void {
+diff --git a/src/main/startup/plugin-startup/register-plugin-image-protocol.ts b/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
+index 888a39d0e94..ee2d68686c0 100644
+--- a/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
++++ b/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
+@@ -22,7 +22,7 @@ import { mainWindow } from '../../window/app-window-registry'
+ import { mainProcessState as state } from '../main-process-state'
+ import { emitPluginWorktreeLifecycle } from '../pty-startup/main-process-pty-startup'
+ import { bindDesktopPluginNotices } from './desktop-plugin-notices'
+-import { bindPluginRpcServices } from './main-process-plugin-rpc'
++import { bindPluginRpcServices, type PluginRpcFrameServices } from './main-process-plugin-rpc'
+ import {
+   setPluginInstallServicesForRpc,
+   setPluginServiceForRpc,
+@@ -66,6 +66,20 @@ export function registerPluginImageProtocol(
+   }
+ }
+ 
++/** Desktop frames, loaded on first use and kept out of orcad's bundle. */
++const desktopPluginRpcFrameServices: PluginRpcFrameServices = {
++  openDevTools: async (pluginKey) => {
++    const { openPluginFrameGuestDevTools } =
++      await import('../../plugins/panels/guest-isolation/plugin-frame-guest-diagnostics')
++    return openPluginFrameGuestDevTools(pluginKey)
++  },
++  clearStorage: async (pluginKey) => {
++    const { clearPluginFrameStorage } =
++      await import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions')
++    return clearPluginFrameStorage(pluginKey)
++  }
++}
++
+ export function bindMainProcessPluginRuntimeAndEvents(input: {
+   pluginService: PluginService
+   runtime: OrcaRuntimeService
+@@ -91,7 +105,12 @@ export function bindMainProcessPluginRuntimeAndEvents(input: {
+     setPluginServiceForRpc(null)
+     setPluginInstallServicesForRpc(null)
+   })
+-  bindPluginRpcServices(store, pluginService, ensureMarketplaceServices)
++  bindPluginRpcServices(
++    store,
++    pluginService,
++    ensureMarketplaceServices,
++    desktopPluginRpcFrameServices
++  )
+   registerRollback(() => {
+     setPluginFrameGuestLogSink(null)
+     setPluginHostRendererRequest(null)
+diff --git a/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts b/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
+index 797819e36b5..927b18fc016 100644
+--- a/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
++++ b/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
+@@ -10,7 +10,6 @@ import type {
+   PluginMarketplaceInstallPreview,
+   PluginMarketplacePreviewIdentity
+ } from '../../plugins/catalog/plugin-marketplace-installer'
+-import { BrowserWindow } from 'electron'
+ import { recordRequiredPluginFailures } from '../../plugins/catalog/required-plugin-failures'
+ import * as teamPolicy from '../../plugins/installation/plugin-team-install-policy'
+ import type { Store } from '../../persistence/loading-store/store'
+@@ -50,6 +49,8 @@ export type WatchTeamPluginPolicyOptions = {
+   /** Shared initial discovery promise so an immediate policy wake reuses it instead of queueing a second pass. */
+   initialRefresh?: { snapshot: string | undefined; scanId: number; promise: Promise<void> }
+   onPolicyChanged?: () => void
++  /** Desktop repaints its windows; orcad has none, so `orca plugin list` reads the failures. */
++  onRequiredPluginFailuresChanged?: () => void
+ }
+ 
+ export function watchTeamPluginPolicy(
+@@ -75,12 +76,7 @@ export function watchTeamPluginPolicy(
+   type TeamScope = ReturnType<typeof getActiveTeamProfileScope>
+   const publish = (scope: TeamScope, failures?: readonly string[]): void => {
+     if (recordRequiredPluginFailures(scope, failures)) {
+-      const event = { contentPacksChanged: false, requiredPluginFailuresChanged: true }
+-      for (const window of BrowserWindow.getAllWindows()) {
+-        if (!window.isDestroyed()) {
+-          window.webContents.send('plugins:changed', event)
+-        }
+-      }
++      options?.onRequiredPluginFailuresChanged?.()
+     }
+   }
+ 
+diff --git a/src/main/startup/pty-startup/main-process-pty-startup.ts b/src/main/startup/pty-startup/main-process-pty-startup.ts
+index 1630376131f..30a8eef151e 100644
+--- a/src/main/startup/pty-startup/main-process-pty-startup.ts
++++ b/src/main/startup/pty-startup/main-process-pty-startup.ts
+@@ -1,7 +1,6 @@
+ import { initializeAppProviderOwnerScope } from '../../daemon/process-scopes/terminal-scopes-runtime'
+ import { recordCodexMigrationPtySpawn } from '../../codex/history/backfill/desktop-codex-session-migration'
+ import { app } from 'electron'
+-import { parseWorkspaceKey } from '../../../shared/workspace/identity/workspace-scope'
+ import { isLocalExecutionHost } from '../../../shared/execution-host/execution-host'
+ import { registerDesktopDaemonRetry, reportDaemonError } from './desktop-daemon-retry'
+ import { track } from '../../telemetry/client'
+@@ -46,35 +45,10 @@ import { logStartupMilestone } from '../diagnostics/startup-diagnostics'
+ import type { WindowsDesktopStartupServices } from '../shell-environment/windows-desktop-shell-path-startup'
+ import type { RuntimeWorktreeLifecycleEvent } from '../../runtime/workspaces/lifecycle/worktree-lifecycle-event'
+ import { mainProcessState as state } from '../main-process-state'
+-import { shortPluginBranchName } from '../../../shared/plugins/events/plugin-events'
+-import { notifyWorkspaceCreatedPluginHook } from '../../plugins/hooks/workspace-create-plugin-hook'
+-import { pluginListedWorkspaceId } from '../../plugins/workers/host-api/plugin-workspace-projection'
++import { emitPluginWorktreeLifecycle as emitPluginWorktreeLifecycleTo } from '../../plugins/events/plugin-worktree-lifecycle-event'
+ 
+ export function emitPluginWorktreeLifecycle(event: RuntimeWorktreeLifecycleEvent): void {
+-  const folder = parseWorkspaceKey(event.worktreeId)?.type === 'folder'
+-  if (event.kind === 'created') {
+-    notifyWorkspaceCreatedPluginHook({ ...event, folder })
+-  }
+-  // Public worktree events retain their Git-only scope.
+-  if (folder) {
+-    return
+-  }
+-  const workspaceListId = pluginListedWorkspaceId({
+-    id: event.worktreeId,
+-    identityKey: event.identityKey
+-  })
+-  const identity = {
+-    workspaceId: event.worktreeId,
+-    ...(workspaceListId ? { workspaceListId } : {}),
+-    kind: 'worktree',
+-    path: event.path
+-  }
+-  state.core.pluginService?.emitEvent(
+-    event.kind === 'created' ? 'workspace.created' : 'workspace.removed',
+-    event.kind === 'created'
+-      ? { ...identity, branch: shortPluginBranchName(event.branch) }
+-      : identity
+-  )
++  emitPluginWorktreeLifecycleTo(state.core.pluginService, event)
+ }
+ 
+ export function handleCodexHomePtySpawned(args: {
+diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
+index 20c6ab0f09c..4f4d70e509f 100644
+--- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
++++ b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
+@@ -295,6 +295,8 @@ export const ORCAD_ARTIFACTS: readonly OrcadArtifact[] = [
+   { filename: 'google-pdf-text-worker-entry.js' },
+   // Lists sites with cookies in a source browser profile off the event loop.
+   { filename: 'browser-cookie-source-sites-worker-entry.js' },
++  // Each plugin worker is a fork of this host.
++  { filename: 'plugin-host-entry.js' },
+   // The forked computer sidecar finds platform runtimes beside itself (#31777).
+   { filename: ORCAD_COMPUTER_SIDECAR_ENTRY },
+   ...ORCAD_COMPUTER_USE_RUNTIME_ARTIFACTS.map((filename) => ({ filename })),
+diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts
+index 88f8ad40716..bb9a8792785 100644
+--- a/src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts
++++ b/src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts
+@@ -39,6 +39,7 @@ const STANDALONE_COMMON_FILES: readonly string[] = [
+   'stt-worker.js',
+   'google-pdf-text-worker-entry.js',
+   'browser-cookie-source-sites-worker-entry.js',
++  'plugin-host-entry.js',
+   'computer-sidecar.js',
+   'computer-use-linux/runtime.py',
+   'computer-use-windows/runtime.ps1',
+-- 
+2.43.0
+

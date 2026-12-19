@@ -1,0 +1,148 @@
+# michalchmura/orca — NovaQuantis patch line for Orca
+
+This fork carries a small patch series on top of [stablyai/orca](https://github.com/stablyai/orca).
+Today the series adds one feature: the plugin host on headless `orca serve` (orcad), ported from
+upstream PR [#54680](https://github.com/stablyai/orca/pull/54680). It publishes headless
+`orca-server` tarballs built from upstream releases plus these patches.
+
+## Branches
+
+| Branch | What it is |
+| --- | --- |
+| `nq/automation` (default) | This README, `patches/`, the workflow, and the smoke script. |
+| `main` | A clean mirror of upstream `main`. Never commit to it. |
+| `nq/main` | Upstream `main` plus `patches/`. Rebuilt hourly. Shows early when the next release will conflict. |
+| `nq/release` | The latest released upstream tag plus `patches/`. This is the source of the newest fork release. |
+
+The fork does not run upstream's own workflows. The sync job disables any that a mirrored push
+registers, and cancels their runs.
+
+## How the hourly job works
+
+The workflow is `.github/workflows/nq-sync-release.yml`. It runs at minute 23 of every hour and on
+`workflow_dispatch`, which accepts an `upstream_tag` input and a `rebuild` flag. Its concurrency
+group makes runs queue instead of overlapping.
+
+1. **plan**: picks the latest stable upstream release (`gh release view -R stablyai/orca`). It
+   hashes `patches/*.patch` to get the series hash and finds the next free `<tag>-nq.<n>`. It
+   stops if a release for this tag and series hash already exists.
+2. **track-main**: fast-forwards `main` from upstream, then applies `patches/` to upstream `main`
+   and pushes `nq/main`.
+3. **build** (x64 and arm64, on GitHub-hosted runners): checks out the upstream tag, runs
+   `git am --3way patches/*.patch`, then `pnpm tc:node` and the tests the patches touch. It builds
+   the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs two smokes: upstream's
+   start/pair/terminal smoke and `scripts/nq-plugin-smoke.mjs`. The plugin smoke fails on stock
+   orcad with "Plugin service is not available on this runtime".
+4. **publish**: creates the GitHub release `<tag>-nq.<n>`. It attaches both tarballs and an
+   `orca-server-sha256sums.txt` in upstream's format. The notes record `nq-upstream:` and
+   `nq-series:`.
+5. **report-failure / close-failure**: any failed job opens one issue labelled `nq-sync-failure`,
+   or updates the open one. The issue lists the failing job and step and quotes the last log lines.
+   A later green run closes it. A failed run never publishes a release.
+
+**Why release tags, not every main commit.** Upstream cuts a stable release about once a day
+(v1.4.305 to v1.4.314 took seven days). Each release has a qualified `package.json` version.
+`nq orca install|update` already installs these release tarballs. Upstream `main` gets dozens of
+commits an hour and carries the stale `package.json` version 1.4.214. That version would break
+plugin `engines.orca` checks and the desktop's version admission. So releases follow tags, and
+`nq/main` only tracks whether `main` still applies.
+
+**Version scheme.** The tag is `v1.4.314-nq.1`, then `-nq.2` if the patch series changes on the same
+upstream tag. Upstream never uses an `-nq.` suffix, so the tags cannot collide. The app version
+inside the tarball stays the upstream one (`1.4.314`). A semver prerelease such as `1.4.314-nq.1`
+inside the app would fail plugin `engines.orca` ranges, because prereleases do not match plain
+ranges.
+
+### Secrets
+
+- `NQ_PUSH_TOKEN` (optional, recommended): a fine-grained PAT for this repo only, with Contents
+  read/write and Workflows read/write. Without it, `GITHUB_TOKEN` cannot push commits that change
+  `.github/workflows/`, and every upstream release does. In that case the job skips the `main`
+  mirror, `nq/main` and `nq/release` pushes and warns. The release is still published, with its
+  tag on the `nq/automation` commit that built it. The notes name the exact upstream tag and patch
+  hash, so the release is still reproducible.
+
+## Updating the patches
+
+When **Apply patches** fails, the issue names the conflicting patch. To rebase the series:
+
+```sh
+git clone https://github.com/michalchmura/orca && cd orca
+git fetch https://github.com/stablyai/orca.git 'refs/tags/v1.4.315:refs/tags/v1.4.315'
+git checkout -b rebase v1.4.315
+git am --3way ../path/to/nq/automation/patches/*.patch   # resolve, git am --continue
+pnpm install && pnpm tc:node                              # plus the patch tests
+git format-patch -o /tmp/p v1.4.315..HEAD
+# replace patches/ on nq/automation with /tmp/p/*.patch, commit, push; then run the workflow
+```
+
+Keep the series rebaseable: one commit per concern, as few desktop files as possible. Upstream
+authorship stays on the ported commit.
+
+## Pick up a release
+
+### Spark hosts set up by `nq orca` (paired headless server)
+
+The Spark boxes do **not** run the SSH-managed orcad that the Mac installs. `nq orca install` sets
+up the headless `orca-server` tarball from `github.com/stablyai/orca` as a systemd user unit:
+`~/.local/share/orca-server/releases/<v>`, a `current` symlink, `orca-server.service`, and
+`orca-update.timer` running `nq orca update` hourly. The Mac pairs with it. `orca status` reports
+`installMode: unsupported-headless-serve`, so neither orcad nor the desktop updates it. Only
+`nq orca update` does. Installing a fork release means swapping that tarball:
+
+```sh
+V=v1.4.314-nq.1; ARCH=arm64            # x64 on Intel hosts
+DIR=~/.local/share/orca-server/releases/${V#v}
+TMP=$(mktemp -d)
+gh release download "$V" -R michalchmura/orca -p "orca-server-linux-$ARCH.tar.gz" -p orca-server-sha256sums.txt -D "$TMP"
+(cd "$TMP" && sha256sum -c --ignore-missing orca-server-sha256sums.txt)
+mkdir -p "$DIR" && tar -xzf "$TMP/orca-server-linux-$ARCH.tar.gz" -C "$DIR" --strip-components=1
+# Otherwise the hourly nq update moves this account back to stock when upstream releases:
+systemctl --user disable --now orca-update.timer
+ln -sfn "releases/${V#v}" ~/.local/share/orca-server/current
+systemctl --user restart orca-server.service    # terminals survive: the daemon outlives the server
+orca plugin list                                 # answers instead of "Plugin service is not available"
+```
+
+Roll back with `ln -sfn releases/1.4.314 ~/.local/share/orca-server/current`, restart the service,
+then `systemctl --user enable --now orca-update.timer`.
+
+The desktop app on the Mac can stay the official build. Plugin RPC, hooks, events and MCP sync run
+on the server. Manage the server's plugins from the Mac with `orca plugin … --environment <server>`,
+or on the box with `orca-ide plugin …`. Remote plugin panels still do not show on the Mac
+(upstream #52269), with or without this fork.
+
+A cleaner long-term setup: give `nq orca install|update` a release-repo option, such as
+`--repo michalchmura/orca`. The fork's asset names and checksum file already match upstream's.
+Its `--version` hold would then also cover fork tags.
+
+### Hosts the Mac manages over SSH (Settings → SSH Hosts)
+
+Here the desktop app owns orcad, and no setting or environment variable points it at this fork:
+
+- On connect, the Mac uploads the orcad bundled inside its own app. The readiness probe accepts
+  only a server whose launcher build hash matches the bundle that client holds
+  (`probeManagedOrcadReadiness`). If you replace files on the host by hand, the Mac rejects the
+  server and redeploys its own.
+- **Update** in Settings downloads from `https://github.com/stablyai/orca/releases`. The repo is
+  hard-coded (`MAIN_RELEASE_REPO`), and the asset must be on a GitHub release host. The only
+  override (`ORCA_TEST_ORCAD_UPDATE_RELEASE_BASE_URL`) works only in an isolated E2E profile
+  (`ORCA_E2E_USER_DATA_DIR`) and only against a loopback URL.
+
+So an SSH-managed host gets the plugin host only from a **fork build of the desktop app**, which
+bundles the patched orcad. This fork does not build one yet. If it ever must:
+
+- Build on a `macos-15` GitHub runner (free for public repos), using upstream's mac release
+  workflow.
+- Without an Apple Developer ID certificate and notarization credentials (an Apple Developer
+  Program membership), the app is unsigned or ad-hoc signed. Gatekeeper blocks a downloaded copy
+  until you run `xattr -dr com.apple.quarantine`. Squirrel.Mac auto-update refuses unsigned
+  builds, and the built-in updater feed is stablyai's anyway. macOS ties privacy permissions
+  (Accessibility, Screen Recording) and the Safe Storage keychain entry to the code signature, so
+  every rebuild prompts again. With the official bundle id, the build would also fight the
+  official app over its keychain items.
+- Signing needs the `.p12`, its password, an App Store Connect API key, and electron-builder's
+  `CSC_*` / `APPLE_*` environment variables as secrets.
+
+Prefer a paired headless server (the `nq orca` setup above) for hosts that need plugins. That
+needs no desktop fork.
