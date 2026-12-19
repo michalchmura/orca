@@ -38,6 +38,7 @@ jobs:
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       version: ${{ steps.plan.outputs.version }}
+      app_version: ${{ steps.plan.outputs.app_version }}
       series: ${{ steps.plan.outputs.series }}
       skip: ${{ steps.plan.outputs.skip }}
       tests: ${{ steps.plan.outputs.tests }}
@@ -70,20 +71,26 @@ jobs:
             [ -n "$existing" ] || continue
             k="${existing##*-nq.}"
             if [ "$k" -gt "$n" ]; then n="$k"; fi
-            if gh release view "$existing" -R "$GITHUB_REPOSITORY" --json body -q .body | grep -qx "nq-series: $series"; then
+            body="$(gh release view "$existing" -R "$GITHUB_REPOSITORY" --json body -q .body)"
+            # Releases cut before the nq version stamp lack nq-app-version and do not count.
+            if grep -qx "nq-series: $series" <<<"$body" && grep -q '^nq-app-version: ' <<<"$body"; then
               [ "$REBUILD" = "true" ] || skip=true
             fi
           done < <(gh release list -R "$GITHUB_REPOSITORY" --limit 300 --json tagName -q '.[].tagName' | grep -E "^${tag//./\\.}-nq\.[0-9]+$" || true)
           version="${tag}-nq.$((n + 1))"
+          # Build metadata, not a prerelease: semver ignores it, so desktops and plugin engines read
+          # the server as exactly this upstream release, while every version string shows nq.
+          app_version="${tag#v}+nq.$((n + 1))"
           {
             echo "tag=$tag"
             echo "version=$version"
+            echo "app_version=$app_version"
             echo "series=$series"
             echo "skip=$skip"
             echo "tests=$tests"
           } >> "$GITHUB_OUTPUT"
           echo "### Plan" >> "$GITHUB_STEP_SUMMARY"
-          echo "upstream \`$tag\`, patch series \`$series\`, next \`$version\`, skip=$skip" >> "$GITHUB_STEP_SUMMARY"
+          echo "upstream \`$tag\`, patch series \`$series\`, next \`$version\` (app \`$app_version\`), skip=$skip" >> "$GITHUB_STEP_SUMMARY"
 
   # Upstream main + patches: an early warning that the next release will conflict.
   track-main:
@@ -157,6 +164,7 @@ jobs:
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       TARGET: linux-${{ matrix.arch }}-glibc
+      APP_VERSION: ${{ needs.plan.outputs.app_version }}
     steps:
       - name: Check out upstream ${{ needs.plan.outputs.tag }}
         uses: actions/checkout@v6
@@ -174,6 +182,12 @@ jobs:
           set -euo pipefail
           git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way .nq/patches/*.patch
           git log --oneline -n "$(ls .nq/patches/*.patch | wc -l)"
+      - name: Stamp the fork version
+        run: |
+          set -euo pipefail
+          # package.json feeds orcad/out/package.json, VERSION, `orca-ide --version` and status appVersion.
+          node -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync("package.json", "utf8")); p.version = process.env.APP_VERSION; fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n")'
+          grep -F "\"version\": \"$APP_VERSION\"" package.json
       - uses: ./.github/actions/install-node-dependencies
       - name: Typecheck
         run: pnpm tc:node
@@ -201,6 +215,15 @@ jobs:
         run: node config/scripts/orcad-distribution/server-artifact/smoke-orcad-server-artifact.mjs --archive "out/orca-server/orca-server-linux-${{ matrix.arch }}.tar.gz"
       - name: Plugin smoke (plugin service on orcad)
         run: node .nq/scripts/nq-plugin-smoke.mjs --archive "out/orca-server/orca-server-linux-${{ matrix.arch }}.tar.gz"
+      - name: Check the stamped version
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          tar -xzf "out/orca-server/orca-server-linux-${{ matrix.arch }}.tar.gz" -C "$dir" --strip-components=1
+          head -n1 "$dir/VERSION"
+          test "$(head -n1 "$dir/VERSION")" = "orca $APP_VERSION"
+          test "$(node -p 'require(process.argv[1]).version' "$dir/orcad/out/package.json")" = "$APP_VERSION"
+          test "$("$dir/bin/orca-ide" --version)" = "$APP_VERSION"
       - uses: actions/upload-artifact@v7
         with:
           name: orca-server-linux-${{ matrix.arch }}
@@ -248,6 +271,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ needs.plan.outputs.version }}
+          APP_VERSION: ${{ needs.plan.outputs.app_version }}
           SERIES: ${{ needs.plan.outputs.series }}
           PATCHED: ${{ steps.source.outputs.patched }}
         run: |
@@ -266,12 +290,13 @@ jobs:
             echo '```'
             echo
             echo "nq-upstream: $TAG"
+            echo "nq-app-version: $APP_VERSION"
             echo "nq-series: $SERIES"
           } > notes.md
           # The tag marks a parentless commit holding only the release record: GITHUB_TOKEN may not
           # point a new ref at commits that carry .github/workflows/ changes.
-          record="$(printf 'upstream: %s\nseries: %s\npatched-source: %s\nautomation: %s\nrun: %s\n' \
-            "$TAG" "$SERIES" "$PATCHED" "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
+          record="$(printf 'upstream: %s\napp-version: %s\nseries: %s\npatched-source: %s\nautomation: %s\nrun: %s\n' \
+            "$TAG" "$APP_VERSION" "$SERIES" "$PATCHED" "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
           blob="$(gh api "repos/$GITHUB_REPOSITORY/git/blobs" -f content="$record" -f encoding=utf-8 -q .sha)"
           tree="$(gh api "repos/$GITHUB_REPOSITORY/git/trees" -f 'tree[][path]=NQ-RELEASE' -f 'tree[][mode]=100644' -f 'tree[][type]=blob' -f "tree[][sha]=$blob" -q .sha)"
           commit="$(gh api "repos/$GITHUB_REPOSITORY/git/commits" -f message="$VERSION" -f tree="$tree" -q .sha)"
