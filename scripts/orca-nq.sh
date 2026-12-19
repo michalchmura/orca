@@ -223,7 +223,7 @@ cmd_install() {
   if [ -n "$pinned" ]; then auto_off; else auto_on; fi
   say "Installed Orca $(installed_version)${before:+ (was $before)}."
   if [ -n "$pinned" ]; then say "Automatic updates are off because you chose a tag. Turn them on with: ~/.orca-nq/orca-nq auto on"; fi
-  say "macOS asks for your login password for \"Orca Safe Storage\" after each nq update: choose Always Allow."
+  say "macOS asks for your login password for \"orca Safe Storage\" now and after each nq update. Choose Always Allow; Orca's window stays blank until you answer."
   open_app
 }
 
@@ -242,6 +242,7 @@ cmd_update() {
   swap_in
   refresh_script
   say "Updated Orca $current to $version."
+  say "Choose Always Allow when macOS asks about \"orca Safe Storage\"."
   open_app
 }
 
@@ -275,7 +276,7 @@ cmd_background() {
     return 1
   fi
   refresh_script
-  notify "Orca updated to $version."
+  notify "Orca updated to $version. When you open it, choose Always Allow in the keychain prompt."
 }
 
 cmd_official() {

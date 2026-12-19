@@ -58,28 +58,36 @@ echo "FACT keychain item after an nq build created it: $(keychain_owner)"
 orca_nq update
 orca_nq status
 
-# An update needs an older nq build with a Mac app; the first release has none.
-older=''
-for tag in $(curl -fsSL https://github.com/michalchmura/orca/releases.atom | grep -Eo 'releases/tag/v[0-9.]+-nq\.[0-9]+"' | sed -E 's#.*/##; s/"$//'); do
-  if [ "$tag" != "v${version/+nq./-nq.}" ] && curl -fsSLo /dev/null "https://github.com/michalchmura/orca/releases/download/$tag/orca-nq-macos-arm64.zip.sha256" 2>/dev/null; then
-    older=$tag
-    break
-  fi
+# An older nq build: this one, relabelled and signed again, so it is also a different build to macOS.
+orca_nq auto off
+older="${version%+nq.*}+nq.$((${version##*+nq.} - 1))"
+plutil -replace CFBundleShortVersionString -string "$older" "$app/Contents/Info.plist"
+codesign --force --sign - "$app" 2>/dev/null
+older_requirement=$(requirement "$app")
+expect "an older nq build is installed" "$(installed)" "$older"
+"$app/Contents/MacOS/Orca" >/dev/null 2>&1 &
+running=$!
+sleep 10
+orca_nq background &
+updater=$!
+for _ in $(seq 1 60); do
+  if [ -e "$HOME/.orca-nq/notified" ]; then break; fi
+  sleep 5
 done
-if [ -n "$older" ]; then
-  orca_nq install "$older"
-  expect "installed a chosen older build" "$(installed)" "$(sed -E 's/^v//; s/-nq\./+nq./' <<<"$older")"
-  older_requirement=$(requirement "$app")
-  orca_nq background
-  expect "the background run updated it" "$(installed)" "$version"
-  if codesign --verify -R="$older_requirement" "$app" 2>/dev/null; then
-    echo "FACT two nq builds share a requirement"
-  else
-    pass "two nq builds do not match each other's requirement (Squirrel would refuse the update)"
-  fi
-else
-  echo "SKIP update from an older nq build: there is none with a Mac app"
+expect "the background updater has the new build ready" "$(cat "$HOME/.orca-nq/notified")" "$version"
+sleep 10
+kill -0 "$running"
+expect "it does not touch the app while Orca is open" "$(installed)" "$older"
+kill "$running"
+sleep 5
+kill -9 "$running" 2>/dev/null || true
+wait "$updater"
+expect "it updated the app after Orca closed" "$(installed)" "$version"
+if codesign --verify -R="$older_requirement" "$app" 2>/dev/null; then
+  echo "FAIL two nq builds share a requirement; README.md#signing is out of date" >&2
+  exit 1
 fi
+pass "the new build does not meet the old one's requirement, which is what Squirrel.Mac checks"
 
 orca_nq official
 expect "back on the official app" "$(installed)" "$official"

@@ -132,8 +132,9 @@ Do not download the zip in a browser: macOS then quarantines it, and Gatekeeper 
 
 **What macOS asks for.** After the first install and after each update:
 
-- The login password for "Orca Safe Storage". Choose **Always Allow**. Until you do, Orca cannot
-  read its saved secrets. It keeps them encrypted on disk, so answering later loses nothing.
+- The login password for "orca Safe Storage". Choose **Always Allow**. Orca's window stays blank
+  until you answer. If you press **Deny**, Orca cannot read its saved secrets in that session. It
+  keeps them encrypted on disk and asks again the next time it starts.
 - Any privacy permission you use with Orca (Accessibility, Screen Recording, folders) again. If the
   switch is on but does not work, turn it off and on.
 
@@ -171,7 +172,7 @@ The app is ad-hoc signed: macOS identifies it by the hash of that exact build an
 | --- | --- | --- |
 | First launch | Works when installed by the script. Blocked when downloaded in a browser. | Works either way. |
 | In-app updates | Impossible. Squirrel.Mac accepts an update only if it meets the running app's designated requirement, which here is one exact build. | Possible, after also pointing the feed at this repo and giving nq builds versions that sort. |
-| Keychain and privacy permissions | Asked again after every update. | Asked once, when you switch from the official app. |
+| Keychain and privacy permissions | Asked again after every update. The keychain item is bound to one build (`cdhash:…`), where the official app's is bound to `teamid:6CX3WHS9HZ`. | Asked once, when you switch from the official app. |
 
 A Developer ID needs an Apple Developer Program membership (99 USD a year) and these repository
 secrets, under upstream's names: `MAC_CERTS` (the Developer ID Application `.p12`, base64),
