@@ -2,6 +2,7 @@ import type { PluginHookName } from '../contributions/plugin-hook-contribution'
 import { PLUGIN_HOOK_SPECS } from '../events/plugin-hook-payloads'
 import { isPluginJsonObject } from '../manifest/plugin-json-object'
 import { pluginWorkerHookDecisionSchema } from './plugin-worker-hooks'
+import { sliceAtCodeUnitLimit } from '../../text/surrogate-safe-text-slice'
 
 /** What the chain decided: Orca goes on with `payload`, or a plugin refused the action. */
 export type PluginHookChainOutcome =
@@ -27,6 +28,17 @@ export type PluginHookChainInput = {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** Same cap as a plugin's own `{ deny }`; callers see only the first line, never a worker stack. */
+const FAIL_CLOSED_REASON_MAX_LENGTH = 500
+
+function failClosedReason(pluginKey: string, reason: string): string {
+  const firstLine = reason.split(/\r?\n/u, 1)[0]?.trim() || 'the hook failed'
+  const text = `${pluginKey} failed and denies on error: ${firstLine}`
+  return text.length > FAIL_CLOSED_REASON_MAX_LENGTH
+    ? `${sliceAtCodeUnitLimit(text, FAIL_CLOSED_REASON_MAX_LENGTH - 1)}…`
+    : text
 }
 
 function withinDeadline<T>(work: Promise<T>, deadlineMs: number, what = 'timed out'): Promise<T> {
@@ -85,7 +97,7 @@ export async function runPluginHookChain(
         return {
           kind: 'deny',
           pluginKey,
-          reason: `${pluginKey} failed and denies on error: ${reason}`
+          reason: failClosedReason(pluginKey, reason)
         }
       }
       input.log(pluginKey, `hook ${event} skipped after ${elapsed()}ms: ${reason}`)
