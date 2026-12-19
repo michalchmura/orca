@@ -15,6 +15,18 @@ export type PluginViewOpenResult =
       placement?: 'page'
     }
   | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }
+  /** Headless server: a single-use link to the panel's loopback gateway (orcad only). */
+  | PluginViewOpenLink
+
+export type PluginViewOpenLink = {
+  pluginKey: string
+  kind: 'link'
+  panelId: string
+  title: string
+  url: string
+  host: string
+  expiresAt: string
+}
 
 export type PluginShotResult = {
   pluginKey: string
