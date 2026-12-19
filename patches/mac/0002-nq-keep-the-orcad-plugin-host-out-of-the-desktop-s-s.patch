@@ -1,0 +1,52 @@
+From 6e0e05ded6b8368773886ad78a9be32cac8fc813 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sat, 19 Dec 2026 18:31:05 +0000
+Subject: [PATCH 2/2] nq: keep the orcad plugin host out of the desktop's
+ startup chunks
+
+Patches 0001 and 0003 make the backend entry reach the plugin catalog and panel gateway, so the
+desktop build put them in the plugin-startup chunk and upstream's chunk guard refused the bundle.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ config/build-plugins/main-chunk-classification.ts | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/config/build-plugins/main-chunk-classification.ts b/config/build-plugins/main-chunk-classification.ts
+index f057a23d4e4..fe308479531 100644
+--- a/config/build-plugins/main-chunk-classification.ts
++++ b/config/build-plugins/main-chunk-classification.ts
+@@ -8,10 +8,14 @@ import {
+   classifyMainLazyChunk,
+   classifyPackedBackendLazyChunk,
+   normalizeModulePath,
++  PACKED_BACKEND_LAZY_CHUNK_PREFIX,
+   PACKED_LAZY_CHUNK_PREFIX,
+   UNPACKED_CHUNK_PREFIX
+ } from './main-chunk-entry-groups'
+ 
++const ORCAD_PLUGIN_HOST =
++  /\/src\/main\/orcad\/host-runtime\/(?:orcad-plugin-host\.ts$|plugin-panel-gateway\/)/
++
+ export type MainChunkGraphSets = {
+   rawMainStaticIds: Set<string>
+   mainPreReadyLeafStaticIds: Set<string>
+@@ -249,9 +253,14 @@ export function classifyMainBuildModule(
+     if (sets.mainDeferredStartupStaticIds.has(id)) {
+       return 'packed-backend-deferred'
+     }
+-    if (sets.mainPluginStartupStaticIds.has(id) || sets.mainPluginCatalogStaticIds.has(id)) {
++    if (sets.mainPluginStartupStaticIds.has(id)) {
+       return 'packed-backend-plugin-startup'
+     }
++    // The orcad plugin host makes the backend reach the catalog too; plugin startup must not load
++    // it, and the backend loads the host itself on demand.
++    if (sets.mainPluginCatalogStaticIds.has(id) || ORCAD_PLUGIN_HOST.test(normalizeModulePath(id))) {
++      return `${PACKED_BACKEND_LAZY_CHUNK_PREFIX}plugins`
++    }
+     // Shared by both isolated chunks: in either one, loading the other would load it too.
+     if (sets.agentSessionStartupRpcIds.has(id) && sets.orchestrationDbIds.has(id)) {
+       return 'packed-backend-deferred'
+-- 
+2.43.0
+
