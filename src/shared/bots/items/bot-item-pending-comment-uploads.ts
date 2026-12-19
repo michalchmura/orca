@@ -33,6 +33,8 @@ export type BotItemPendingComment = {
   mayHaveArrived?: true
   /** From an earlier run of the app: failed only if the item's next read doesn't show it. */
   returned?: true
+  /** Its sender's cleanup once the host has it, whichever read shows that. */
+  delivered?: (entry: BotItemPendingComment) => void
 }
 
 type BotItemPendingPreparedUpload = {
@@ -62,6 +64,8 @@ export type BotItemPendingCommentDelivery = {
   skipped?: boolean
   person?: BotChatPerson
   delivered?: (entry: BotItemPendingComment) => void
+  /** Whether a comment the host took stays until a read shows its event; without this, it does. */
+  showsTaken?: () => boolean
 }
 
 export type BotItemPendingComments = {

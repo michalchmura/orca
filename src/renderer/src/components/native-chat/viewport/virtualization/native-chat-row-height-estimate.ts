@@ -40,6 +40,8 @@ type NativeChatRowChromeMetrics = {
   /** Clamped single-line Needs you cards drawn in place of the message body. */
   needsYouCount?: number
   webhookSetupCard?: boolean
+  /** What their inline answers (wrapped question, context, buttons) add to those lines. */
+  needsYouAnswersPx?: number
 }
 
 /** How many pictures share a row, by where they are drawn. */
@@ -98,6 +100,12 @@ const NEEDS_YOU_ROW_PX = NATIVE_CHAT_ONE_LINE_ROW_PX
 const NEEDS_YOU_GAP_PX = 6
 /** Closed setup card with a one-line name, hint and Copy URL. */
 const WEBHOOK_SETUP_CARD_PX = 114
+/** The answer's left indent plus the row's label, in characters. */
+const NEEDS_YOU_LABEL_CHARS = 16
+const NEEDS_YOU_CONTEXT_LINES = 3
+/** An option's padding and border (`py-1`), one `text-xs` line, and `gap-1.5`. */
+const NEEDS_YOU_OPTION_CHROME_PX = 10
+const NEEDS_YOU_OPTION_LINE_PX = 16
 const SUBAGENT_ROW_PX = 32
 export const NATIVE_CHAT_SUBAGENT_HEAD_PX = SUBAGENT_ROW_PX
 const STATUS_ROW_PX = 28
@@ -141,6 +149,46 @@ function estimateNativeChatTextLines(
     }
   }
   return lines
+}
+
+/** What a Needs you row's inline answer draws beyond its one line. */
+export function estimateNativeChatNeedsYouAnswerPx(
+  ask: {
+    question: string
+    context: string
+    replies: readonly { label: string; detail?: string }[]
+  },
+  typography = DEFAULT_ROW_TYPOGRAPHY
+): number {
+  const { lineHeightPx, spacingScale: scale } = typography
+  const chars = Math.max(1, typography.charsPerLine - NEEDS_YOU_LABEL_CHARS)
+  const questionLines = estimateNativeChatTextLines(ask.question, chars)
+  const contextLines = estimateNativeChatTextLines(ask.context, typography.charsPerLine)
+  let height = (questionLines - 1) * lineHeightPx
+  if (contextLines > 0) {
+    height += Math.min(contextLines, NEEDS_YOU_CONTEXT_LINES) * lineHeightPx
+    // Show more.
+    height += (contextLines > NEEDS_YOU_CONTEXT_LINES ? NEEDS_YOU_OPTION_LINE_PX : 0) * scale
+    height += NEEDS_YOU_GAP_PX * scale
+  }
+  // Options wrap side by side, each as wide as its words.
+  let rowChars = 0
+  let rowPx = 0
+  for (const { label, detail = '' } of ask.replies) {
+    const width = Math.min(chars, Math.max(label.length, detail.length) + 4)
+    const lines =
+      estimateNativeChatTextLines(label, chars) + estimateNativeChatTextLines(detail, chars)
+    const px =
+      (lines * NEEDS_YOU_OPTION_LINE_PX + NEEDS_YOU_OPTION_CHROME_PX + NEEDS_YOU_GAP_PX) * scale
+    if (rowChars > 0 && rowChars + width > chars) {
+      height += rowPx
+      rowChars = 0
+      rowPx = 0
+    }
+    rowChars += width
+    rowPx = Math.max(rowPx, px)
+  }
+  return height + rowPx
 }
 
 const metricsCache = new WeakMap<
@@ -273,7 +321,9 @@ export function estimateNativeChatRowHeight(
     partCount = height > 0 ? 1 : 0
   } else if ((chrome.needsYouCount ?? 0) > 0) {
     const count = chrome.needsYouCount!
-    height = (count * NEEDS_YOU_ROW_PX + (count - 1) * NEEDS_YOU_GAP_PX) * scale
+    height =
+      (count * NEEDS_YOU_ROW_PX + (count - 1) * NEEDS_YOU_GAP_PX) * scale +
+      (chrome.needsYouAnswersPx ?? 0)
     partCount = 1
   } else if (chrome.webhookSetupCard) {
     height = WEBHOOK_SETUP_CARD_PX * scale

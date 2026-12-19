@@ -18,7 +18,10 @@ import {
 } from '#shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
 import { nativeChatBotCardOf } from '#shared/native-chat/bot-cards/native-chat-bot-card-kind'
 import { nativeChatNoticeBlock } from '#shared/native-chat/transcript/notices/native-chat-notice'
-import { NATIVE_CHAT_ONE_LINE_ROW_PX } from '../../viewport/virtualization/native-chat-row-height-estimate'
+import {
+  estimateNativeChatNeedsYouAnswerPx,
+  NATIVE_CHAT_ONE_LINE_ROW_PX
+} from '../../viewport/virtualization/native-chat-row-height-estimate'
 import { nativeChatBotFoldDisclosureKey } from '../../messages/disclosure/native-chat-disclosure-keys'
 import { nativeChatMessageSlotHeight } from './native-chat-message-slot-height'
 import { timedSlotMessages } from './native-chat-timed-slot-messages'
@@ -40,6 +43,8 @@ export type BotChatSlotFields = {
   needsYou?: readonly NativeChatBotAskedItem[]
   /** The owner needs Copy URL, so the saved automation draws as a card. */
   webhookSetupCard?: boolean
+  /** The height their inline answers add, as last read when the slots were built. */
+  needsYouAnswersPx?: number
   botUpdateKey?: string
   /** A fold taking the place of its lone first row, which fades out over it. */
   replacesRow?: boolean
@@ -137,6 +142,7 @@ export function nativeChatGroupedSlots(
     | 'typography'
     | 'foldedRequestMail'
     | 'resolvedAskMessageIds'
+    | 'inlineAskOf'
     | 'timedRows'
     | 'unfoldBotUpdates'
     | 'paintedCut'
@@ -153,7 +159,12 @@ export function nativeChatGroupedSlots(
     if (input.botChat && input.resolvedAskMessageIds?.has(slot.message.id)) {
       return slot
     }
-    const next = { ...slot, needsYou }
+    const ownerBotId = slot.message.botItemNote.owner?.botId
+    const needsYouAnswersPx = needsYou.reduce((sum, item) => {
+      const ask = input.inlineAskOf?.(item, ownerBotId)
+      return ask ? sum + estimateNativeChatNeedsYouAnswerPx(ask, input.typography) : sum
+    }, 0)
+    const next = { ...slot, needsYou, ...(needsYouAnswersPx > 0 ? { needsYouAnswersPx } : {}) }
     return {
       ...next,
       estimatedHeight: nativeChatMessageSlotHeight(next.message, next, input.typography)

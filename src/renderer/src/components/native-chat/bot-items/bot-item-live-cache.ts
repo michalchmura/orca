@@ -6,6 +6,7 @@ import { showBotItem } from '@/components/bots/items/list/use-bot-items'
 import { botItemEventId, parseBotItemEventId, type BotItem } from '#shared/bots/items/bot-items'
 import { botItemsNoticeParts } from '#shared/bots/items/bot-items-notice-parts'
 import { createListenerSet } from '#shared/collections/listener-set'
+import { readItemForRows } from './bot-item-row-read'
 
 export type LiveBotItem = BotItem & { waitingQuestionText?: string }
 
@@ -19,6 +20,12 @@ type LiveItem = {
   again: boolean
   // True while a notice listener has kept this entry current since its last read started.
   current: boolean
+  // `item` is from a read that landed current, with no change named since: its ask may take an answer.
+  fresh: boolean
+  // The last read failed, and none has landed since: its rows say why they take no answer.
+  failed: boolean
+  // Answers the host took, by ask: rows keep showing them once a read shows the ask ended.
+  taken: Map<string, string>
 }
 
 // One notice listener per bot, for the items of it some row shows or a folded legacy ask watches.
@@ -45,6 +52,16 @@ export function getLiveItem(key: string): LiveBotItem | null {
   return liveItems.get(key)?.item ?? null
 }
 
+/** False from the moment a kept item may be out of date until a read of it lands. */
+export function isLiveItemFresh(key: string): boolean {
+  return liveItems.get(key)?.fresh === true
+}
+
+/** The item could not be read again, so its rows take no answer until a read lands. */
+export function hasLiveItemReadFailed(key: string): boolean {
+  return liveItems.get(key)?.failed === true
+}
+
 export function hasResolvedAsk(askKey: string): boolean {
   return resolvedAskKeys.has(askKey)
 }
@@ -57,6 +74,19 @@ export function setAskResolved(askKey: string, done: boolean): void {
   }
 }
 
+/** An answer the host took: reads that still show its ask waiting are older. */
+export function rememberTakenAnswer(bot: BotRef, uid: string, askId: string, text: string): void {
+  const entry = liveItems.get(liveItemKey(bot, uid))
+  if (entry) {
+    entry.taken.set(askId, text)
+    notifyRows(entry)
+  }
+}
+
+export function getTakenAnswer(key: string, askId: string): string | null {
+  return liveItems.get(key)?.taken.get(askId) ?? null
+}
+
 export const subscribeLiveReadCache = cacheListeners.subscribe
 
 function ensureLiveItem(key: string): LiveItem {
@@ -66,7 +96,10 @@ function ensureLiveItem(key: string): LiveItem {
     legacyReaders: 0,
     running: false,
     again: false,
-    current: false
+    current: false,
+    fresh: false,
+    failed: false,
+    taken: new Map<string, string>()
   }
   // Most recently shown last, so the idle ones dropped first are those shown longest ago.
   liveItems.delete(key)
@@ -74,10 +107,24 @@ function ensureLiveItem(key: string): LiveItem {
   return entry
 }
 
+function notifyRows(entry: LiveItem): void {
+  for (const listener of entry.listeners) {
+    listener()
+  }
+}
+
+function markEntryStale(entry: LiveItem): void {
+  entry.current = false
+  if (entry.fresh) {
+    entry.fresh = false
+    notifyRows(entry)
+  }
+}
+
 function markStale(bot: BotRef, uid: string): void {
   const entry = liveItems.get(liveItemKey(bot, uid))
   if (entry) {
-    entry.current = false
+    markEntryStale(entry)
   }
 }
 
@@ -159,18 +206,17 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
   entry.running = true
   entry.current = true
   try {
-    // After a first read, only the events since its newest: the row needs the item, not its Activity.
-    const after = entry.item?.lastEventId
-    const page = await showBotItem(bot, uid, after ? { after } : { newest: true })
+    const key = liveItemKey(bot, uid)
+    const { item, events } = await readItemForRows(bot, uid, key, entry.item?.lastEventId)
     if (isWatchedLegacyItem(bot, uid)) {
-      readLegacyKeys.add(liveItemKey(bot, uid))
+      readLegacyKeys.add(key)
     }
-    const waiting = page.item.waitingAsk
+    const waiting = item.waitingAsk
     const previous = entry.item
     let text: unknown
-    if (waiting && page.item.question?.eventId !== waiting) {
+    if (waiting && item.question?.eventId !== waiting) {
       text =
-        page.events.find((event) => event.id === waiting)?.data.text ??
+        events.find((event) => event.id === waiting)?.data.text ??
         (previous?.question?.eventId === waiting
           ? previous.question.text
           : previous?.waitingAsk === waiting
@@ -178,25 +224,32 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
             : undefined)
     }
     const waitingText = typeof text === 'string' ? text : undefined
-    if (!sameForRows(previous, page.item) || previous?.waitingQuestionText !== waitingText) {
-      entry.item =
-        waitingText !== undefined ? { ...page.item, waitingQuestionText: waitingText } : page.item
-      for (const listener of entry.listeners) {
-        listener()
-      }
+    const changed = !sameForRows(previous, item) || previous?.waitingQuestionText !== waitingText
+    // Not when a newer read is due, or the row left during this one: it may be out of date already.
+    const refreshed = !entry.again && entry.fresh !== entry.current
+    if (refreshed) {
+      entry.fresh = entry.current
+    }
+    const recovered = entry.failed
+    entry.failed = false
+    if (changed) {
+      entry.item = waitingText !== undefined ? { ...item, waitingQuestionText: waitingText } : item
+    }
+    if (changed || refreshed || recovered) {
+      notifyRows(entry)
+    }
+    if (changed) {
       cacheListeners.notify()
     }
-    if (
-      waiting &&
-      page.item.question?.eventId !== waiting &&
-      !waitingText &&
-      entry.legacyReaders > 0
-    ) {
+    if (waiting && item.question?.eventId !== waiting && !waitingText && entry.legacyReaders > 0) {
       void readWaitingText(entry, bot, uid, waiting)
     }
   } catch (error) {
-    entry.current = false
     // A failed read keeps the last good one.
+    entry.current = false
+    entry.fresh = false
+    entry.failed = true
+    notifyRows(entry)
     console.warn('[bots] items: reading a chat item failed', error)
   }
   entry.running = false
@@ -207,6 +260,15 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
     return
   }
   dropOldIdle()
+}
+
+/** Reads a shown item again now: the host refused an answer to what its rows show, or a read failed. */
+export function rereadLiveItem(bot: BotRef, uid: string): void {
+  const entry = liveItems.get(liveItemKey(bot, uid))
+  if (entry && entry.listeners.size > 0) {
+    markEntryStale(entry)
+    void readLiveItem(entry, bot, uid)
+  }
 }
 
 function listenForBotNotices(bot: BotRef, liveBot: LiveBot): () => void {
@@ -228,9 +290,12 @@ function listenForBotNotices(bot: BotRef, liveBot: LiveBot): () => void {
       for (const uid of named) {
         const entry = liveBot.shown.get(uid)
         if (entry) {
+          markEntryStale(entry)
           void readLiveItem(entry, bot, uid)
         } else if (liveBot.legacy.has(uid) && hasTrackedLegacyRead(bot, uid)) {
-          void readLiveItem(ensureLiveItem(liveItemKey(bot, uid)), bot, uid)
+          const unshown = ensureLiveItem(liveItemKey(bot, uid))
+          markEntryStale(unshown)
+          void readLiveItem(unshown, bot, uid)
         }
       }
     },

@@ -17,6 +17,7 @@ export function nativeChatMessageSlotHeight(
     | 'openedPullRequests'
     | 'folded'
     | 'needsYou'
+    | 'needsYouAnswersPx'
     | 'webhookSetupCard'
   >,
   typography: NativeChatTranscriptSlotsInput['typography']
@@ -31,7 +32,8 @@ export function nativeChatMessageSlotHeight(
       hasOpenedPullRequests: (slot.openedPullRequests?.length ?? 0) > 0,
       folded: slot.folded,
       webhookSetupCard: slot.webhookSetupCard,
-      needsYouCount: slot.needsYou?.length
+      needsYouCount: slot.needsYou?.length,
+      needsYouAnswersPx: slot.needsYouAnswersPx
     },
     typography
   )

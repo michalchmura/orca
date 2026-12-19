@@ -1,3 +1,4 @@
+import { useBotItemInlineAskReader } from '../../bot-items/bot-item-inline-ask'
 import { NativeChatVisualOwnerContext } from '@/lib/agent-session/tab-identity/native-chat-visual-owner'
 import {
   nativeChatMarkdownImageSources,
@@ -178,6 +179,7 @@ export function useNativeChatTranscriptSlots(input: UseNativeChatTranscriptSlots
   const showsMcpApp = useNativeChatMcpAppShown()
   const botChat = useNativeChatInBotChat()
   const chatBot = useBotForChat(botChat ? visualOwner : null)
+  const inlineAskOf = useBotItemInlineAskReader(visualOwner)
   const botAnswers = useContext(NativeChatBotAnswerContext) || botChat
   const { findActive } = useContext(NativeChatToolRunWindowContext)
   const unfoldedForFind = useDeferredValue(botChat && findActive, false)
@@ -345,6 +347,7 @@ export function useNativeChatTranscriptSlots(input: UseNativeChatTranscriptSlots
       inSubagentSheet,
       foldedRequestMail,
       resolvedAskMessageIds,
+      inlineAskOf,
       timedRows: botChat ? timedRows : undefined,
       showsMcpApp
     }),
@@ -356,6 +359,7 @@ export function useNativeChatTranscriptSlots(input: UseNativeChatTranscriptSlots
       inSubagentSheet,
       foldedRequestMail,
       resolvedAskMessageIds,
+      inlineAskOf,
       timedRows,
       leavingTurns,
       turnWatch,
