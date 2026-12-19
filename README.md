@@ -20,7 +20,7 @@ registers, and cancels their runs.
 ## How the hourly job works
 
 The workflow is `.github/workflows/nq-sync-release.yml`. It runs at minute 23 of every hour and on
-`workflow_dispatch`, which accepts an `upstream_tag` input and a `rebuild` flag. Its concurrency
+`workflow_dispatch`, which accepts an `upstream_tag` input, a `rebuild` flag and `dry_run` (build and smoke a branch, publish nothing). Its concurrency
 group makes runs queue instead of overlapping.
 
 1. **plan**: picks the latest stable upstream release (`gh release view -R stablyai/orca`). It
