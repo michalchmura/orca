@@ -57,8 +57,13 @@ orca_nq update
 orca_nq status
 
 # An update needs an older nq build with a Mac app; the first release has none.
-older=$(curl -fsSL 'https://api.github.com/repos/michalchmura/orca/releases?per_page=50' |
-  jq -r --arg self "v${version/+nq./-nq.}" '[.[] | select(.tag_name != $self) | select([.assets[].name] | index("orca-nq-macos-arm64.zip.sha256")) | .tag_name][0] // ""')
+older=''
+for tag in $(curl -fsSL https://github.com/michalchmura/orca/releases.atom | grep -Eo 'releases/tag/v[0-9.]+-nq\.[0-9]+"' | sed -E 's#.*/##; s/"$//'); do
+  if [ "$tag" != "v${version/+nq./-nq.}" ] && curl -fsSLo /dev/null "https://github.com/michalchmura/orca/releases/download/$tag/orca-nq-macos-arm64.zip.sha256" 2>/dev/null; then
+    older=$tag
+    break
+  fi
+done
 if [ -n "$older" ]; then
   orca_nq install "$older"
   expect "installed a chosen older build" "$(installed)" "$(sed -E 's/^v//; s/-nq\./+nq./' <<<"$older")"
