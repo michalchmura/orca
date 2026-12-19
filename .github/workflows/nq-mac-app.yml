@@ -211,7 +211,10 @@ jobs:
       - name: Build the bundled server
         run: |
           set -euo pipefail
-          pnpm build:orcad-prebuilds
+          # These two download pinned Node files from nodejs.org, which a runner can fail to resolve.
+          retry() { "$@" || { sleep 60; "$@"; } || { sleep 180; "$@"; }; }
+          retry pnpm build:orcad-prebuilds
+          retry node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON config/scripts/orcad-distribution/prebuilds/pinned-node-downloads.mjs darwin-${{ matrix.arch }}
           mv out/orcad-prebuilds .build/nq-slots/host
           node config/scripts/orcad-distribution/prebuilds/merge-orcad-prebuilds.mjs .build/nq-slots/*
           pnpm build:orcad-template --targets linux-x64-glibc,linux-arm64-glibc,darwin-${{ matrix.arch }}
@@ -223,7 +226,6 @@ jobs:
           CSC_FOR_PULL_REQUEST: 'true'
         run: |
           set -euo pipefail
-          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON config/scripts/orcad-distribution/prebuilds/pinned-node-downloads.mjs darwin-${{ matrix.arch }}
           pnpm run ensure:electron-runtime
           pnpm exec electron-builder --config "$RUNNER_TEMP/nq-tools/scripts/nq-mac-builder.config.cjs" --mac zip --${{ matrix.arch }} --publish never
           ls -la dist
@@ -298,6 +300,8 @@ jobs:
   # The owner's commands, on a clean Mac, against the published release.
   verify-release:
     needs: [plan, publish]
+    # It tests arm64, so it also runs when only the Intel build failed.
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 30
     env:
@@ -353,12 +357,12 @@ jobs:
             echo
             jq -r '.jobs[] | select(.conclusion == "failure") | "- **\(.name)** → step: " + ([.steps[] | select(.conclusion == "failure") | .name] | join(", "))' <<<"$jobs"
             echo
-            echo "<details><summary>Last 60 log lines of each failed job</summary>"
+            echo "<details><summary>Last 60 log lines before the error in each failed job</summary>"
             echo
             echo '```'
             # Not gh: newer versions refuse to print logs that hold colour codes.
             for job in $(jq -r '.jobs[] | select(.conclusion == "failure") | .id' <<<"$jobs"); do
-              curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" | sed -E 's/\x1b\[[0-9;]*m//g; s/^[0-9TZ:.-]+ //' | grep -v '^\s*$' | tail -n 60 | cut -c1-400 || true
+              curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" | sed -E 's/\x1b\[[0-9;]*m//g; s/^[0-9TZ:.-]+ //' | sed '/^##\[error\]/q' | grep -v '^\s*$' | tail -n 60 | cut -c1-400 || true
             done
             echo '```'
             echo "</details>"
