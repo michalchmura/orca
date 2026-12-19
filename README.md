@@ -56,11 +56,12 @@ ranges.
 ### Secrets
 
 - `NQ_PUSH_TOKEN` (optional, recommended): a fine-grained PAT for this repo only, with Contents
-  read/write and Workflows read/write. Without it, `GITHUB_TOKEN` cannot push commits that change
-  `.github/workflows/`, and every upstream release does. In that case the job skips the `main`
-  mirror, `nq/main` and `nq/release` pushes and warns. The release is still published, with its
-  tag on the `nq/automation` commit that built it. The notes name the exact upstream tag and patch
-  hash, so the release is still reproducible.
+  read/write and Workflows read/write. Without it, the job pushes with `GITHUB_TOKEN`. That works
+  until the new upstream commits change `.github/workflows/`: GitHub refuses those pushes from
+  `GITHUB_TOKEN`. The job then only warns. The release is still published, with its tag on the
+  `nq/automation` commit that built it, and its notes name the exact upstream tag and patch hash,
+  so it stays reproducible. `GITHUB_TOKEN` pushes start no workflows. Pushes with the PAT do, so
+  the quarantine step disables upstream workflows once a push has registered them.
 
 ## Updating the patches
 

@@ -120,15 +120,14 @@ jobs:
           echo "nq/main = upstream main $(git rev-parse --short FETCH_HEAD) + $(ls ../.nq/patches/*.patch | wc -l) patches" >> "$GITHUB_STEP_SUMMARY"
       - name: Push nq/main
         env:
-          PUSH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN }}
+          PUSH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN || github.token }}
         run: |
           set -euo pipefail
-          if [ -z "${PUSH_TOKEN:-}" ]; then
-            echo "::notice::NQ_PUSH_TOKEN not set; nq/main not pushed"
-            exit 0
-          fi
           cd src
-          git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/main:refs/heads/nq/main
+          # GITHUB_TOKEN works while the new upstream commits leave .github/workflows/ alone.
+          if ! git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/main:refs/heads/nq/main; then
+            echo "::warning::nq/main not pushed (add an NQ_PUSH_TOKEN secret with contents+workflows)"
+          fi
       - name: Quarantine upstream workflows in this fork
         env:
           GH_TOKEN: ${{ github.token }}
@@ -228,7 +227,7 @@ jobs:
       - name: Record the patched source
         id: source
         env:
-          PUSH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN }}
+          PUSH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN || github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
@@ -238,11 +237,10 @@ jobs:
           git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way ../.nq/patches/*.patch
           echo "patched=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           target="$GITHUB_SHA"
-          if [ -n "${PUSH_TOKEN:-}" ] &&
-            git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/release:refs/heads/nq/release; then
+          if git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/release:refs/heads/nq/release; then
             target="$(git rev-parse HEAD)"
           else
-            echo "::notice::nq/release not pushed (no NQ_PUSH_TOKEN); the release tag marks the automation commit"
+            echo "::warning::nq/release not pushed (add an NQ_PUSH_TOKEN secret with contents+workflows); the release tag marks the automation commit"
           fi
           echo "target=$target" >> "$GITHUB_OUTPUT"
       - name: Publish ${{ needs.plan.outputs.version }}
