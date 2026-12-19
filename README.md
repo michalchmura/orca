@@ -4,8 +4,10 @@ This fork carries a small patch series on top of [stablyai/orca](https://github.
 The series adds the plugin host on headless `orca serve` (orcad), ported from upstream PR
 [#54680](https://github.com/stablyai/orca/pull/54680), and a loopback panel gateway that shows a
 server plugin's panel in a paired desktop's browser tab (patch 0003, see
-[Server plugin panels on the desktop](#server-plugin-panels-on-the-desktop)). It publishes headless
-`orca-server` tarballs and a [Mac app](#mac-app) built from upstream releases plus these patches.
+[Server plugin panels on the desktop](#server-plugin-panels-on-the-desktop)). Patch 0004 answers a
+bot's Needs you ask from its chat row ([#70416](https://github.com/stablyai/orca/issues/70416)); it
+takes effect only in the fork's [Mac app](#mac-app). The fork publishes headless `orca-server`
+tarballs and that Mac app, built from upstream releases plus these patches.
 
 ## Branches
 
