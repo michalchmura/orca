@@ -276,7 +276,15 @@ export async function initializeMainProcessPlugins(
           scanId: initialRefreshScanId,
           promise: initialRefresh
         },
-        onPolicyChanged: () => effectiveEnablementSync.sync()
+        onPolicyChanged: () => effectiveEnablementSync.sync(),
+        onRequiredPluginFailuresChanged: () => {
+          const event = { contentPacksChanged: false, requiredPluginFailuresChanged: true }
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (!window.isDestroyed()) {
+              window.webContents.send('plugins:changed', event)
+            }
+          }
+        }
       }
     )
     core.stopTeamPluginPolicy = stopTeamPluginPolicy
