@@ -60,7 +60,9 @@ export const ORCAD_CHILD_ENTRY_POINTS = {
   computerSidecar: 'src/main/computer/computer-sidecar.ts',
   googlePdfText: 'src/main/google/google-pdf-text-worker-entry.ts',
   cookieSourceSites:
-    'src/main/browser/cookies/sources/source-sites/browser-cookie-source-sites-worker-entry.ts'
+    'src/main/browser/cookies/sources/source-sites/browser-cookie-source-sites-worker-entry.ts',
+  // Forked per plugin worker; orcad runs plugins like the desktop main process.
+  pluginHost: 'src/main/plugins/workers/plugin-host-entry.ts'
 }
 
 /** Each child ships flat beside orcad.js under its source basename; the runtime resolvers look there. */

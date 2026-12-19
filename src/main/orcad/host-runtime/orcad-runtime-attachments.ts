@@ -91,6 +91,10 @@ export async function attachOrcadRuntimeServices(args: {
   const { watchRemovedRuntimeEnvironmentTransports } =
     await import('../../ipc/runtime-environments/catalog/runtime-environment-removed-transports')
   registerCleanup(watchRemovedRuntimeEnvironmentTransports(userDataPath))
+  // The caller registers PTYs next: no launch may start before plugin discovery settles.
+  const { startOrcadPluginHost } = await import('./orcad-plugin-host')
+  const { agentHookServer } = await import('../../agent-hooks/server/agent-hook-server')
+  await startOrcadPluginHost({ runtime, store, agentHookServer, userDataPath, registerCleanup })
   return relay
 }
 

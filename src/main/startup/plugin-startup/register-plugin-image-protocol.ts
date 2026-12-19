@@ -22,7 +22,7 @@ import { mainWindow } from '../../window/app-window-registry'
 import { mainProcessState as state } from '../main-process-state'
 import { emitPluginWorktreeLifecycle } from '../pty-startup/main-process-pty-startup'
 import { bindDesktopPluginNotices } from './desktop-plugin-notices'
-import { bindPluginRpcServices } from './main-process-plugin-rpc'
+import { bindPluginRpcServices, type PluginRpcFrameServices } from './main-process-plugin-rpc'
 import {
   setPluginInstallServicesForRpc,
   setPluginServiceForRpc,
@@ -66,6 +66,20 @@ export function registerPluginImageProtocol(
   }
 }
 
+/** Desktop frames, loaded on first use and kept out of orcad's bundle. */
+const desktopPluginRpcFrameServices: PluginRpcFrameServices = {
+  openDevTools: async (pluginKey) => {
+    const { openPluginFrameGuestDevTools } =
+      await import('../../plugins/panels/guest-isolation/plugin-frame-guest-diagnostics')
+    return openPluginFrameGuestDevTools(pluginKey)
+  },
+  clearStorage: async (pluginKey) => {
+    const { clearPluginFrameStorage } =
+      await import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions')
+    return clearPluginFrameStorage(pluginKey)
+  }
+}
+
 export function bindMainProcessPluginRuntimeAndEvents(input: {
   pluginService: PluginService
   runtime: OrcaRuntimeService
@@ -91,7 +105,12 @@ export function bindMainProcessPluginRuntimeAndEvents(input: {
     setPluginServiceForRpc(null)
     setPluginInstallServicesForRpc(null)
   })
-  bindPluginRpcServices(store, pluginService, ensureMarketplaceServices)
+  bindPluginRpcServices(
+    store,
+    pluginService,
+    ensureMarketplaceServices,
+    desktopPluginRpcFrameServices
+  )
   registerRollback(() => {
     setPluginFrameGuestLogSink(null)
     setPluginHostRendererRequest(null)
