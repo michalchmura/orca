@@ -21,8 +21,16 @@ if (upstream.appId !== 'com.stablyai.orca' || upstream.productName !== 'Orca') {
   throw new Error('Upstream changed its app id or name; the fork shares its data and keychain item by both')
 }
 
+const { version } = require(resolve(process.cwd(), 'package.json'))
+if (!/\+nq\.\d+$/.test(version)) {
+  throw new Error(`package.json version ${version} has no +nq.<n> stamp; the app would not be recognisable as the fork`)
+}
+
 module.exports = {
   ...upstream,
+  // electron-builder drops build metadata from package.json's version; a version set here stays
+  // whole in Info.plist, the app and its CLI.
+  extraMetadata: { ...upstream.extraMetadata, version },
   // No app-update.yml: nothing in the app may point at upstream's release feed.
   publish: null,
   mac: {
