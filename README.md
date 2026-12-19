@@ -20,7 +20,7 @@ registers, and cancels their runs.
 ## How the hourly job works
 
 The workflow is `.github/workflows/nq-sync-release.yml`. It runs at minute 23 of every hour and on
-`workflow_dispatch`, which accepts an `upstream_tag` input and a `rebuild` flag. Its concurrency
+`workflow_dispatch`, which accepts an `upstream_tag` input, a `rebuild` flag and `dry_run` (build and smoke a branch, publish nothing). Its concurrency
 group makes runs queue instead of overlapping.
 
 1. **plan**: picks the latest stable upstream release (`gh release view -R stablyai/orca`). It
@@ -48,10 +48,23 @@ plugin `engines.orca` checks and the desktop's version admission. So releases fo
 `nq/main` only tracks whether `main` still applies.
 
 **Version scheme.** The tag is `v1.4.314-nq.1`, then `-nq.2` if the patch series changes on the same
-upstream tag. Upstream never uses an `-nq.` suffix, so the tags cannot collide. The app version
-inside the tarball stays the upstream one (`1.4.314`). A semver prerelease such as `1.4.314-nq.1`
-inside the app would fail plugin `engines.orca` ranges, because prereleases do not match plain
-ranges.
+upstream tag. Upstream never uses an `-nq.` suffix, so the tags cannot collide. The build stamps
+the app version as `1.4.314+nq.<n>` (semver build metadata) into `package.json` before building.
+That string is what `VERSION`, `orca-ide --version`, `orcad/out/package.json` and the server's
+status `appVersion` report, so the desktop's Settings → Updates → Servers row shows it.
+
+Build metadata, not a prerelease, because every version comparison ignores it:
+`compareAppVersions` (`src/shared/app-lifecycle/identity/app-version.ts`) drops the `+…` part, so
+the desktop reads the server as equal to `1.4.314` and shows it as up to date. Plugin
+`engines.orca` checks (`satisfiesOrcaEngineRange`) ignore it too. A prerelease such as
+`1.4.314-nq.1` would sort *below* `1.4.314`: the desktop would mark the server older than itself
+(a manual update, or an offered stock update wherever the server's self-updater runs), and
+`engines.orca: ">=1.4.314"` plugins would refuse to load. When the desktop runs the same upstream
+version, its row reads `1.4.314+nq.2 → 1.4.314` next to a green "Up to date": the label compares
+the strings, while the status uses `compareAppVersions`. That arrow is not an update offer.
+
+Releases cut before this stamp (`v1.4.314-nq.1`) report plain `1.4.314`. The plan step only
+counts a release as done for a patch series when its notes carry `nq-app-version:`.
 
 ### Secrets
 
@@ -92,7 +105,7 @@ up the headless `orca-server` tarball from `github.com/stablyai/orca` as a syste
 `nq orca update` does. Installing a fork release means swapping that tarball:
 
 ```sh
-V=v1.4.314-nq.1; ARCH=arm64            # x64 on Intel hosts
+V=v1.4.314-nq.2; ARCH=arm64            # x64 on Intel hosts
 DIR=~/.local/share/orca-server/releases/${V#v}
 TMP=$(mktemp -d)
 gh release download "$V" -R michalchmura/orca -p "orca-server-linux-$ARCH.tar.gz" -p orca-server-sha256sums.txt -D "$TMP"
@@ -108,6 +121,25 @@ orca plugin list                                 # answers instead of "Plugin se
 Roll back with `ln -sfn releases/1.4.314 ~/.local/share/orca-server/current`, restart the service,
 then `systemctl --user enable --now orca-update.timer`.
 
+**Can the desktop overwrite this server?** Not on these hosts today:
+
+- The desktop never auto-updates a paired server. Its **Update behavior** setting covers the app
+  itself; server rows update only from **Update** / **Update all**, and only rows in phase
+  `available` or `failed` (`startRemoteServerUpdates`).
+- A row becomes `available` only when the server advertises a working self-updater
+  (`remoteUpdateSupport.automatic`). orcad enables it only on **linux-x64** node tarballs run with
+  `serve --supervise` (`orcadRemoteUpdaterLaunchArch`: "arm64 stays gated off"). The Spark boxes
+  are arm64, so `orca-ide status --json` reports `automatic: false, manualOnly: true` and the row
+  can only say up to date or "update manually".
+- `nq orca update` (the `orca-update.timer`) is the one thing here that installs stock builds.
+  The switch above disables it; keep it disabled while a fork release is live.
+
+On an **x64** host the self-updater is on, and **Update all** would replace the fork with the
+stock release the desktop pins, once the desktop is newer than the server. Do not press it for
+that row, or run the unit without `serve --supervise` (the updater needs a supervisor-owned launch);
+systemd's `Restart=on-failure` still restarts it. Each new upstream tag can lift the arm64 gate, so
+check `remoteUpdateSupport` in `orca-ide status --json` after switching to a new release.
+
 The desktop app on the Mac can stay the official build. Plugin RPC, hooks, events and MCP sync run
 on the server. Manage the server's plugins from the Mac with `orca plugin … --environment <server>`,
 or on the box with `orca-ide plugin …`. Remote plugin panels still do not show on the Mac
@@ -121,6 +153,10 @@ Its `--version` hold would then also cover fork tags.
 
 Here the desktop app owns orcad, and no setting or environment variable points it at this fork:
 
+- The Mac installs its orcad under the SSH login's `~/.orca-remote` with data in `~/.orca`, never
+  in `~/.local/share/orca-server`, so this path cannot overwrite a paired fork server. On every
+  connect it activates its own bundled build when that differs from the active one
+  (`planManagedOrcadAutoUpdate`), whatever the Update behavior setting says.
 - On connect, the Mac uploads the orcad bundled inside its own app. The readiness probe accepts
   only a server whose launcher build hash matches the bundle that client holds
   (`probeManagedOrcadReadiness`). If you replace files on the host by hand, the Mac rejects the
