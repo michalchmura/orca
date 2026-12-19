@@ -5,14 +5,13 @@ The series adds the plugin host on headless `orca serve` (orcad), ported from up
 [#54680](https://github.com/stablyai/orca/pull/54680), and a loopback panel gateway that shows a
 server plugin's panel in a paired desktop's browser tab (patch 0003, see
 [Server plugin panels on the desktop](#server-plugin-panels-on-the-desktop)). It publishes headless
-`orca-server` tarballs built from upstream releases plus these patches. Nothing here changes the
-desktop app.
+`orca-server` tarballs and a [Mac app](#mac-app) built from upstream releases plus these patches.
 
 ## Branches
 
 | Branch | What it is |
 | --- | --- |
-| `nq/automation` (default) | This README, `patches/`, the workflow, and the smoke script. |
+| `nq/automation` (default) | This README, `patches/`, the workflows, and `scripts/`. `patches/mac/` goes into the Mac app only. |
 | `main` | A clean mirror of upstream `main`. Never commit to it. |
 | `nq/main` | Upstream `main` plus `patches/`. Rebuilt hourly. Shows early when the next release will conflict. |
 | `nq/release` | The latest released upstream tag plus `patches/`. This is the source of the newest fork release. |
@@ -31,8 +30,8 @@ requires `pr-check`.
 
 ## How the hourly job works
 
-The workflow is `.github/workflows/nq-sync-release.yml`. It runs at minute 23 of every hour and on
-`workflow_dispatch`, which accepts an `upstream_tag` input, a `rebuild` flag and `dry_run` (build and smoke a branch, publish nothing). Its concurrency
+The workflow is `.github/workflows/nq-sync-release.yml`. [`nq-tick`](#the-hourly-trigger) starts it
+every hour, with cron as the fallback. It also runs on `workflow_dispatch`, which accepts an `upstream_tag` input, a `rebuild` flag and `dry_run` (build and smoke a branch, publish nothing). Its concurrency
 group makes runs queue instead of overlapping.
 
 1. **plan**: picks the latest stable upstream release (`gh release view -R stablyai/orca`). It
@@ -50,7 +49,8 @@ group makes runs queue instead of overlapping.
 4. **publish**: creates the GitHub release `<tag>-nq.<n>`. It attaches both tarballs and an
    `orca-server-sha256sums.txt` in upstream's format. The notes record `nq-upstream:` and
    `nq-series:`.
-5. **report-failure / close-failure**: any failed job opens one issue labelled `nq-sync-failure`,
+5. **start-mac-app**: starts `nq-mac-app.yml` for the new release. See [Mac app](#mac-app).
+6. **report-failure / close-failure**: any failed job opens one issue labelled `nq-sync-failure`,
    or updates the open one. The issue lists the failing job and step and quotes the last log lines.
    A later green run closes it. A failed run never publishes a release.
 
@@ -80,6 +80,18 @@ the strings, while the status uses `compareAppVersions`. That arrow is not an up
 Releases cut before this stamp (`v1.4.314-nq.1`) report plain `1.4.314`. The plan step only
 counts a release as done for a patch series when its notes carry `nq-app-version:`.
 
+### The hourly trigger
+
+GitHub may delay cron runs and drop them under load ("some queued jobs may be dropped", in
+[its docs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)).
+On 2026-12-19 the workflow was active from 10:22 UTC, but cron started it once, at 15:32. GitHub
+shows no reason: the missing runs do not exist, they did not fail.
+
+So `.github/workflows/nq-tick.yml` is a chain. Each run waits in the `nq-tick` environment, whose
+60-minute wait timer needs no runner, then starts the sync, the Mac app retry and its own successor.
+Cron on `nq-tick` and on the sync only restarts a broken chain. To restart it by hand, run
+`gh workflow run nq-tick.yml -R michalchmura/orca`. To stop it, disable the `nq tick` workflow.
+
 ### Secrets
 
 - `NQ_PUSH_TOKEN` (optional, recommended): a fine-grained PAT for this repo only, with Contents
@@ -90,13 +102,103 @@ counts a release as done for a patch series when its notes carry `nq-app-version
   so it stays reproducible. `GITHUB_TOKEN` pushes start no workflows. Pushes with the PAT do, so
   the quarantine step disables upstream workflows once a push has registered them.
 
+## Mac app
+
+Each fork release gets `orca-nq-macos-arm64.zip` and `orca-nq-macos-x64.zip` about 40 minutes after
+its server files. It is upstream's desktop app with the same patches, plus `patches/mac/`.
+
+### Install, update, go back
+
+Run these in Terminal.app, not in a terminal inside Orca.
+
+```sh
+# Install. Downloads first, then waits for you to quit Orca, replaces it and opens the new one.
+curl -fsSL https://raw.githubusercontent.com/michalchmura/orca/nq/automation/scripts/orca-nq.sh | bash -s install
+
+~/.orca-nq/orca-nq status         # installed and newest version
+~/.orca-nq/orca-nq update         # update now instead of waiting for the background updater
+~/.orca-nq/orca-nq auto off       # stop background updates (auto on starts them again)
+~/.orca-nq/orca-nq install v1.4.315-nq.2   # one chosen release; turns background updates off
+~/.orca-nq/orca-nq official       # go back to the newest official Orca and stop nq updates
+```
+
+After `install`, a LaunchAgent checks every 30 minutes. It downloads a new release, shows a
+notification, and replaces the app the next time Orca is closed. It never quits Orca. If the app in
+`/Applications` is the official one, it does nothing.
+
+Do not download the zip in a browser: macOS then quarantines it, and Gatekeeper blocks it.
+
+**What macOS asks for.** After the first install and after each update:
+
+- The login password for "Orca Safe Storage". Choose **Always Allow**. Until you do, Orca cannot
+  read its saved secrets. It keeps them encrypted on disk, so answering later loses nothing.
+- Any privacy permission you use with Orca (Accessibility, Screen Recording, folders) again. If the
+  switch is on but does not work, turn it off and on.
+
+If macOS says Terminal or bash was prevented from modifying apps, allow it under System Settings >
+Privacy & Security > App Management, then run `update`.
+
+### It replaces the official app
+
+The fork keeps upstream's name and bundle id, so it uses the same settings, paired servers, bots
+(`~/Library/Application Support/orca`, `~/.orca`) and keychain item. That is why it replaces
+`/Applications/Orca.app`:
+
+- A second app with its own data would start empty: every server would need pairing again, and its
+  keychain key could not open the existing secrets.
+- A second app with the same data is safe but useless. Orca holds a lock on its data folder, so the
+  second one hands over to the first and exits.
+
+You can tell the fork by its version: **Orca > About** and **Settings > Updates** show `1.4.315+nq.2`.
+Before it first replaces an official app, the script clones both data folders to
+`~/.orca-nq/data-backup-<date>` (APFS clones, so they take almost no space). `official` leaves your
+data where it is. It installs the newest official release, which is never older than the fork's base.
+
+### Updates
+
+The official updater is off in nq builds (`patches/mac/0001`), including **Check for Updates**, which
+answers with the command above. Its feed is hard-coded to stablyai/orca, and versions compare
+without their `+nq.<n>` part. So it would never offer nq.2 to nq.1, and would offer the official
+1.4.316 to 1.4.315+nq.1. The build also ships no `app-update.yml`.
+
+### Signing
+
+The app is ad-hoc signed: macOS identifies it by the hash of that exact build and by no developer.
+
+| | Ad hoc (now) | With a Developer ID |
+| --- | --- | --- |
+| First launch | Works when installed by the script. Blocked when downloaded in a browser. | Works either way. |
+| In-app updates | Impossible. Squirrel.Mac accepts an update only if it meets the running app's designated requirement, which here is one exact build. | Possible, after also pointing the feed at this repo and giving nq builds versions that sort. |
+| Keychain and privacy permissions | Asked again after every update. | Asked once, when you switch from the official app. |
+
+A Developer ID needs an Apple Developer Program membership (99 USD a year) and these repository
+secrets, under upstream's names: `MAC_CERTS` (the Developer ID Application `.p12`, base64),
+`MAC_CERTS_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`. In the build,
+`scripts/nq-mac-builder.config.cjs` would drop `identity: '-'` and turn on hardened runtime and
+notarization. The fork has none of these secrets, and the build refuses to start with upstream's
+signing variables set.
+
+### How it is built
+
+`nq-mac-app.yml` takes the newest fork release, checks out the patches that release was built from,
+and builds each architecture on its own macOS runner. It launches the zipped app, checks the version,
+the signature and that **Check for Updates** stays off, then attaches it. On a clean Mac runner it
+then runs the commands above against the published files.
+
+A failure opens or updates one issue labelled `nq-mac-failure`. The server release stays published,
+and each hourly run retries for 12 hours. After that, run the workflow with `force`. PRs that touch
+the Mac files get the same build without publishing.
+
+The build sets none of upstream's telemetry, diagnostics or release variables, so the app sends no
+telemetry. The server it deploys to SSH hosts covers Linux x64 and arm64 (glibc 2.28 or newer) and
+the Mac's own architecture. Alpine, older Linux and Windows hosts need the official app.
+
 ## Server plugin panels on the desktop
 
 Patch 0003. The desktop app draws panels, custom editors and status items only for plugins
 installed on the desktop itself: its frames load from local files over IPC
 (`orca-plugin-frame://`), and the web client turns plugins off. Putting a server plugin into the
-Mac's sidebar needs a fork of the desktop app. This fork does not build one (see
-[What is left](#what-is-left)). It uses what the stock desktop already does instead: it forwards a
+Mac's sidebar needs more desktop patches (see [What is left](#what-is-left)). This patch uses what the stock desktop already does instead: it forwards a
 paired server's loopback ports over the authenticated runtime connection (`network.portForward.v1`)
 and opens a server terminal's `http://127.0.0.1:<port>` links through that forward.
 
@@ -111,8 +213,7 @@ http://127.0.0.1:40915/open?t=…
 
 ### Open a panel from the Mac
 
-1. Install a fork release on the server (above) that includes patch 0003. The Mac keeps the
-   official desktop app; nothing is installed on it.
+1. Install a fork release on the server that includes patch 0003. The Mac can run the official app.
 2. On the Mac, open a terminal on that server in Orca: a workspace that runs on the paired
    server, so the terminal runs there.
 3. Run `orca plugin list` to find the plugin key, then `orca plugin open <plugin-key>`. Add
@@ -159,12 +260,9 @@ there by itself:
 
 - **Custom editors**: they open files from the desktop's editor, so they still need the desktop
   app. `orca plugin open --editor` on a fork server refuses with that reason.
-- **Sidebar panels and live status items in the Mac's status bar**: they need a fork desktop
-  build (Plan B). For macOS arm64 that means an unsigned or ad-hoc signed app, or Developer ID
-  signing and notarization with the owner's Apple account. Unsigned builds need
-  `xattr -dr com.apple.quarantine` after every download, Squirrel.Mac will not update them, the
-  update feed is hard-coded to stablyai (`MAIN_RELEASE_REPO`), and TCC and keychain prompts come
-  back on every rebuild. The real fix belongs upstream (#52269, #30852, #37788).
+- **Sidebar panels and live status items in the Mac's status bar**: they need desktop patches. The
+  [Mac app](#mac-app) can carry them; nobody has written them. The real fix belongs upstream
+  (#52269, #30852, #37788).
 - **Theme and workspace context**: the tab follows the browser's light or dark preference with
   no Orca design tokens, so panels fall back to their own colours. A panel that reads "the current
   workspace" has none in a tab. Panels built as TSX components (`ui: "components"`) need the
@@ -183,6 +281,7 @@ git clone https://github.com/michalchmura/orca && cd orca
 git fetch https://github.com/stablyai/orca.git 'refs/tags/v1.4.315:refs/tags/v1.4.315'
 git checkout -b rebase v1.4.315
 git am --3way ../path/to/nq/automation/patches/*.patch   # resolve, git am --continue
+# for the Mac app, do the same with patches/mac/*.patch on top, and export it separately
 pnpm install && pnpm tc:node                              # plus the patch tests
 git format-patch -o /tmp/p v1.4.315..HEAD
 # replace patches/ on nq/automation with /tmp/p/*.patch, commit, push; then run the workflow
@@ -264,20 +363,9 @@ Here the desktop app owns orcad, and no setting or environment variable points i
   override (`ORCA_TEST_ORCAD_UPDATE_RELEASE_BASE_URL`) works only in an isolated E2E profile
   (`ORCA_E2E_USER_DATA_DIR`) and only against a loopback URL.
 
-So an SSH-managed host gets the plugin host only from a **fork build of the desktop app**, which
-bundles the patched orcad. This fork does not build one yet. If it ever must:
-
-- Build on a `macos-15` GitHub runner (free for public repos), using upstream's mac release
-  workflow.
-- Without an Apple Developer ID certificate and notarization credentials (an Apple Developer
-  Program membership), the app is unsigned or ad-hoc signed. Gatekeeper blocks a downloaded copy
-  until you run `xattr -dr com.apple.quarantine`. Squirrel.Mac auto-update refuses unsigned
-  builds, and the built-in updater feed is stablyai's anyway. macOS ties privacy permissions
-  (Accessibility, Screen Recording) and the Safe Storage keychain entry to the code signature, so
-  every rebuild prompts again. With the official bundle id, the build would also fight the
-  official app over its keychain items.
-- Signing needs the `.p12`, its password, an App Store Connect API key, and electron-builder's
-  `CSC_*` / `APPLE_*` environment variables as secrets.
+So an SSH-managed host gets the plugin host only from the fork's [Mac app](#mac-app), which bundles
+the patched orcad. Pressing **Update** for such a host in Settings would still fetch the official
+server.
 
 Prefer a paired headless server (the `nq orca` setup above) for hosts that need plugins. That
 needs no desktop fork.
