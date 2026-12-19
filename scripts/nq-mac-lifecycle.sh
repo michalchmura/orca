@@ -14,6 +14,12 @@ orca_nq() { "$HOME/.orca-nq/orca-nq" "$@"; }
 installed() { plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist"; }
 requirement() { codesign -d -r- "$1" 2>/dev/null | sed -n 's/^# *//; s/^designated => //p'; }
 pass() { echo "PASS $*"; }
+# Which code may read the app's encryption key: a team id for Developer ID, one exact build for ad hoc.
+keychain_owner() {
+  security dump-keychain -a 2>/dev/null |
+    awk '/"svce"<blob>="Orca Safe Storage"/ { on = 1 } /^keychain:/ { on = 0 } on && /(description|requirement): / { print }' |
+    sed -E 's/^ *//' | sort -u | tr '\n' ';' | cut -c1-600
+}
 expect() { [ "$2" = "$3" ] || { echo "FAIL $1: got '$2', expected '$3'" >&2; exit 1; }; pass "$1: $2"; }
 
 echo "macOS $(sw_vers -productVersion)"
@@ -44,10 +50,9 @@ fi
 pass "the nq app does not match the official app's requirement (keychain and privacy grants do not carry over)"
 echo "FACT Gatekeeper's verdict on the app: $(spctl --assess --type execute -vv "$app" 2>&1 | tr '\n' ' ')"
 node "$here/nq-mac-smoke.mjs" --app "$app" --version "$version"
-# Which code may read the app's encryption key: a team id for Developer ID, one exact build for ad hoc.
-echo "FACT keychain item 'Orca Safe Storage' is bound to: $(security dump-keychain -a 2>/dev/null |
-  awk '/"svce"<blob>="Orca Safe Storage"/ { on = 1 } /^keychain:/ { on = 0 } on && /description: / { sub(/.*description: /, ""); print }' |
-  grep -Eo '(teamid|cdhash):[0-9A-Za-z]+|[0-9a-f]{60,}' | sort -u | tr '\n' ' ')"
+[ "$(find "$data" -maxdepth 1 | wc -l)" -gt 5 ] || { echo "FAIL the app did not use $data" >&2; exit 1; }
+pass "the app keeps its data in $data"
+echo "FACT keychain item after an nq build created it: $(keychain_owner)"
 orca_nq update
 orca_nq status
 
@@ -74,3 +79,19 @@ expect "back on the official app" "$(installed)" "$official"
 if [ -e "$HOME/Library/LaunchAgents/com.michalchmura.orca-nq.plist" ]; then echo "FAIL updater left behind" >&2; exit 1; fi
 pass "nq updates are off"
 expect "settings folder still there" "$(cat "$data/nq-lifecycle-marker")" keep
+
+# What the owner meets: the official app made the keychain item, then an nq build asks for it.
+# Facts only. Nobody can answer a macOS prompt on this runner.
+set +e
+security delete-generic-password -s 'Orca Safe Storage' >/dev/null 2>&1
+"$app/Contents/MacOS/Orca" >/dev/null 2>&1 &
+sleep 40
+kill %1 && wait %1
+echo "FACT keychain item after the official app created it: $(keychain_owner)"
+orca_nq install
+"$app/Contents/MacOS/Orca" >/dev/null 2>&1 &
+sleep 40
+echo "FACT keychain prompt while the nq build starts over it: $(pgrep -lf SecurityAgent | head -3 | tr '\n' ';')"
+screencapture -x "${RUNNER_TEMP:-/tmp}/keychain.png"
+kill -9 %1 2>/dev/null
+exit 0
