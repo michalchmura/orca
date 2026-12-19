@@ -16,9 +16,11 @@ requirement() { codesign -d -r- "$1" 2>/dev/null | sed -n 's/^# *//; s/^designat
 pass() { echo "PASS $*"; }
 # Which code may read the app's encryption key: a team id for Developer ID, one exact build for ad hoc.
 keychain_owner() {
-  security dump-keychain -a 2>/dev/null |
-    awk '/"svce"<blob>="Orca Safe Storage"/ { on = 1 } /^keychain:/ { on = 0 } on && /(description|requirement): / { print }' |
-    sed -E 's/^ *//' | sort -u | tr '\n' ';' | cut -c1-600
+  security dump-keychain -a 2>/dev/null | awk '
+    /^keychain:/ { if (item ~ /[Oo]rca Safe Storage/) print item; item = "" }
+    { item = item $0 "\n" }
+    END { if (item ~ /[Oo]rca Safe Storage/) print item }' |
+    grep -E '"svce"|authorizations|description|requirement|: /' | sed -E 's/^ +//' | tr '\n' ';' | cut -c1-1800
 }
 expect() { [ "$2" = "$3" ] || { echo "FAIL $1: got '$2', expected '$3'" >&2; exit 1; }; pass "$1: $2"; }
 
@@ -89,6 +91,7 @@ expect "settings folder still there" "$(cat "$data/nq-lifecycle-marker")" keep
 # Facts only. Nobody can answer a macOS prompt on this runner.
 set +e
 security delete-generic-password -s 'Orca Safe Storage' >/dev/null 2>&1
+security delete-generic-password -s 'orca Safe Storage' >/dev/null 2>&1
 "$app/Contents/MacOS/Orca" >/dev/null 2>&1 &
 sleep 40
 kill %1 && wait %1
