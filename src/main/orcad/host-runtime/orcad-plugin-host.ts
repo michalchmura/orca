@@ -41,8 +41,14 @@ import {
 } from '../../startup/plugin-startup/team-plugin-policy-reconciliation'
 import {
   setPluginInstallServicesForRpc,
-  setPluginServiceForRpc
+  setPluginServiceForRpc,
+  setPluginViewForRpc
 } from '../../runtime/rpc/methods/plugins/plugin-rpc-slots'
+import {
+  PluginStatusBarState,
+  pluginStatusBarRevision
+} from '../../plugins/status-bar/plugin-status-bar-state'
+import { createOrcadPluginPanelGateway } from './plugin-panel-gateway/plugin-panel-gateway'
 
 // Like desktop: catalog fetches and team policy must not compete with startup.
 const PLUGIN_MARKETPLACE_STARTUP_DELAY_MS = 15_000
@@ -99,7 +105,9 @@ export async function startOrcadPluginHost(input: {
       currentWorkerEntryLayout(__dirname),
       'plugin-host-entry.js'
     ),
-    editorTypography: createPluginEditorTypographySource(store)
+    editorTypography: createPluginEditorTypographySource(store),
+    // Read by the panel gateway's status list; no window shows it here.
+    statusBar: new PluginStatusBarState()
   })
   host.pluginService = service
 
@@ -162,6 +170,24 @@ export async function startOrcadPluginHost(input: {
     setPluginInstallServicesForRpc(null)
   })
   bindPluginRpcServices(store, service, ensureMarketplaceServices)
+  // `orca plugin open` here answers a single-use link a paired desktop opens in a browser tab.
+  const panelGateway = createOrcadPluginPanelGateway({
+    service,
+    serverVersion: defaultOrcadAppVersion()
+  })
+  setPluginViewForRpc(panelGateway.view)
+  cleanups.push(() => {
+    setPluginViewForRpc(null)
+    void panelGateway.dispose()
+  })
+  cleanups.push(
+    service.onChanged(() =>
+      service.options.statusBar?.prune((pluginKey) => {
+        const plugin = service.findApprovedPlugin(pluginKey, true)
+        return plugin ? pluginStatusBarRevision(plugin) : null
+      })
+    )
+  )
   const forwardAgentStatus = createPluginAgentStatusForwarder(delegate, service)
   cleanups.push(
     agentHookServer.subscribeEnrichedStatus((enriched) =>
