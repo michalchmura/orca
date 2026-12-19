@@ -250,7 +250,6 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           SERIES: ${{ needs.plan.outputs.series }}
           PATCHED: ${{ steps.source.outputs.patched }}
-          TARGET: ${{ steps.source.outputs.target }}
         run: |
           set -euo pipefail
           cd dist
@@ -258,7 +257,7 @@ jobs:
           {
             echo "Headless orca-server built from upstream [\`$TAG\`](https://github.com/$UPSTREAM_REPO/releases/tag/$TAG) plus this fork's patches/ (plugin host on orcad, stablyai/orca#54680)."
             echo
-            echo "Patched source: \`$PATCHED\` (\`git am\` of [patches/](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/patches) on \`$TAG\`). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Patched source: \`$PATCHED\` (branch \`nq/release\` when it could be pushed) (\`git am\` of [patches/](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/patches) on \`$TAG\`). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo
             echo "Install on a host: see [README](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#pick-up-a-release)."
             echo
@@ -269,7 +268,15 @@ jobs:
             echo "nq-upstream: $TAG"
             echo "nq-series: $SERIES"
           } > notes.md
-          gh release create "$VERSION" -R "$GITHUB_REPOSITORY" --target "$TARGET" --title "$VERSION" --notes-file notes.md --latest \
+          # The tag marks a parentless commit holding only the release record: GITHUB_TOKEN may not
+          # point a new ref at commits that carry .github/workflows/ changes.
+          record="$(printf 'upstream: %s\nseries: %s\npatched-source: %s\nautomation: %s\nrun: %s\n' \
+            "$TAG" "$SERIES" "$PATCHED" "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
+          blob="$(gh api "repos/$GITHUB_REPOSITORY/git/blobs" -f content="$record" -f encoding=utf-8 -q .sha)"
+          tree="$(gh api "repos/$GITHUB_REPOSITORY/git/trees" -f 'tree[][path]=NQ-RELEASE' -f 'tree[][mode]=100644' -f 'tree[][type]=blob' -f "tree[][sha]=$blob" -q .sha)"
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/git/commits" -f message="$VERSION" -f tree="$tree" -q .sha)"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$VERSION" -f sha="$commit" >/dev/null
+          gh release create "$VERSION" -R "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --notes-file notes.md --latest \
             orca-server-linux-x64.tar.gz orca-server-linux-arm64.tar.gz orca-server-sha256sums.txt
           echo "Released [$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"
 
@@ -291,13 +298,16 @@ jobs:
           set -euo pipefail
           failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --paginate \
             -q '.jobs[] | select(.conclusion == "failure") | "- **\(.name)** → step: " + ([.steps[] | select(.conclusion == "failure") | .name] | join(", "))')"
-          log="$(gh run view "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" --log-failed 2>/dev/null | sed -E 's/^[^\t]*\t[^\t]*\t//' | grep -v '^\s*$' | tail -n 80 || true)"
+          log=""
+          for job in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --paginate -q '.jobs[] | select(.conclusion == "failure") | .id'); do
+            log+="$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" 2>/dev/null | sed -E 's/\x1b\[[0-9;]*m//g; s/^[0-9TZ:.-]+ //' | grep -v '^\s*$' | tail -n 60 || true)"$'\n'
+          done
           {
             echo "The hourly sync failed, so nothing was released. Upstream tag: \`${TAG:-unknown}\`. Run: $RUN_URL"
             echo
             echo "$failed"
             echo
-            echo "<details><summary>Last 80 log lines of the failed steps</summary>"
+            echo "<details><summary>Last 60 log lines of each failed job</summary>"
             echo
             echo '```'
             printf '%s\n' "$log" | cut -c1-400
