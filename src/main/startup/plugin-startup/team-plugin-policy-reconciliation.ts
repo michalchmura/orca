@@ -10,7 +10,6 @@ import type {
   PluginMarketplaceInstallPreview,
   PluginMarketplacePreviewIdentity
 } from '../../plugins/catalog/plugin-marketplace-installer'
-import { BrowserWindow } from 'electron'
 import { recordRequiredPluginFailures } from '../../plugins/catalog/required-plugin-failures'
 import * as teamPolicy from '../../plugins/installation/plugin-team-install-policy'
 import type { Store } from '../../persistence/loading-store/store'
@@ -50,6 +49,8 @@ export type WatchTeamPluginPolicyOptions = {
   /** Shared initial discovery promise so an immediate policy wake reuses it instead of queueing a second pass. */
   initialRefresh?: { snapshot: string | undefined; scanId: number; promise: Promise<void> }
   onPolicyChanged?: () => void
+  /** Desktop repaints its windows; orcad has none, so `orca plugin list` reads the failures. */
+  onRequiredPluginFailuresChanged?: () => void
 }
 
 export function watchTeamPluginPolicy(
@@ -75,12 +76,7 @@ export function watchTeamPluginPolicy(
   type TeamScope = ReturnType<typeof getActiveTeamProfileScope>
   const publish = (scope: TeamScope, failures?: readonly string[]): void => {
     if (recordRequiredPluginFailures(scope, failures)) {
-      const event = { contentPacksChanged: false, requiredPluginFailuresChanged: true }
-      for (const window of BrowserWindow.getAllWindows()) {
-        if (!window.isDestroyed()) {
-          window.webContents.send('plugins:changed', event)
-        }
-      }
+      options?.onRequiredPluginFailuresChanged?.()
     }
   }
 
