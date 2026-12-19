@@ -1,0 +1,349 @@
+#!/bin/bash
+# Installs the nq build of Orca on a Mac, keeps it on the newest nq release, and goes back to the
+# official app. Runs on the bash 3.2 that macOS ships. No sudo.
+#
+#   curl -fsSL https://raw.githubusercontent.com/michalchmura/orca/nq/automation/scripts/orca-nq.sh | bash -s install
+#
+# The whole script is one function call on the last line, so a cut-off download runs nothing.
+set -euo pipefail
+
+REPO=michalchmura/orca
+UPSTREAM=stablyai/orca
+SCRIPT_URL="https://raw.githubusercontent.com/$REPO/nq/automation/scripts/orca-nq.sh"
+BUNDLE_ID=com.stablyai.orca
+UPSTREAM_TEAM=6CX3WHS9HZ
+APP="${ORCA_NQ_APP:-/Applications/Orca.app}"
+NQ_HOME="$HOME/.orca-nq"
+DATA="$HOME/Library/Application Support/orca"
+LABEL=com.michalchmura.orca-nq
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG="$HOME/Library/Logs/orca-nq.log"
+CHECK_SECONDS=1800
+WORK=""
+
+usage() {
+  cat <<'USAGE'
+Usage: orca-nq <command>
+  install [tag]   install the newest nq build (or one tag, which also turns automatic updates off)
+  update          update now if a newer nq build exists
+  status          show the installed and newest versions and whether automatic updates are on
+  auto on|off     turn the background updater on or off
+  official        go back to the newest official Orca and stop all nq updates
+USAGE
+}
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'orca-nq: %s\n' "$*" >&2; exit 1; }
+cleanup() { if [ -n "$WORK" ]; then rm -rf "$WORK"; fi; }
+
+notify() {
+  say "$1"
+  /usr/bin/osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Orca nq"' -e 'end run' "$1" >/dev/null 2>&1 || true
+}
+
+arch() {
+  # uname reports x86_64 under Rosetta.
+  if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then echo arm64; else echo x64; fi
+}
+
+bundle_version() { /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
+installed_version() { bundle_version "$APP"; }
+is_nq() { case "$1" in *+nq.*) return 0 ;; *) return 1 ;; esac; }
+fetch() { /usr/bin/curl -fsSL --retry 3 --connect-timeout 20 "$@"; }
+
+# Newest nq release that carries this Mac's app. The server release is published first, so the
+# newest release can lack it for a while.
+latest_tag() {
+  fetch "https://api.github.com/repos/$REPO/releases?per_page=50" -o "$WORK/releases.json" ||
+    die "could not read the release list from GitHub"
+  /usr/bin/osascript -l JavaScript - "$WORK/releases.json" "orca-nq-macos-$(arch).zip" <<'JXA'
+ObjC.import('Foundation')
+function run(argv) {
+  const text = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null)
+  const found = JSON.parse(text.js)
+    .filter((r) => !r.draft)
+    .map((r) => ({ tag: r.tag_name, m: /^v(\d+)\.(\d+)\.(\d+)-nq\.(\d+)$/.exec(r.tag_name), names: r.assets.filter((a) => a.state === 'uploaded').map((a) => a.name) }))
+    .filter((r) => r.m && r.names.includes(argv[1]) && r.names.includes(argv[1] + '.sha256'))
+  found.sort((a, b) => {
+    for (let i = 1; i <= 4; i++) if (a.m[i] !== b.m[i]) return Number(b.m[i]) - Number(a.m[i])
+    return 0
+  })
+  return found.length ? found[0].tag : ''
+}
+JXA
+}
+
+# v1.4.315-nq.2 -> 1.4.315+nq.2
+tag_version() { printf '%s' "$1" | sed -E 's/^v//; s/-nq\./+nq./'; }
+
+# newer A B: A is a later nq build than B. GitHub order is not enough: a tag can be installed by hand.
+newer() {
+  local a b i
+  local IFS=' '
+  # shellcheck disable=SC2207 # both are plain digits and spaces
+  a=($(printf '%s' "$1" | tr -c '0-9' ' ')) b=($(printf '%s' "$2" | tr -c '0-9' ' '))
+  for i in 0 1 2 3; do
+    if [ "${a[$i]:-0}" -gt "${b[$i]:-0}" ]; then return 0; fi
+    if [ "${a[$i]:-0}" -lt "${b[$i]:-0}" ]; then return 1; fi
+  done
+  return 1
+}
+
+# The app itself, not the CLI or helpers that run the same binary on a script file, and not the
+# terminal daemon, which outlives the app on purpose.
+app_running() {
+  /bin/ps -axww -o command= | awk -v bin="$APP/Contents/MacOS/Orca" '
+    index($0, bin) == 1 { rest = substr($0, length(bin) + 1); if (rest == "" || (rest ~ /^ / && rest !~ /\.js( |$)/)) found = 1 }
+    END { exit !found }'
+}
+
+wait_for_quit() {
+  if ! app_running; then return 0; fi
+  say "Ready. Quit Orca now (Cmd-Q); this continues by itself. Your terminals keep running."
+  while app_running; do sleep 1; done
+}
+
+# An update the official app already staged installs when that app quits, over whatever is there.
+stop_official_installer() {
+  local tries=0
+  /bin/launchctl remove "$BUNDLE_ID.ShipIt" >/dev/null 2>&1 || true
+  while /usr/bin/pgrep -f "Squirrel.framework.*ShipIt $BUNDLE_ID" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 60 ]; then die "the official updater is still installing; run this again in a minute"; fi
+    sleep 1
+  done
+  rm -f "$HOME/Library/Caches/$BUNDLE_ID.ShipIt/ShipItState.plist"
+}
+
+download_nq() {
+  local tag=$1 version zip
+  version=$(tag_version "$tag")
+  zip="orca-nq-macos-$(arch).zip"
+  say "Downloading $version ($(arch))..."
+  fetch "https://github.com/$REPO/releases/download/$tag/$zip" -o "$WORK/$zip" || die "could not download $zip from $tag"
+  fetch "https://github.com/$REPO/releases/download/$tag/$zip.sha256" -o "$WORK/$zip.sha256" || die "could not download the checksum from $tag"
+  (cd "$WORK" && /usr/bin/shasum -a 256 -c "$zip.sha256" >/dev/null) || die "checksum mismatch for $zip"
+  unpack "$WORK/$zip"
+  [ "$(bundle_version "$WORK/app/Orca.app")" = "$version" ] || die "$tag holds a different version"
+}
+
+unpack() {
+  rm -rf "$WORK/app"
+  mkdir "$WORK/app"
+  /usr/bin/ditto -x -k "$1" "$WORK/app"
+  rm -f "$1"
+  /usr/bin/codesign --verify --deep --strict "$WORK/app/Orca.app" || die "the downloaded app's signature is broken"
+  [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$WORK/app/Orca.app/Contents/Info.plist")" = "$BUNDLE_ID" ] ||
+    die "the downloaded app has an unexpected bundle id"
+}
+
+# Call only while the app is closed. The old app is deleted only after the new one is in place.
+swap_in() {
+  stop_official_installer
+  rm -rf "$WORK/old"
+  if [ -e "$APP" ] && ! mv "$APP" "$WORK/old"; then
+    die "macOS did not let this replace $APP. Allow it under System Settings > Privacy & Security > App Management (Terminal, or bash for the background updater), then run ~/.orca-nq/orca-nq update"
+  fi
+  if ! mv "$WORK/app/Orca.app" "$APP"; then
+    if [ -e "$WORK/old" ]; then mv "$WORK/old" "$APP"; fi
+    die "could not move the new app to $APP; the old one is back"
+  fi
+}
+
+# APFS clones: instant, and no extra space until files change.
+back_up_data() {
+  local dir
+  dir="$NQ_HOME/data-backup-$(date +%Y%m%d-%H%M%S)"
+  if [ ! -d "$DATA" ]; then return 0; fi
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  # cp reports live sockets as errors; they hold no data.
+  cp -cRp "$DATA" "$dir/" 2>"$dir/cp.log" || grep -v 'socket' "$dir/cp.log" >&2 || true
+  if [ -d "$HOME/.orca" ]; then cp -cRp "$HOME/.orca" "$dir/dot-orca" 2>>"$dir/cp.log" || true; fi
+  [ -d "$dir/orca" ] || die "could not back up $DATA"
+  say "Settings backed up to $dir"
+}
+
+refresh_script() {
+  local next="$WORK/orca-nq"
+  mkdir -p "$NQ_HOME"
+  if fetch "$SCRIPT_URL" -o "$next" && /bin/bash -n "$next" && grep -q '^main "\$@"$' "$next"; then
+    chmod 755 "$next"
+    mv "$next" "$NQ_HOME/orca-nq"
+  elif [ ! -x "$NQ_HOME/orca-nq" ]; then
+    die "could not save the updater to $NQ_HOME"
+  fi
+}
+
+agent_on() { [ -f "$PLIST" ] && /bin/launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; }
+
+auto_off() {
+  # From inside the agent, bootout would kill this run; only people turn it off.
+  /bin/launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
+  rm -f "$PLIST"
+}
+
+auto_on() {
+  auto_off
+  mkdir -p "$(dirname "$PLIST")" "$(dirname "$LOG")"
+  cat >"$PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$NQ_HOME/orca-nq</string><string>background</string></array>
+  <key>StartInterval</key><integer>$CHECK_SECONDS</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict></plist>
+PLIST
+  /usr/bin/plutil -lint "$PLIST" >/dev/null
+  # bootout returns before launchd has let go of the old job.
+  local try
+  for try in 1 2 3 4 5; do
+    if /bin/launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null; then return 0; fi
+    sleep "$try"
+  done
+  die "could not start the background updater; updates still work with: ~/.orca-nq/orca-nq update"
+}
+
+open_app() {
+  if [ -n "${ORCA_NQ_NO_OPEN:-}" ]; then return 0; fi
+  /usr/bin/open "$APP" || say "Open Orca from Applications."
+}
+
+cmd_install() {
+  local tag=${1:-} pinned=${1:-} before
+  if [ -n "$tag" ]; then
+    printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-nq\.[0-9]+$' || die "a tag looks like v1.4.315-nq.2"
+  else
+    tag=$(latest_tag)
+    [ -n "$tag" ] || die "no nq release has a Mac app for $(arch) yet"
+  fi
+  download_nq "$tag"
+  wait_for_quit
+  before=$(installed_version)
+  if ! is_nq "$before"; then back_up_data; fi
+  swap_in
+  refresh_script
+  if [ -n "$pinned" ]; then auto_off; else auto_on; fi
+  say "Installed Orca $(installed_version)${before:+ (was $before)}."
+  if [ -n "$pinned" ]; then say "Automatic updates are off because you chose a tag. Turn them on with: ~/.orca-nq/orca-nq auto on"; fi
+  say "macOS asks for your login password for \"Orca Safe Storage\" after each nq update: choose Always Allow."
+  open_app
+}
+
+cmd_update() {
+  local current tag version
+  current=$(installed_version)
+  is_nq "$current" || die "$APP is ${current:-missing}, not an nq build. Run: ~/.orca-nq/orca-nq install"
+  tag=$(latest_tag)
+  version=$(tag_version "$tag")
+  if [ -z "$tag" ] || ! newer "$version" "$current"; then
+    say "Orca $current is the newest nq build."
+    return 0
+  fi
+  download_nq "$tag"
+  wait_for_quit
+  swap_in
+  refresh_script
+  say "Updated Orca $current to $version."
+  open_app
+}
+
+# The LaunchAgent's run: download in the background, replace the app only while it is closed.
+cmd_background() {
+  local current tag version waited=0
+  current=$(installed_version)
+  # The owner went back to the official app, or removed it: leave it alone.
+  is_nq "$current" || return 0
+  tag=$(latest_tag)
+  version=$(tag_version "$tag")
+  if [ -z "$tag" ] || ! newer "$version" "$current"; then return 0; fi
+  say "$(date '+%Y-%m-%d %H:%M:%S') $current -> $version"
+  download_nq "$tag"
+  if app_running; then
+    if [ "$(cat "$NQ_HOME/notified" 2>/dev/null || true)" != "$version" ]; then
+      notify "Orca $version is ready. It installs the next time you quit Orca."
+      printf '%s' "$version" >"$NQ_HOME/notified"
+    fi
+    # Stop in time for a still newer release; the next run downloads again.
+    while app_running; do
+      if [ "$waited" -ge 21600 ]; then return 0; fi
+      sleep 5
+      waited=$((waited + 5))
+    done
+  fi
+  # A command run by hand may have changed the app meanwhile.
+  if [ "$(installed_version)" != "$current" ]; then return 0; fi
+  if ! (swap_in); then
+    notify "Orca $version could not be installed. Run ~/.orca-nq/orca-nq update in Terminal."
+    return 1
+  fi
+  refresh_script
+  notify "Orca updated to $version."
+}
+
+cmd_official() {
+  local version zip
+  fetch "https://api.github.com/repos/$UPSTREAM/releases/latest" -o "$WORK/latest.json" || die "could not read the official release"
+  version=$(/usr/bin/plutil -extract tag_name raw -o - "$WORK/latest.json")
+  version=${version#v}
+  zip="Orca-$version-arm64-mac.zip"
+  if [ "$(arch)" = x64 ]; then zip="Orca-$version-mac.zip"; fi
+  say "Downloading the official Orca $version..."
+  fetch "https://github.com/$UPSTREAM/releases/download/v$version/$zip" -o "$WORK/$zip" || die "could not download $zip"
+  unpack "$WORK/$zip"
+  /usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$UPSTREAM_TEAM\"" "$WORK/app/Orca.app" ||
+    die "the download is not signed by Orca's developer"
+  wait_for_quit
+  auto_off
+  swap_in
+  say "Installed the official Orca $(installed_version). It updates itself again. Your settings were not touched."
+  open_app
+}
+
+cmd_status() {
+  local current tag
+  current=$(installed_version)
+  tag=$(latest_tag)
+  say "Installed:         ${current:-nothing at $APP}"
+  say "Newest nq build:   $([ -n "$tag" ] && tag_version "$tag" || echo none)"
+  say "Automatic updates: $(agent_on && echo on || echo off)"
+}
+
+main() {
+  local command=${1:-}
+  if [ "$#" -gt 0 ]; then shift; fi
+  case "$command" in
+    install | update | status | auto | official | background) ;;
+    *) usage; [ -z "$command" ] || [ "$command" = help ] || exit 2; return 0 ;;
+  esac
+  [ "$(uname -s)" = Darwin ] || die "this runs on a Mac"
+  [ "$(id -u)" -ne 0 ] || die "run this as yourself, without sudo"
+  mkdir -p "$NQ_HOME"
+  # A run the Mac was shut down under leaves its download behind.
+  find "$NQ_HOME" -maxdepth 1 -name 'work.*' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+  # On the same disk as the app, so the swap is a rename.
+  WORK=$(mktemp -d "$NQ_HOME/work.XXXXXX")
+  trap cleanup EXIT
+  trap 'exit 1' INT TERM HUP
+  case "$command" in
+    install) cmd_install "$@" ;;
+    update) cmd_update ;;
+    background) cmd_background ;;
+    official) cmd_official ;;
+    status) cmd_status ;;
+    auto)
+      case "${1:-}" in
+        on) if [ ! -x "$NQ_HOME/orca-nq" ]; then refresh_script; fi; auto_on; say "Automatic updates are on." ;;
+        off) auto_off; say "Automatic updates are off." ;;
+        *) die "use: auto on, or auto off" ;;
+      esac
+      ;;
+  esac
+}
+
+main "$@"

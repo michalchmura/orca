@@ -1,0 +1,120 @@
+From bab9c06db475644d23ed69693f995757eae02d8c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sat, 19 Dec 2026 18:18:00 +0000
+Subject: [PATCH] nq: keep upstream's updater off in fork builds of the desktop
+ app
+
+Upstream's feeds are hard-coded to stablyai/orca and compare 1.4.315+nq.1 as plain 1.4.315, so
+they would offer the official 1.4.316 over a fork build and never offer nq.2 over nq.1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../updater/lifecycle/main-window-updater.ts    | 13 ++++++++-----
+ .../updater/lifecycle/updater-menu-checks.ts    |  5 +++++
+ src/main/updater/nq-build.test.ts               | 17 +++++++++++++++++
+ src/main/updater/nq-build.ts                    | 15 +++++++++++++++
+ 4 files changed, 45 insertions(+), 5 deletions(-)
+ create mode 100644 src/main/updater/nq-build.test.ts
+ create mode 100644 src/main/updater/nq-build.ts
+
+diff --git a/src/main/updater/lifecycle/main-window-updater.ts b/src/main/updater/lifecycle/main-window-updater.ts
+index c39e1f8df8b..a97644cd2fe 100644
+--- a/src/main/updater/lifecycle/main-window-updater.ts
++++ b/src/main/updater/lifecycle/main-window-updater.ts
+@@ -13,6 +13,7 @@ import {
+   onTeamCapabilitiesInvalidated
+ } from '../../orca-profiles/cloud-auth/active-team-capabilities'
+ import { getOrcaProfileDirectory } from '../../orca-profiles/profile-storage-paths'
++import { isNqBuild, NQ_UPDATES_OFF } from '../nq-build'
+ import { loadUpdaterService } from '../updater-service-slot'
+ import {
+   markUpdaterSetupRegistered,
+@@ -104,11 +105,13 @@ function buildUpdaterSetupOptions(
+       return isReleaseChannel(override) ? override : null
+     },
+     getTeamUpdatePolicy: () =>
+-      policy.applyEmergencyUpdateFloor(
+-        getActiveTeamCapabilities()?.teamPolicy,
+-        policy.getEmergencyUpdateFloor(),
+-        app.getVersion()
+-      ),
++      isNqBuild(app.getVersion())
++        ? NQ_UPDATES_OFF
++        : policy.applyEmergencyUpdateFloor(
++            getActiveTeamCapabilities()?.teamPolicy,
++            policy.getEmergencyUpdateFloor(),
++            app.getVersion()
++          ),
+     onTeamUpdatePolicyChanged: (listener) => {
+       const syncEmergencyFloor = policy.watchEmergencyUpdateFloor(listener)
+       const syncPolicies = (): void => {
+diff --git a/src/main/updater/lifecycle/updater-menu-checks.ts b/src/main/updater/lifecycle/updater-menu-checks.ts
+index 8f77546e78d..a6097f55dca 100644
+--- a/src/main/updater/lifecycle/updater-menu-checks.ts
++++ b/src/main/updater/lifecycle/updater-menu-checks.ts
+@@ -7,6 +7,7 @@ import { isTeamUpdatesDisabled, managesUpdates } from '../releases/updater-relea
+ import { resolveHostPinnedRemoteTarget } from '../releases/updater-pinned-remote-target'
+ import { holdForDaemonProtocol } from '../releases/updater-daemon-protocol-hold'
+ import { getReleaseDownloadUrl } from '../releases/updater-release-readiness'
++import { isNqBuild, NQ_UPDATES_MESSAGE } from '../nq-build'
+ import { UpdaterCodedError } from './updater-coded-error'
+ import { UpdaterScheduling } from './updater-scheduling'
+ import { isPendingTeamRestart, ReleaseFeedPreflightError } from './updater-state'
+@@ -28,6 +29,10 @@ export abstract class UpdaterMenuChecks extends UpdaterScheduling {
+       this.sendStatus({ state: 'not-available', userInitiated: true })
+       return
+     }
++    if (isNqBuild(app.getVersion())) {
++      this.sendStatus({ state: 'error', message: NQ_UPDATES_MESSAGE, userInitiated: true })
++      return
++    }
+     const team = this.getTeamUpdatePolicy?.()
+     if (isTeamUpdatesDisabled(team, app.getVersion())) {
+       this.sendStatus({
+diff --git a/src/main/updater/nq-build.test.ts b/src/main/updater/nq-build.test.ts
+new file mode 100644
+index 00000000000..2c036af21d3
+--- /dev/null
++++ b/src/main/updater/nq-build.test.ts
+@@ -0,0 +1,17 @@
++import { describe, expect, it } from 'vitest'
++import { isNqBuild, NQ_UPDATES_OFF } from './nq-build'
++import { isTeamUpdatesDisabled, teamAllowsUpdate } from './releases/updater-release-policy'
++
++describe('nq build updates', () => {
++  it('recognises only fork versions', () => {
++    expect(isNqBuild('1.4.315+nq.2')).toBe(true)
++    expect(isNqBuild('1.4.315')).toBe(false)
++    expect(isNqBuild('1.4.316-rc.1')).toBe(false)
++  })
++
++  it('refuses the next official release', () => {
++    expect(isTeamUpdatesDisabled(NQ_UPDATES_OFF, '1.4.315+nq.1')).toBe(true)
++    const approval = { policy: NQ_UPDATES_OFF, tags: ['v1.4.316'] }
++    expect(teamAllowsUpdate(NQ_UPDATES_OFF, approval, '1.4.315+nq.1', '1.4.316', true)).toBe(false)
++  })
++})
+diff --git a/src/main/updater/nq-build.ts b/src/main/updater/nq-build.ts
+new file mode 100644
+index 00000000000..89ad493e8d1
+--- /dev/null
++++ b/src/main/updater/nq-build.ts
+@@ -0,0 +1,15 @@
++import type { TeamUpdatePolicy } from './releases/updater-release-policy'
++
++/** Fork builds carry `+nq.<n>` build metadata, which every version comparison ignores. */
++export function isNqBuild(version: string): boolean {
++  return /\+nq\.\d+$/.test(version)
++}
++
++/**
++ * Upstream's feeds would replace a fork build with the official app, so its updater stays off.
++ * Not a team's policy: no emergency floor or minimum version may turn it back on.
++ */
++export const NQ_UPDATES_OFF: TeamUpdatePolicy = { orgIds: [], disableUpdates: true }
++
++export const NQ_UPDATES_MESSAGE =
++  'This is an nq build of Orca. It updates from github.com/michalchmura/orca: run "~/.orca-nq/orca-nq update" in Terminal.'
+-- 
+2.43.0
+

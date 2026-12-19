@@ -3,6 +3,8 @@ name: nq sync and release
 # Hourly: mirror upstream main, re-apply patches/ on the latest upstream release tag, build and
 # smoke the headless orca-server tarballs, and publish them as <upstream tag>-nq.<n>.
 # A conflict or failed check opens (or updates) one issue and releases nothing.
+# nq-tick.yml starts this every hour; the cron is the fallback. nq-mac-app.yml adds the Mac app to
+# the published release.
 on:
   schedule:
     - cron: '23 * * * *'
@@ -67,7 +69,8 @@ jobs:
             echo "::error::Upstream tag '$tag' is not a stable vX.Y.Z release"
             exit 1
           fi
-          series="$(cat patches/*.patch | sha256sum | cut -c1-16)"
+          # patches/mac/ is only in the Mac app, but a change there needs a release to attach it to.
+          series="$(cat patches/*.patch patches/mac/*.patch | sha256sum | cut -c1-16)"
           tests="$(grep -h '^+++ b/' patches/*.patch | sed 's#^+++ b/##' | grep -E '\.test\.tsx?$' | sort -u | tr '\n' ' ')"
           n=0
           skip=false
@@ -294,6 +297,8 @@ jobs:
             echo
             echo "Install on a host: see [README](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#pick-up-a-release)."
             echo
+            echo "Mac app: \`orca-nq-macos-arm64.zip\` and \`orca-nq-macos-x64.zip\` join this release when their build finishes, about 40 minutes after the server files. Install with the [README's command](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#mac-app), not by opening the zip."
+            echo
             echo '```'
             cat orca-server-sha256sums.txt
             echo '```'
@@ -313,6 +318,21 @@ jobs:
           gh release create "$VERSION" -R "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --notes-file notes.md --latest \
             orca-server-linux-x64.tar.gz orca-server-linux-arm64.tar.gz orca-server-sha256sums.txt
           echo "Released [$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"
+
+  # A separate workflow: the Mac app can neither delay nor fail the server release. If this start
+  # fails, the next nq-tick starts it.
+  start-mac-app:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Build the Mac app for the new release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run nq-mac-app.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
 
   report-failure:
     needs: [plan, track-main, build, publish]
