@@ -102,7 +102,10 @@ security delete-generic-password -s 'Orca Safe Storage' >/dev/null 2>&1
 security delete-generic-password -s 'orca Safe Storage' >/dev/null 2>&1
 "$app/Contents/MacOS/Orca" >/dev/null 2>&1 &
 sleep 40
-kill %1 && wait %1
+kill %1
+sleep 5
+# An app stopped at a keychain prompt does not answer a normal quit.
+kill -9 %1 2>/dev/null
 echo "FACT keychain item after the official app created it: $(keychain_owner)"
 orca_nq install
 "$app/Contents/MacOS/Orca" >/dev/null 2>&1 &
