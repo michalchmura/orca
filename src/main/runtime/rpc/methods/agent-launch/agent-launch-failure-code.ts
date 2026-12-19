@@ -28,6 +28,7 @@ import { FolderWorkspaceCreateRefusedError } from '../../../../project-groups/fo
 import { WorktreeCreateSetupChoiceRefusedError } from '../../../workspaces/creation/worktree-create-setup-choice-refusal'
 import { WorktreeCreateAgentRefusedError } from '../../../workspaces/creation/worktree-create-agent-refusal'
 import { AgentLaunchSurfaceUnavailableError } from '../../../../agent-launch/agent-launch-surface-refusal'
+import { PluginHookDeniedError } from '../../../../plugins/hooks/plugin-hook-dispatch'
 
 /** Long enough for every code this path raises, with room for one a later guard adds. */
 const LAUNCH_FAILURE_CODE_MAX_LENGTH = 128
@@ -55,10 +56,16 @@ export function agentLaunchFailureMessage(
   return (
     formatTerminalStartFailure(error) ??
     (error instanceof OrchestrationError ||
+    isAgentLaunchVeto(error) ||
     (error instanceof Error && targetKind === 'create-worktree')
       ? recordedErrorText(error.message, REFUSAL_TEXT_MAX_LENGTH)
       : undefined)
   )
+}
+
+/** `agent.launch.before` runs before the spawn leaves this Orca, so its deny proves the agent never started. */
+function isAgentLaunchVeto(error: unknown): error is PluginHookDeniedError {
+  return error instanceof PluginHookDeniedError && error.event === 'agent.launch.before'
 }
 
 /** Keep a refused folder's full path or only its code; truncating the path would name a different folder. */
@@ -108,6 +115,10 @@ export function launchFailureWithoutEffectsCode(
   }
   if (error instanceof AgentLaunchSessionAlreadyExistsError && targetKind === 'existing') {
     return AGENT_LAUNCH_SESSION_ALREADY_EXISTS_CODE
+  }
+  // A create target already made its workspace before the agent's hook ran.
+  if (isAgentLaunchVeto(error) && targetKind === 'existing') {
+    return error.code
   }
   if (terminalSpawn.failedBeforeDispatch(error) && targetKind === 'existing') {
     return agentLaunchFailureCode(error)

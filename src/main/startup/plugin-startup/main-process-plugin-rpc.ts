@@ -13,7 +13,8 @@ import {
 
 export type PluginRpcHost = {
   openFrameDevTools?: PluginServiceRpcWrites['openFrameDevTools']
-  loadFrameStorageClear: () => Promise<(pluginKey: string) => Promise<void>>
+  /** Absent on orcad, which draws no frames. */
+  loadFrameStorageClear?: () => Promise<(pluginKey: string) => Promise<void>>
   flushPluginSettings?: () => Promise<void>
 }
 
@@ -44,8 +45,8 @@ export function bindPluginRpcServices(
     applyConsent,
     store,
     afterUninstall: async (pluginKey) => {
-      const clearPluginFrameStorage = await host.loadFrameStorageClear()
-      return persist(clearPluginFrameStorage(pluginKey))
+      const clearPluginFrameStorage = await host.loadFrameStorageClear?.()
+      return persist(clearPluginFrameStorage?.(pluginKey) ?? Promise.resolve())
     }
   })
 }

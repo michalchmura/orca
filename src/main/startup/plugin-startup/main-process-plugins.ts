@@ -6,6 +6,7 @@ import { broadcastToAllWindows } from '../../host/full-window-broadcast-port'
 import type { PluginServiceOptions } from '../../plugins/plugin-service-options'
 import { performance } from 'node:perf_hooks'
 import { PluginService } from '../../plugins/plugin-service'
+import { pluginServiceStoreOptions } from '../../plugins/plugin-service-store-options'
 import {
   fetchPluginKillList,
   PluginKillListService
@@ -14,7 +15,6 @@ import {
   fetchPluginInstallStats,
   PluginInstallStatsService
 } from '../../plugins/catalog/plugin-install-stats-service'
-import { getCatalogManagingTeams } from '../../plugins/catalog/plugin-marketplace-team-policy'
 import { createLazyPluginMarketplaceServicesLoader } from './lazy-plugin-marketplace-services'
 import { LazyPluginAutoUpdater } from './lazy-plugin-auto-updater'
 import { isPluginAutoUpdateOn } from '../../../shared/plugins/catalog/plugin-update-policy'
@@ -26,10 +26,6 @@ import {
   type BindPluginRuntimeInput
 } from './bind-plugin-runtime-events'
 import { createLazyPluginImageHandler } from './lazy-plugin-image-handler'
-import {
-  normalizePluginConsents,
-  normalizePluginIdList
-} from '../../../shared/plugins/approval/plugin-consent-state'
 import { logStartupMilestone } from '../../diagnostics/startup-diagnostics'
 import type { PluginStartupState } from './plugin-startup-state'
 import type { Store } from '../../persistence/loading-store/store'
@@ -40,15 +36,11 @@ import {
   createPluginEditorTypographySource,
   watchPluginEditorTypography
 } from '../../plugins/appearance/plugin-editor-typography'
-import { getActiveTeamCapabilities } from '../../orca-profiles/cloud-auth/active-team-capabilities'
 import {
   teamPluginPolicySnapshot,
   watchTeamPluginPolicy
 } from './team-plugin-policy-reconciliation'
-import {
-  findTeamPluginBlock,
-  getRequiredTeamPlugins
-} from '../../plugins/installation/plugin-team-install-policy'
+import { findTeamPluginBlock } from '../../plugins/installation/plugin-team-install-policy'
 import { isPluginSystemEffectivelyEnabled } from './idle-plugin-inventory'
 import {
   createOfficialMarketplaceSeedRequester,
@@ -179,14 +171,7 @@ export async function initializeMainProcessPlugins(
     core.pluginService = new PluginService({
       userDataPath: host.userDataPath,
       hostVersion: host.hostVersion,
-      // Feature flag: with the setting off or team policy disabled, discovery returns nothing.
-      isPluginSystemEnabled: () => isPluginSystemEffectivelyEnabled(store.getSettings()),
-      getDisabledPlugins: () => normalizePluginIdList(store.getSettings().disabledPlugins),
-      getRequiredPlugins: getRequiredTeamPlugins,
-      getCatalogManagingTeams: (source) =>
-        getCatalogManagingTeams(source, getActiveTeamCapabilities()),
-      getPluginConsents: () => normalizePluginConsents(store.getSettings().pluginConsents),
-      getDevPluginPaths: () => normalizePluginIdList(store.getSettings().devPluginPaths),
+      ...pluginServiceStoreOptions(store),
       getKeybindings: () => core.keybindings?.getOverrides() ?? {},
       getFloatingWorkspaceShortcutsActive: () =>
         core.keybindings?.committedFloatingWorkspaceShortcutsActive() === true,

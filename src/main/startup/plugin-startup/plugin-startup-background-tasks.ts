@@ -5,7 +5,7 @@ import type { PluginMarketplaceServicesPair } from './lazy-plugin-marketplace-se
 import { isPluginSystemEffectivelyEnabled } from './idle-plugin-inventory'
 
 export function createOfficialMarketplaceSeedRequester(input: {
-  core: PluginStartupState
+  core: Pick<PluginStartupState, 'ensurePluginMarketplaceServices'>
   store: Store
   ensureMarketplaceServices: () => Promise<PluginMarketplaceServicesPair>
 }): () => void {

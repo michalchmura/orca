@@ -43,6 +43,7 @@ const STANDALONE_COMMON_FILES: readonly string[] = [
   'google-pdf-text-worker-entry.js',
   'google-pdf-character-maps.br',
   'browser-cookie-source-sites-worker-entry.js',
+  'plugin-host-entry.js',
   'computer-sidecar.js',
   'computer-use-linux/runtime.py',
   'computer-use-windows/runtime.ps1',

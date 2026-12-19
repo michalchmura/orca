@@ -11,8 +11,18 @@ export type PluginMarketplaceServicesPair = {
   installer: PluginMarketplaceInstaller
 }
 
+/** What the loader reads and fills in; orcad has no desktop core. */
+export type PluginMarketplaceServicesHost = Pick<
+  PluginStartupState,
+  | 'pluginService'
+  | 'pluginKillListService'
+  | 'pluginMarketplaceService'
+  | 'pluginMarketplaceInstaller'
+  | 'ensurePluginMarketplaceServices'
+>
+
 export function createLazyPluginMarketplaceServicesLoader(deps: {
-  core: PluginStartupState
+  core: PluginMarketplaceServicesHost
   store: Store
   pluginsDataDir: string
   userDataPath: string

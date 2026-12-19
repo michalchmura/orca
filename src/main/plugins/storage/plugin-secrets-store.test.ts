@@ -84,6 +84,22 @@ describe('PluginSecretsStore', () => {
     })
   })
 
+  it('refuses host-key sealing even when encryption is available, as on orcad', async () => {
+    const root = await tempRoot()
+    const encryptString = vi.fn((value: string) => Buffer.from(`host-key:${value}`, 'utf8'))
+    setSecretStore({
+      isEncryptionAvailable: () => true,
+      encryptString,
+      decryptString: (cipher) => cipher.toString('utf8').slice('host-key:'.length),
+      describeProtectionGap: () => 'sealed with a key stored on this host',
+      describeSealing: () => ({ kind: 'host-key', warning: 'anyone who can read this host' })
+    })
+    const store = new PluginSecretsStore(root, 'acme.demo', UNSCOPED_PLUGIN_HOST_CALL)
+
+    expect(await store.set('token', 'secret')).toMatchObject({ ok: false })
+    expect(encryptString).not.toHaveBeenCalled()
+  })
+
   it('keeps both secrets when separate calls save to the same vault concurrently', async () => {
     const root = await tempRoot()
     const local = getSecretStore()

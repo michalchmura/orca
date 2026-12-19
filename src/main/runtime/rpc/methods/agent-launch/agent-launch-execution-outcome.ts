@@ -11,6 +11,8 @@ import { markEffectFreeRefusal } from '../../responses/effect-free-refusal'
 import { readsAgentLaunchTabClosed, type AgentLaunchRefusal } from './agent-launch-replay'
 import type { EarlyAgentLaunchTab } from './agent-launch-tab-publication'
 import { agentLaunchFailureCode } from './agent-launch-failure-code'
+import { PluginHookDeniedError } from '../../../../plugins/hooks/plugin-hook-dispatch'
+import { PLUGIN_HOOK_DENIED_CODE } from '../../../../../shared/plugins/contributions/plugin-hook-contribution'
 
 export class AgentLaunchExecutionError extends Error {
   constructor(
@@ -28,7 +30,13 @@ export class AgentLaunchExecutionError extends Error {
 
 /** A replayed refusal, in the words it was refused with when its record kept them. */
 export function agentLaunchRefusalError(refusal: AgentLaunchRefusal): Error {
-  const error = Object.assign(new Error(refusal.said ?? refusal.code), { code: refusal.code })
+  // A plugin veto replays with the plugin and reason as structured data, as first answered.
+  const veto =
+    refusal.code === PLUGIN_HOOK_DENIED_CODE && refusal.said
+      ? PluginHookDeniedError.fromMessage(refusal.said)
+      : null
+  const error =
+    veto ?? Object.assign(new Error(refusal.said ?? refusal.code), { code: refusal.code })
   // Words are recorded only for a launch that failed without effects.
   if (refusal.said !== undefined) {
     markEffectFreeRefusal(error)
