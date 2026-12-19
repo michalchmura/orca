@@ -86,7 +86,7 @@ counts a release as done for a patch series when its notes carry `nq-app-version
 
 GitHub may delay cron runs and drop them under load ("some queued jobs may be dropped", in
 [its docs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)).
-On 2026-12-19 the workflow was active from 10:22 UTC, but cron started it once, at 15:32. GitHub
+On 2026-12-19, from 10:23 to 20:23 UTC, cron started 2 of 11 hourly runs, at 15:32 and 19:54. GitHub
 shows no reason: the missing runs do not exist, they did not fail.
 
 So `.github/workflows/nq-tick.yml` is a chain. Each run waits in the `nq-tick` environment, whose
