@@ -1,9 +1,12 @@
 # michalchmura/orca — NovaQuantis patch line for Orca
 
 This fork carries a small patch series on top of [stablyai/orca](https://github.com/stablyai/orca).
-Today the series adds one feature: the plugin host on headless `orca serve` (orcad), ported from
-upstream PR [#54680](https://github.com/stablyai/orca/pull/54680). It publishes headless
-`orca-server` tarballs built from upstream releases plus these patches.
+The series adds the plugin host on headless `orca serve` (orcad), ported from upstream PR
+[#54680](https://github.com/stablyai/orca/pull/54680), and a loopback panel gateway that shows a
+server plugin's panel in a paired desktop's browser tab (patch 0003, see
+[Server plugin panels on the desktop](#server-plugin-panels-on-the-desktop)). It publishes headless
+`orca-server` tarballs built from upstream releases plus these patches. Nothing here changes the
+desktop app.
 
 ## Branches
 
@@ -41,7 +44,9 @@ group makes runs queue instead of overlapping.
    `git am --3way patches/*.patch`, then `pnpm tc:node` and the tests the patches touch. It builds
    the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs two smokes: upstream's
    start/pair/terminal smoke and `scripts/nq-plugin-smoke.mjs`. The plugin smoke fails on stock
-   orcad with "Plugin service is not available on this runtime".
+   orcad with "Plugin service is not available on this runtime". It then loads a fixture plugin
+   and drives the panel gateway over HTTP: single-use link, same-origin POST, path cookie,
+   sandboxed frame, and a bridge call that reaches the plugin's worker.
 4. **publish**: creates the GitHub release `<tag>-nq.<n>`. It attaches both tarballs and an
    `orca-server-sha256sums.txt` in upstream's format. The notes record `nq-upstream:` and
    `nq-series:`.
@@ -84,6 +89,90 @@ counts a release as done for a patch series when its notes carry `nq-app-version
   `nq/automation` commit that built it, and its notes name the exact upstream tag and patch hash,
   so it stays reproducible. `GITHUB_TOKEN` pushes start no workflows. Pushes with the PAT do, so
   the quarantine step disables upstream workflows once a push has registered them.
+
+## Server plugin panels on the desktop
+
+Patch 0003. The desktop app draws panels, custom editors and status items only for plugins
+installed on the desktop itself: its frames load from local files over IPC
+(`orca-plugin-frame://`), and the web client turns plugins off. Putting a server plugin into the
+Mac's sidebar needs a fork of the desktop app. This fork does not build one (see
+[What is left](#what-is-left)). It uses what the stock desktop already does instead: it forwards a
+paired server's loopback ports over the authenticated runtime connection (`network.portForward.v1`)
+and opens a server terminal's `http://127.0.0.1:<port>` links through that forward.
+
+On a fork server, `orca plugin open <plugin-key> [--panel <id>]` prints a link to a loopback panel
+gateway instead of failing with "only the Orca desktop app can do this":
+
+```text
+$ orca plugin open michalchmura.ensemble
+Ensemble (michalchmura.ensemble/dashboard) on nq-spark-2: Cmd/Ctrl-click to open it in your desktop's browser (single use, until 2026-12-19T13:33:24.739Z):
+http://127.0.0.1:40915/open?t=…
+```
+
+### Open a panel from the Mac
+
+1. Install a fork release on the server (above) that includes patch 0003. The Mac keeps the
+   official desktop app; nothing is installed on it.
+2. On the Mac, open a terminal on that server in Orca: a workspace that runs on the paired
+   server, so the terminal runs there.
+3. Run `orca plugin list` to find the plugin key, then `orca plugin open <plugin-key>`. Add
+   `--panel <id>` when the plugin has more than one panel.
+4. Within 2 minutes, Cmd-click the printed link. Orca forwards the port and opens the link in the
+   default browser, or in Orca's own browser when **Open links in Orca** is on.
+5. The page names the plugin, its version and the server it comes from. Check them, then press
+   **Open panel**. The panel opens in that tab. The bar above it shows the plugin's status items
+   (read-only) and **Close session**.
+
+A link works once. Reloading the tab keeps it working for 12 hours, or until **Close session**
+or a server restart. For a new tab, run `orca plugin open` again. If Cmd-click does nothing (the
+terminal is not on the server), forward the port in the **Ports** panel and open the link with
+the forwarded port in its place.
+
+### Safety
+
+Other accounts on a shared box reach 127.0.0.1 too, so the gateway trusts nothing that arrives
+there by itself:
+
+- The link token is 256 bits, expires after 2 minutes, and is spent by the first redeem. Only a
+  POST from the gateway's own confirm page (same `Origin`) spends it, so link previews and
+  prefetchers cannot. The server keeps only its SHA-256. It is printed to the terminal of whoever
+  ran `orca plugin open`, never put in argv, logs or the process table.
+- Redeeming sets an `HttpOnly; SameSite=Strict` cookie scoped to the tab's random path
+  (`/p/<id>/`), so it never rides requests to other localhost pages on the Mac. Every tab request
+  needs both the path and its cookie. State-changing calls also need same-origin `Origin`, and
+  calls need an `X-Orca-Panel` header.
+- Only loopback `Host` names pass (`127.0.0.1`, `localhost`, `[::1]`, any port), which stops DNS
+  rebinding. The gateway listens on 127.0.0.1 only, on an ephemeral port
+  (`ORCA_PLUGIN_GATEWAY_PORT` pins one).
+- The plugin's HTML runs in Orca's existing srcdoc panel shell, in an iframe sandboxed twice: the
+  `sandbox="allow-scripts"` attribute, and a `Content-Security-Policy: sandbox allow-scripts`
+  header with `connect-src 'none'`. That gives it an opaque origin: no fetch, no cookies, no
+  storage of the gateway's origin, no top navigation, no popups. Nothing in the browser can touch
+  the Mac's files.
+- Its host calls go through the server's panel controller with a server-held session token, the
+  same capability checks and budgets as on the desktop, and no desktop origin. User-gesture
+  methods (`shell.openExternal`, `files.saveAs`) stay refused. What a panel does, it does on the
+  server, with the permissions approved for that plugin there.
+- The banner is drawn by the gateway outside the frame. A plugin cannot change it.
+
+### What is left
+
+- **Custom editors**: they open files from the desktop's editor, so they still need the desktop
+  app. `orca plugin open --editor` on a fork server refuses with that reason.
+- **Sidebar panels and live status items in the Mac's status bar**: they need a fork desktop
+  build (Plan B). For macOS arm64 that means an unsigned or ad-hoc signed app, or Developer ID
+  signing and notarization with the owner's Apple account. Unsigned builds need
+  `xattr -dr com.apple.quarantine` after every download, Squirrel.Mac will not update them, the
+  update feed is hard-coded to stablyai (`MAIN_RELEASE_REPO`), and TCC and keychain prompts come
+  back on every rebuild. The real fix belongs upstream (#52269, #30852, #37788).
+- **Theme and workspace context**: the tab follows the browser's light or dark preference with
+  no Orca design tokens, so panels fall back to their own colours. A panel that reads "the current
+  workspace" has none in a tab. Panels built as TSX components (`ui: "components"`) need the
+  desktop app.
+- Checked with headless Chromium on Linux against a throwaway fork server: the fixture panel and
+  michalchmura.ensemble 0.5.28 render and talk to their workers. Not yet checked in Safari, and
+  the Mac's Cmd-click forward is upstream's existing port-forward routing, not exercised from a
+  Mac in this change.
 
 ## Updating the patches
 
@@ -151,8 +240,8 @@ check `remoteUpdateSupport` in `orca-ide status --json` after switching to a new
 
 The desktop app on the Mac can stay the official build. Plugin RPC, hooks, events and MCP sync run
 on the server. Manage the server's plugins from the Mac with `orca plugin … --environment <server>`,
-or on the box with `orca-ide plugin …`. Remote plugin panels still do not show on the Mac
-(upstream #52269), with or without this fork.
+or on the box with `orca-ide plugin …`. A server plugin's panel opens in a browser tab on the Mac
+through the panel gateway (below); it does not join the Mac's sidebar (upstream #52269).
 
 A cleaner long-term setup: give `nq orca install|update` a release-repo option, such as
 `--repo michalchmura/orca`. The fork's asset names and checksum file already match upstream's.

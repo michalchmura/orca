@@ -1,0 +1,1457 @@
+From a995e185608ce762da894ab8767580744592f6f6 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sat, 19 Dec 2026 13:37:18 +0000
+Subject: [PATCH 3/3] feat(orcad): open a server plugin's panel in a paired
+ desktop's browser
+
+A headless orca-server hosts plugins, but a paired desktop draws only the
+panels of plugins installed on itself, and `orca plugin open` on the server
+failed with "only the Orca desktop app can do this" (#52269, #30852).
+
+On orcad, `orca plugin open <key> [--panel <id>]` now prints a single-use
+link to a loopback panel gateway. Cmd-clicking it in a server terminal on
+the desktop forwards the port over the paired connection (stock
+network.portForward) and opens the panel in a browser tab:
+
+- The link lives 2 minutes and is spent by a same-origin POST from its
+  confirm page, so previews and prefetchers cannot use it up. Only token
+  digests are kept; tokens never appear in argv or logs.
+- The tab is a random path plus an HttpOnly, SameSite=Strict cookie scoped
+  to that path. Other accounts on a shared host reach 127.0.0.1 too; they
+  hold neither. Non-loopback Host headers (DNS rebinding) get 421.
+- The page shows fixed provenance (plugin, version, host, server version)
+  and the plugin's status items, read-only. The panel runs in the existing
+  srcdoc shell, in an iframe sandboxed by attribute and by a CSP header
+  (`sandbox allow-scripts`, `connect-src 'none'`), so it gets an opaque
+  origin with no network, cookies or access to the desktop's files.
+- Bridge calls go to the panel controller with a server-held session token
+  and no desktop origin, so user-gesture methods stay refused; worker posts
+  and events arrive over server-sent events.
+
+orcad also keeps worker `statusBar.update` values now, for that list.
+Custom editors and the desktop sidebar still need the desktop app.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cli/plugins/view/plugin-open-reply.ts     |  26 ++
+ src/cli/plugins/view/plugin-view.ts           |  13 +-
+ .../orcad/host-runtime/orcad-plugin-host.ts   |  30 +-
+ .../plugin-panel-gateway-grants.test.ts       |  65 +++++
+ .../plugin-panel-gateway-grants.ts            | 167 +++++++++++
+ .../plugin-panel-gateway-http-io.ts           | 105 +++++++
+ .../plugin-panel-gateway-http.test.ts         | 197 +++++++++++++
+ .../plugin-panel-gateway-http.ts              | 263 ++++++++++++++++++
+ .../plugin-panel-gateway-open.ts              |  60 ++++
+ .../plugin-panel-gateway-pages.ts             | 169 +++++++++++
+ .../plugin-panel-gateway.ts                   | 176 ++++++++++++
+ src/main/plugins/view/plugin-view-desktop.ts  |  12 +
+ 12 files changed, 1270 insertions(+), 13 deletions(-)
+ create mode 100644 src/cli/plugins/view/plugin-open-reply.ts
+ create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.test.ts
+ create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.ts
+ create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http-io.ts
+ create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http.test.ts
+ create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http.ts
+ create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-open.ts
+ create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-pages.ts
+ create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway.ts
+
+diff --git a/src/cli/plugins/view/plugin-open-reply.ts b/src/cli/plugins/view/plugin-open-reply.ts
+new file mode 100644
+index 00000000000..63c5da7d868
+--- /dev/null
++++ b/src/cli/plugins/view/plugin-open-reply.ts
+@@ -0,0 +1,26 @@
++/** What `plugins.open` answers: desktop panels and editors, or a headless server's panel link. */
++export type PluginOpenReply =
++  | { pluginKey: string; kind: 'panel'; panelId: string; title: string }
++  | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }
++  | {
++      pluginKey: string
++      kind: 'link'
++      panelId: string
++      title: string
++      url: string
++      host: string
++      expiresAt: string
++    }
++
++export function formatPluginOpenReply(result: PluginOpenReply): string {
++  if (result.kind === 'panel') {
++    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
++  }
++  if (result.kind === 'editor') {
++    return `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`
++  }
++  return (
++    `${result.title} (${result.pluginKey}/${result.panelId}) on ${result.host}: Cmd/Ctrl-click to open ` +
++    `it in your desktop's browser (single use, until ${result.expiresAt}):\n${result.url}`
++  )
++}
+diff --git a/src/cli/plugins/view/plugin-view.ts b/src/cli/plugins/view/plugin-view.ts
+index a7691c7fbe5..f83a60d9336 100644
+--- a/src/cli/plugins/view/plugin-view.ts
++++ b/src/cli/plugins/view/plugin-view.ts
+@@ -1,3 +1,4 @@
++import { formatPluginOpenReply, type PluginOpenReply } from './plugin-open-reply'
+ import { mkdir, writeFile } from 'node:fs/promises'
+ import { dirname, isAbsolute, join, resolve } from 'node:path'
+ import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
+@@ -65,10 +66,6 @@ export type PluginShotSaved = {
+   notes?: string[]
+ }
+ 
+-type PluginOpenReply =
+-  | { pluginKey: string; kind: 'panel'; panelId: string; title: string }
+-  | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }
+-
+ // Why above the host's 20s: the host waits up to 15s for the panel to draw, then captures.
+ const SHOT_RPC_TIMEOUT_MS = 30_000
+ // Above the host's 4s per act.
+@@ -256,13 +253,7 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
+       ...(panelId === undefined ? {} : { panelId }),
+       ...(editor === undefined ? {} : { filePath: resolveHostPluginPath(ctx, editor) })
+     })
+-    printPluginResult(
+-      ctx,
+-      result,
+-      result.kind === 'panel'
+-        ? `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
+-        : `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`
+-    )
++    printPluginResult(ctx, result, formatPluginOpenReply(result))
+   },
+   'plugin shot': async (ctx) => {
+     const region = chromeShotRegion(ctx)
+diff --git a/src/main/orcad/host-runtime/orcad-plugin-host.ts b/src/main/orcad/host-runtime/orcad-plugin-host.ts
+index 1b63b4007c9..b1085f40dc5 100644
+--- a/src/main/orcad/host-runtime/orcad-plugin-host.ts
++++ b/src/main/orcad/host-runtime/orcad-plugin-host.ts
+@@ -41,8 +41,14 @@ import {
+ } from '../../startup/plugin-startup/team-plugin-policy-reconciliation'
+ import {
+   setPluginInstallServicesForRpc,
+-  setPluginServiceForRpc
++  setPluginServiceForRpc,
++  setPluginViewForRpc
+ } from '../../runtime/rpc/methods/plugins/plugin-rpc-slots'
++import {
++  PluginStatusBarState,
++  pluginStatusBarRevision
++} from '../../plugins/status-bar/plugin-status-bar-state'
++import { createOrcadPluginPanelGateway } from './plugin-panel-gateway/plugin-panel-gateway'
+ 
+ // Like desktop: catalog fetches and team policy must not compete with startup.
+ const PLUGIN_MARKETPLACE_STARTUP_DELAY_MS = 15_000
+@@ -99,7 +105,9 @@ export async function startOrcadPluginHost(input: {
+       currentWorkerEntryLayout(__dirname),
+       'plugin-host-entry.js'
+     ),
+-    editorTypography: createPluginEditorTypographySource(store)
++    editorTypography: createPluginEditorTypographySource(store),
++    // Read by the panel gateway's status list; no window shows it here.
++    statusBar: new PluginStatusBarState()
+   })
+   host.pluginService = service
+ 
+@@ -162,6 +170,24 @@ export async function startOrcadPluginHost(input: {
+     setPluginInstallServicesForRpc(null)
+   })
+   bindPluginRpcServices(store, service, ensureMarketplaceServices)
++  // `orca plugin open` here answers a single-use link a paired desktop opens in a browser tab.
++  const panelGateway = createOrcadPluginPanelGateway({
++    service,
++    serverVersion: defaultOrcadAppVersion()
++  })
++  setPluginViewForRpc(panelGateway.view)
++  cleanups.push(() => {
++    setPluginViewForRpc(null)
++    void panelGateway.dispose()
++  })
++  cleanups.push(
++    service.onChanged(() =>
++      service.options.statusBar?.prune((pluginKey) => {
++        const plugin = service.findApprovedPlugin(pluginKey, true)
++        return plugin ? pluginStatusBarRevision(plugin) : null
++      })
++    )
++  )
+   const forwardAgentStatus = createPluginAgentStatusForwarder(delegate, service)
+   cleanups.push(
+     agentHookServer.subscribeEnrichedStatus((enriched) =>
+diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.test.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.test.ts
+new file mode 100644
+index 00000000000..3131e9e206e
+--- /dev/null
++++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.test.ts
+@@ -0,0 +1,65 @@
++import { describe, expect, it } from 'vitest'
++import {
++  GATEWAY_LINK_TTL_MS,
++  GATEWAY_SESSION_TTL_MS,
++  PluginPanelGatewayGrants
++} from './plugin-panel-gateway-grants'
++
++const target = { pluginKey: 'acme.board', panelId: 'main' }
++
++function cookieValue(setCookie: string): string {
++  return setCookie.split(';')[0]
++}
++
++describe('PluginPanelGatewayGrants', () => {
++  it('spends a link on its first redeem, and peeking never spends it', () => {
++    const grants = new PluginPanelGatewayGrants()
++    const { token } = grants.mint(target)
++    expect(grants.peek(token)).toEqual(target)
++    expect(grants.peek(token)).toEqual(target)
++    expect(grants.redeem(token)).not.toBeNull()
++    expect(grants.redeem(token)).toBeNull()
++    expect(grants.peek(token)).toBeNull()
++  })
++
++  it('refuses an expired link and an expired session', () => {
++    let now = 1_000
++    const grants = new PluginPanelGatewayGrants(() => now)
++    const stale = grants.mint(target).token
++    now += GATEWAY_LINK_TTL_MS
++    expect(grants.peek(stale)).toBeNull()
++    expect(grants.redeem(stale)).toBeNull()
++
++    const redeemed = grants.redeem(grants.mint(target).token)!
++    const cookie = cookieValue(redeemed.cookie)
++    expect(grants.resolve(redeemed.session.pathId, cookie)).not.toBeNull()
++    now += GATEWAY_SESSION_TTL_MS
++    expect(grants.resolve(redeemed.session.pathId, cookie)).toBeNull()
++    expect(grants.has(redeemed.session.pathId)).toBe(false)
++  })
++
++  it('scopes the cookie to its own tab path, HttpOnly and SameSite=Strict', () => {
++    const grants = new PluginPanelGatewayGrants()
++    const a = grants.redeem(grants.mint(target).token)!
++    const b = grants.redeem(grants.mint(target).token)!
++    const attributes = a.cookie.split(';').map((part) => part.trim())
++    expect(attributes).toContain(`Path=/p/${a.session.pathId}/`)
++    expect(attributes).toContain('HttpOnly')
++    expect(attributes).toContain('SameSite=Strict')
++    expect(attributes.some((part) => part.startsWith('Domain='))).toBe(false)
++
++    expect(grants.resolve(a.session.pathId, cookieValue(a.cookie))).not.toBeNull()
++    // Another tab's cookie, no cookie, or a guessed one never opens this path.
++    expect(grants.resolve(a.session.pathId, cookieValue(b.cookie))).toBeNull()
++    expect(grants.resolve(a.session.pathId, undefined)).toBeNull()
++    expect(grants.resolve(a.session.pathId, 'orca-plugin-panel=guess')).toBeNull()
++    expect(grants.resolve(b.session.pathId, `other=1; ${cookieValue(b.cookie)}`)).not.toBeNull()
++  })
++
++  it('revokes a tab for good', () => {
++    const grants = new PluginPanelGatewayGrants()
++    const a = grants.redeem(grants.mint(target).token)!
++    expect(grants.revoke(a.session.pathId)).toBe(true)
++    expect(grants.resolve(a.session.pathId, cookieValue(a.cookie))).toBeNull()
++  })
++})
+diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.ts
+new file mode 100644
+index 00000000000..02bc651458d
+--- /dev/null
++++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.ts
+@@ -0,0 +1,167 @@
++import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
++
++/** How long a printed link may wait for its click: long enough to Cmd-click it, no longer. */
++export const GATEWAY_LINK_TTL_MS = 2 * 60_000
++/** How long an opened panel tab keeps working; reopening needs a fresh link. */
++export const GATEWAY_SESSION_TTL_MS = 12 * 60 * 60_000
++const MAX_PENDING_LINKS = 16
++const MAX_SESSIONS = 32
++export const GATEWAY_COOKIE_NAME = 'orca-plugin-panel'
++
++export type GatewayPanelTarget = { pluginKey: string; panelId: string }
++
++export type GatewaySession = GatewayPanelTarget & {
++  /** Public, in the tab's URL; the cookie, not this, proves the holder. */
++  pathId: string
++  expiresAt: number
++}
++
++type StoredSession = GatewaySession & { secretDigest: Buffer }
++type PendingLink = GatewayPanelTarget & { expiresAt: number }
++
++const digest = (value: string): Buffer => createHash('sha256').update(value).digest()
++const newSecret = (bytes: number): string => randomBytes(bytes).toString('base64url')
++
++/**
++ * Capabilities for the loopback panel gateway. Other accounts on a shared host reach 127.0.0.1
++ * too, so a link is single-use and short-lived, and an opened tab is a path plus an HttpOnly
++ * cookie scoped to that path. Only digests are kept, so a heap dump cannot replay a link.
++ */
++export class PluginPanelGatewayGrants {
++  private readonly links = new Map<string, PendingLink>()
++  private readonly sessions = new Map<string, StoredSession>()
++
++  constructor(private readonly now: () => number = Date.now) {}
++
++  mint(target: GatewayPanelTarget): { token: string; expiresAt: number } {
++    this.sweep()
++    while (this.links.size >= MAX_PENDING_LINKS) {
++      deleteOldest(this.links)
++    }
++    const token = newSecret(32)
++    const expiresAt = this.now() + GATEWAY_LINK_TTL_MS
++    this.links.set(digest(token).toString('hex'), { ...target, expiresAt })
++    return { token, expiresAt }
++  }
++
++  /** What a link would open, without spending it: the confirm page shows its provenance. */
++  peek(token: string): GatewayPanelTarget | null {
++    const link = this.links.get(digest(token).toString('hex'))
++    return link && link.expiresAt > this.now()
++      ? { pluginKey: link.pluginKey, panelId: link.panelId }
++      : null
++  }
++
++  /** Spends the link whatever happens next; null when it is unknown, used or expired. */
++  redeem(token: string): { session: GatewaySession; cookie: string } | null {
++    const key = digest(token).toString('hex')
++    const link = this.links.get(key)
++    this.links.delete(key)
++    if (!link || link.expiresAt <= this.now()) {
++      return null
++    }
++    this.sweep()
++    while (this.sessions.size >= MAX_SESSIONS) {
++      deleteOldest(this.sessions)
++    }
++    const secret = newSecret(32)
++    const session: StoredSession = {
++      pluginKey: link.pluginKey,
++      panelId: link.panelId,
++      pathId: newSecret(16),
++      expiresAt: this.now() + GATEWAY_SESSION_TTL_MS,
++      secretDigest: digest(secret)
++    }
++    this.sessions.set(session.pathId, session)
++    return { session: publicSession(session), cookie: sessionCookie(session.pathId, secret) }
++  }
++
++  /** The live session for this tab path, if the request carries that path's cookie. */
++  resolve(pathId: string, cookieHeader: string | undefined): GatewaySession | null {
++    const session = this.sessions.get(pathId)
++    if (!session) {
++      return null
++    }
++    if (session.expiresAt <= this.now()) {
++      this.sessions.delete(pathId)
++      return null
++    }
++    for (const value of readCookies(cookieHeader, GATEWAY_COOKIE_NAME)) {
++      if (timingSafeEqual(digest(value), session.secretDigest)) {
++        return publicSession(session)
++      }
++    }
++    return null
++  }
++
++  /** Whether a tab path still has a live session (unexpired, not evicted or revoked). */
++  has(pathId: string): boolean {
++    const session = this.sessions.get(pathId)
++    return session !== undefined && session.expiresAt > this.now()
++  }
++
++  revoke(pathId: string): boolean {
++    return this.sessions.delete(pathId)
++  }
++
++  /** Paths whose sessions expired since the last sweep, so their panel sessions can close. */
++  sweep(): string[] {
++    const now = this.now()
++    for (const [key, link] of this.links) {
++      if (link.expiresAt <= now) {
++        this.links.delete(key)
++      }
++    }
++    const expired: string[] = []
++    for (const [pathId, session] of this.sessions) {
++      if (session.expiresAt <= now) {
++        this.sessions.delete(pathId)
++        expired.push(pathId)
++      }
++    }
++    return expired
++  }
++
++  clear(): void {
++    this.links.clear()
++    this.sessions.clear()
++  }
++}
++
++function deleteOldest(map: Map<string, unknown>): void {
++  const oldest = map.keys().next()
++  if (!oldest.done) {
++    map.delete(oldest.value)
++  }
++}
++
++function publicSession(session: StoredSession): GatewaySession {
++  const { pluginKey, panelId, pathId, expiresAt } = session
++  return { pluginKey, panelId, pathId, expiresAt }
++}
++
++export function gatewaySessionPath(pathId: string): string {
++  return `/p/${pathId}/`
++}
++
++/** Path-scoped so it rides only this tab's requests, never another localhost page on the Mac. */
++function sessionCookie(pathId: string, secret: string): string {
++  return (
++    `${GATEWAY_COOKIE_NAME}=${secret}; Path=${gatewaySessionPath(pathId)}; ` +
++    `Max-Age=${Math.floor(GATEWAY_SESSION_TTL_MS / 1000)}; HttpOnly; SameSite=Strict`
++  )
++}
++
++function readCookies(header: string | undefined, name: string): string[] {
++  if (!header) {
++    return []
++  }
++  const values: string[] = []
++  for (const part of header.split(';')) {
++    const eq = part.indexOf('=')
++    if (eq > 0 && part.slice(0, eq).trim() === name) {
++      values.push(part.slice(eq + 1).trim())
++    }
++  }
++  return values.slice(0, 8)
++}
+diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http-io.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http-io.ts
+new file mode 100644
+index 00000000000..5779837b99a
+--- /dev/null
++++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http-io.ts
+@@ -0,0 +1,105 @@
++import type { IncomingMessage, ServerResponse } from 'node:http'
++import { isPluginJsonObject } from '../../../../shared/plugins/manifest/plugin-json-object'
++
++/** Loopback names only, any port: the Mac reaches the gateway through a forward on its own port. */
++export function isLoopbackHostHeader(host: string | undefined): boolean {
++  if (!host) {
++    return false
++  }
++  const match = /^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i.exec(host)
++  return match !== null && (match[2] === undefined || Number(match[2]) <= 65_535)
++}
++
++/** A state-changing request must come from this gateway's own page on the same origin. */
++export function isSameOriginPost(request: IncomingMessage): boolean {
++  const origin = request.headers.origin
++  const site = request.headers['sec-fetch-site']
++  return (
++    typeof origin === 'string' &&
++    origin === `http://${request.headers.host}` &&
++    (site === undefined || site === 'same-origin')
++  )
++}
++
++export const BASE_HEADERS: Record<string, string> = {
++  'Cache-Control': 'no-store',
++  // Why same-origin, not no-referrer: no-referrer makes a browser send `Origin: null` on our own POSTs.
++  'Referrer-Policy': 'same-origin',
++  'X-Content-Type-Options': 'nosniff',
++  'Cross-Origin-Opener-Policy': 'same-origin',
++  'Cross-Origin-Resource-Policy': 'same-origin'
++}
++
++export function send(
++  response: ServerResponse,
++  status: number,
++  body: string,
++  headers: Record<string, string> = {}
++): void {
++  if (response.headersSent || response.destroyed) {
++    return
++  }
++  response.writeHead(status, {
++    ...BASE_HEADERS,
++    'Content-Type': 'text/plain; charset=utf-8',
++    ...headers,
++    'Content-Length': String(Buffer.byteLength(body))
++  })
++  response.end(body)
++}
++
++export function sendPage(
++  response: ServerResponse,
++  status: number,
++  html: string,
++  csp: string,
++  extra: Record<string, string> = {}
++): void {
++  send(response, status, html, {
++    'Content-Type': 'text/html; charset=utf-8',
++    'Content-Security-Policy': csp,
++    'X-Frame-Options': 'DENY',
++    ...extra
++  })
++}
++
++export function readBody(request: IncomingMessage, maxBytes: number): Promise<string | null> {
++  return new Promise((resolve) => {
++    const chunks: Buffer[] = []
++    let size = 0
++    let done = false
++    const finish = (value: string | null): void => {
++      if (!done) {
++        done = true
++        resolve(value)
++      }
++    }
++    request.on('data', (chunk: Buffer) => {
++      size += chunk.length
++      if (size > maxBytes) {
++        finish(null)
++        request.destroy()
++        return
++      }
++      chunks.push(chunk)
++    })
++    request.on('end', () => finish(Buffer.concat(chunks).toString('utf8')))
++    request.on('error', () => finish(null))
++  })
++}
++
++export type GatewayCall = { id?: unknown; method?: unknown; params?: unknown }
++
++export function parseCall(body: string | null): GatewayCall | null {
++  if (body === null) {
++    return null
++  }
++  try {
++    const value: unknown = JSON.parse(body)
++    return isPluginJsonObject(value)
++      ? { id: value.id, method: value.method, params: value.params }
++      : null
++  } catch {
++    return null
++  }
++}
+diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http.test.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http.test.ts
+new file mode 100644
+index 00000000000..4b128e4a685
+--- /dev/null
++++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http.test.ts
+@@ -0,0 +1,197 @@
++import { createServer, request as httpRequest, type Server } from 'node:http'
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { GATEWAY_LINK_TTL_MS, PluginPanelGatewayGrants } from './plugin-panel-gateway-grants'
++import { createPluginPanelGatewayHandler, type GatewayPanelHost } from './plugin-panel-gateway-http'
++
++type Reply = {
++  status: number
++  headers: Record<string, string | string[] | undefined>
++  body: string
++}
++
++let server: Server
++let port: number
++let now: number
++let grants: PluginPanelGatewayGrants
++let calls: { ownerKey: string; call: unknown }[]
++
++const host: GatewayPanelHost = {
++  describe: (pluginKey, panelId) => ({
++    pluginKey,
++    pluginName: 'Board <b>',
++    pluginVersion: '1.0.0',
++    panelTitle: panelId,
++    host: 'box',
++    serverVersion: '1.4.314+nq.3'
++  }),
++  statusItems: () => [{ text: '3 blocked' }],
++  openPanel: async (_owner, _key, _panel) => ({
++    html: '<!doctype html><html class="__ORCA_COLOR_SCHEME__"><body>panel</body></html>',
++    sessionToken: 'S'.repeat(40)
++  }),
++  execute: async (ownerKey, call) => {
++    calls.push({ ownerKey, call })
++    return { ok: true, value: 'done' }
++  },
++  openPush: async () => () => {},
++  revokeOwner: () => {}
++}
++
++function send(
++  path: string,
++  options: { method?: string; headers?: Record<string, string>; body?: string } = {}
++): Promise<Reply> {
++  return new Promise((resolve, reject) => {
++    const req = httpRequest(
++      {
++        host: '127.0.0.1',
++        port,
++        path,
++        method: options.method ?? 'GET',
++        headers: { host: `127.0.0.1:${port}`, ...options.headers }
++      },
++      (res) => {
++        let body = ''
++        res.on('data', (chunk) => (body += chunk))
++        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }))
++      }
++    )
++    req.on('error', reject)
++    req.end(options.body)
++  })
++}
++
++const origin = (): Record<string, string> => ({ origin: `http://127.0.0.1:${port}` })
++
++async function openTab(): Promise<{ path: string; cookie: string }> {
++  const { token } = grants.mint({ pluginKey: 'acme.board', panelId: 'main' })
++  const reply = await send('/open', {
++    method: 'POST',
++    headers: { ...origin(), 'content-type': 'application/x-www-form-urlencoded' },
++    body: `t=${token}`
++  })
++  expect(reply.status).toBe(303)
++  const setCookie = String(reply.headers['set-cookie']?.[0])
++  return { path: String(reply.headers.location), cookie: setCookie.split(';')[0] }
++}
++
++beforeEach(async () => {
++  now = 1_000
++  calls = []
++  grants = new PluginPanelGatewayGrants(() => now)
++  const handler = createPluginPanelGatewayHandler(grants, host)
++  server = createServer((req, res) => void handler.handle(req, res))
++  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
++  const address = server.address()
++  port = typeof address === 'object' && address ? address.port : 0
++})
++
++afterEach(async () => {
++  server.closeAllConnections()
++  await new Promise<void>((resolve) => server.close(() => resolve()))
++})
++
++describe('plugin panel gateway over HTTP', () => {
++  it('refuses a non-loopback Host, as a DNS-rebinding page sends', async () => {
++    const reply = await send('/open?t=x', { headers: { host: `evil.example:${port}` } })
++    expect(reply.status).toBe(421)
++  })
++
++  it('spends a link once, only from a same-origin POST, never on GET', async () => {
++    const { token } = grants.mint({ pluginKey: 'acme.board', panelId: 'main' })
++    const page = await send(`/open?t=${token}`)
++    expect(page.status).toBe(200)
++    expect(page.body).toContain('Board &lt;b&gt;')
++    expect(page.body).toContain('from box')
++    const form = { 'content-type': 'application/x-www-form-urlencoded' }
++    const crossSite = await send('/open', {
++      method: 'POST',
++      headers: { ...form, origin: 'http://evil.example' },
++      body: `t=${token}`
++    })
++    expect(crossSite.status).toBe(403)
++    const first = await send('/open', {
++      method: 'POST',
++      headers: { ...form, ...origin() },
++      body: `t=${token}`
++    })
++    expect(first.status).toBe(303)
++    const second = await send('/open', {
++      method: 'POST',
++      headers: { ...form, ...origin() },
++      body: `t=${token}`
++    })
++    expect(second.status).toBe(410)
++  })
++
++  it('refuses an expired link', async () => {
++    const { token } = grants.mint({ pluginKey: 'acme.board', panelId: 'main' })
++    now += GATEWAY_LINK_TTL_MS
++    const reply = await send('/open', {
++      method: 'POST',
++      headers: { ...origin(), 'content-type': 'application/x-www-form-urlencoded' },
++      body: `t=${token}`
++    })
++    expect(reply.status).toBe(410)
++  })
++
++  it('opens a tab only with its own path cookie, in a sandboxed frame', async () => {
++    const a = await openTab()
++    const b = await openTab()
++    expect((await send(a.path)).status).toBe(403)
++    expect((await send(a.path, { headers: { cookie: b.cookie } })).status).toBe(403)
++    const page = await send(a.path, { headers: { cookie: a.cookie } })
++    expect(page.status).toBe(200)
++    expect(page.headers['content-security-policy']).toContain("frame-ancestors 'none'")
++    expect(page.body).toContain('sandbox="allow-scripts"')
++    const frame = await send(`${a.path}frame?scheme=light`, { headers: { cookie: a.cookie } })
++    expect(frame.status).toBe(200)
++    expect(frame.headers['content-security-policy']).toContain('sandbox allow-scripts')
++    expect(frame.headers['content-security-policy']).toContain("connect-src 'none'")
++    expect(frame.body).toContain('class="light"')
++  })
++
++  it('relays calls with the server-held session, and only from its own page', async () => {
++    const a = await openTab()
++    await send(`${a.path}frame`, { headers: { cookie: a.cookie } })
++    const body = JSON.stringify({ id: 7, method: 'storage.get', params: { key: 'k' } })
++    const json = { 'content-type': 'application/json', cookie: a.cookie }
++    expect(
++      (await send(`${a.path}call`, { method: 'POST', headers: { ...json, ...origin() }, body }))
++        .status
++    ).toBe(403)
++    expect(
++      (
++        await send(`${a.path}call`, {
++          method: 'POST',
++          headers: { ...json, 'x-orca-panel': '1', origin: 'http://evil.example' },
++          body
++        })
++      ).status
++    ).toBe(403)
++    const reply = await send(`${a.path}call`, {
++      method: 'POST',
++      headers: { ...json, ...origin(), 'x-orca-panel': '1' },
++      body
++    })
++    expect(reply.status).toBe(200)
++    expect(JSON.parse(reply.body)).toMatchObject({ kind: 'res', id: 7, result: 'done' })
++    expect(calls).toHaveLength(1)
++    expect(calls[0].call).toEqual({
++      sessionToken: 'S'.repeat(40),
++      action: 'storage.get',
++      params: { key: 'k' }
++    })
++    expect(calls[0].ownerKey).toBe(`gateway:${a.path.split('/')[2]}`)
++  })
++
++  it('ends a closed tab for good', async () => {
++    const a = await openTab()
++    const close = await send(`${a.path}close`, {
++      method: 'POST',
++      headers: { cookie: a.cookie, ...origin(), 'x-orca-panel': '1' }
++    })
++    expect(close.status).toBe(204)
++    expect((await send(a.path, { headers: { cookie: a.cookie } })).status).toBe(403)
++  })
++})
+diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http.ts
+new file mode 100644
+index 00000000000..21de053324f
+--- /dev/null
++++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-http.ts
+@@ -0,0 +1,263 @@
++import { randomBytes } from 'node:crypto'
++import type { IncomingMessage, ServerResponse } from 'node:http'
++import {
++  BASE_HEADERS,
++  isLoopbackHostHeader,
++  isSameOriginPost,
++  parseCall,
++  readBody,
++  send,
++  sendPage
++} from './plugin-panel-gateway-http-io'
++import { handleGatewayOpen } from './plugin-panel-gateway-open'
++import type { PluginFrameEntry } from '../../../../shared/plugins/frames/plugin-frame-bridge'
++import {
++  PLUGIN_PANEL_CSP,
++  PANEL_SHELL_COLOR_SCHEME_PLACEHOLDER,
++  PANEL_SHELL_TOKENS_PLACEHOLDER
++} from '../../../../shared/plugins/frames/plugin-panel-shell'
++import {
++  pluginError,
++  pluginFailure,
++  pluginOutcomeResponse,
++  type PluginHostCallOutcome
++} from '../../../../shared/plugins/frames/plugin-protocol'
++import { PANEL_MESSAGE_MAX_BYTES } from '../../../../shared/plugins/frames/plugin-frame-bridge'
++import type { PluginPanelGatewayGrants, GatewaySession } from './plugin-panel-gateway-grants'
++import {
++  buildHostPage,
++  buildMessagePage,
++  hostPageCsp,
++  openPageCsp,
++  type GatewayProvenance,
++  type GatewayStatusItem
++} from './plugin-panel-gateway-pages'
++
++export type GatewayPanelHost = {
++  /** Null when the plugin or panel is gone, disabled or no longer approved. */
++  describe(pluginKey: string, panelId: string): GatewayProvenance | null
++  statusItems(pluginKey: string): GatewayStatusItem[]
++  openPanel(ownerKey: string, pluginKey: string, panelId: string): Promise<PluginFrameEntry | null>
++  execute(ownerKey: string, call: unknown): Promise<PluginHostCallOutcome>
++  /** Opens the session's push channel; null when the session is gone. */
++  openPush(
++    ownerKey: string,
++    sessionToken: string,
++    deliver: (push: unknown) => void
++  ): Promise<(() => void) | null>
++  revokeOwner(ownerKey: string): void
++}
++
++const PATH_ID = /^[A-Za-z0-9_-]{16,64}$/
++
++export function gatewayOwnerKey(pathId: string): string {
++  return `gateway:${pathId}`
++}
++
++type LiveTab = { sessionToken: string | null; pushes: Set<() => void> }
++
++export type PluginPanelGatewayHandler = {
++  handle(request: IncomingMessage, response: ServerResponse): Promise<void>
++  /** Ends the panel sessions and pushes of tabs whose grant expired, was evicted or revoked. */
++  pruneTabs(): void
++  closeAll(): void
++}
++
++export function createPluginPanelGatewayHandler(
++  grants: PluginPanelGatewayGrants,
++  host: GatewayPanelHost
++): PluginPanelGatewayHandler {
++  const tabs = new Map<string, LiveTab>()
++
++  const closeTab = (pathId: string): void => {
++    const tab = tabs.get(pathId)
++    tabs.delete(pathId)
++    tab?.pushes.forEach((stop) => stop())
++    host.revokeOwner(gatewayOwnerKey(pathId))
++  }
++
++  // Lazily, on each request and link: a fixed-cadence sweep would wake an idle server for nothing.
++  const pruneTabs = (): void => {
++    grants.sweep()
++    for (const pathId of tabs.keys()) {
++      if (!grants.has(pathId)) {
++        closeTab(pathId)
++      }
++    }
++  }
++
++  const tabFor = (pathId: string): LiveTab => {
++    let tab = tabs.get(pathId)
++    if (!tab) {
++      tab = { sessionToken: null, pushes: new Set() }
++      tabs.set(pathId, tab)
++    }
++    return tab
++  }
++
++  const handleTab = async (
++    request: IncomingMessage,
++    response: ServerResponse,
++    session: GatewaySession,
++    action: string,
++    url: URL,
++    nonce: string
++  ): Promise<void> => {
++    const ownerKey = gatewayOwnerKey(session.pathId)
++    if (action === '' && request.method === 'GET') {
++      const provenance = host.describe(session.pluginKey, session.panelId)
++      if (!provenance) {
++        send(response, 404, 'this panel is no longer available on the server')
++        return
++      }
++      sendPage(
++        response,
++        200,
++        buildHostPage(nonce, provenance, host.statusItems(session.pluginKey)),
++        hostPageCsp(nonce)
++      )
++      return
++    }
++    if (action === 'frame' && request.method === 'GET') {
++      // A reload starts a fresh panel session; the old one's calls and pushes stop.
++      closeTab(session.pathId)
++      const entry = await host.openPanel(ownerKey, session.pluginKey, session.panelId)
++      if (!entry || entry.ui === 'components' || !entry.html) {
++        send(response, 404, 'this panel cannot be shown outside the Orca desktop app')
++        return
++      }
++      tabFor(session.pathId).sessionToken = entry.sessionToken
++      const scheme = url.searchParams.get('scheme') === 'light' ? 'light' : 'dark'
++      const html = entry.html
++        .replace(PANEL_SHELL_COLOR_SCHEME_PLACEHOLDER, scheme)
++        .replace(PANEL_SHELL_TOKENS_PLACEHOLDER, '')
++      send(response, 200, html, {
++        'Content-Type': 'text/html; charset=utf-8',
++        // Why a header too: it opaques the frame's origin even if the iframe attribute is lost.
++        'Content-Security-Policy': `${PLUGIN_PANEL_CSP}; sandbox allow-scripts; frame-ancestors 'self'`
++      })
++      return
++    }
++    if (action === 'call' && request.method === 'POST') {
++      if (!isSameOriginPost(request) || request.headers['x-orca-panel'] !== '1') {
++        send(response, 403, 'forbidden')
++        return
++      }
++      const body = await readBody(request, PANEL_MESSAGE_MAX_BYTES + 1024)
++      const parsed = parseCall(body)
++      const id = typeof parsed?.id === 'number' && Number.isSafeInteger(parsed.id) ? parsed.id : -1
++      const sessionToken = tabs.get(session.pathId)?.sessionToken
++      const reply =
++        !parsed || id < 0 || typeof parsed.method !== 'string'
++          ? pluginFailure(Math.max(id, 0), pluginError('invalid_request', 'malformed call'))
++          : !sessionToken
++            ? pluginFailure(id, pluginError('unavailable', 'panel session is not ready'))
++            : pluginOutcomeResponse(
++                id,
++                await host.execute(ownerKey, {
++                  sessionToken,
++                  action: parsed.method,
++                  ...(parsed.params === undefined ? {} : { params: parsed.params })
++                })
++              )
++      send(response, 200, JSON.stringify(reply), {
++        'Content-Type': 'application/json; charset=utf-8'
++      })
++      return
++    }
++    if (action === 'events' && request.method === 'GET') {
++      const tab = tabs.get(session.pathId)
++      const sessionToken = tab?.sessionToken
++      const stop =
++        tab && sessionToken
++          ? await host.openPush(ownerKey, sessionToken, (push) => {
++              response.write(`data: ${JSON.stringify(push)}\n\n`)
++            })
++          : null
++      if (!tab || !stop) {
++        send(response, 404, 'panel session is not ready')
++        return
++      }
++      response.writeHead(200, {
++        ...BASE_HEADERS,
++        'Content-Type': 'text/event-stream; charset=utf-8',
++        Connection: 'keep-alive'
++      })
++      response.write(': open\n\n')
++      const end = (): void => {
++        tab.pushes.delete(end)
++        stop()
++        response.end()
++      }
++      tab.pushes.add(end)
++      request.on('close', end)
++      return
++    }
++    if (action === 'close' && request.method === 'POST') {
++      if (!isSameOriginPost(request) || request.headers['x-orca-panel'] !== '1') {
++        send(response, 403, 'forbidden')
++        return
++      }
++      closeTab(session.pathId)
++      grants.revoke(session.pathId)
++      send(response, 204, '')
++      return
++    }
++    send(response, 404, 'not found')
++  }
++
++  const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
++    pruneTabs()
++    // Why: a DNS-rebinding page names its own host; only loopback names reach a real forward.
++    if (!isLoopbackHostHeader(request.headers.host)) {
++      send(response, 421, 'misdirected request')
++      return
++    }
++    let url: URL
++    try {
++      url = new URL(request.url ?? '/', 'http://gateway.invalid')
++    } catch {
++      send(response, 400, 'bad request')
++      return
++    }
++    const nonce = randomBytes(16).toString('base64')
++    if (url.pathname === '/open') {
++      await handleGatewayOpen(grants, host, request, response, url, nonce)
++      return
++    }
++    const match = /^\/p\/([^/]+)\/([a-z]*)$/.exec(url.pathname)
++    if (!match || !PATH_ID.test(match[1])) {
++      send(response, 404, 'not found')
++      return
++    }
++    const session = grants.resolve(match[1], request.headers.cookie)
++    if (!session) {
++      sendPage(
++        response,
++        403,
++        buildMessagePage(
++          nonce,
++          'Session ended',
++          'This panel session ended or belongs to another browser. Run orca plugin open on the server for a new link.'
++        ),
++        openPageCsp(nonce)
++      )
++      return
++    }
++    await handleTab(request, response, session, match[2], url, nonce)
++  }
++
++  return {
++    handle: (request, response) =>
++      handle(request, response).catch((error: unknown) => {
++        console.warn('[plugin-gateway] request failed:', error)
++        send(response, 500, 'gateway error')
++      }),
++    pruneTabs,
++    closeAll: () => {
++      for (const pathId of tabs.keys()) {
++        closeTab(pathId)
++      }
++    }
++  }
++}
+diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-open.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-open.ts
+new file mode 100644
+index 00000000000..155dc8d3d38
+--- /dev/null
++++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-open.ts
+@@ -0,0 +1,60 @@
++import type { IncomingMessage, ServerResponse } from 'node:http'
++import type { PluginPanelGatewayGrants } from './plugin-panel-gateway-grants'
++import type { GatewayPanelHost } from './plugin-panel-gateway-http'
++import { isSameOriginPost, readBody, send, sendPage } from './plugin-panel-gateway-http-io'
++import { buildMessagePage, buildOpenPage, openPageCsp } from './plugin-panel-gateway-pages'
++
++const FORM_MAX_BYTES = 1024
++
++/** `/open`: GET shows where the link leads without spending it; a same-origin POST spends it
++ *  and sets the tab's cookie. */
++export async function handleGatewayOpen(
++  grants: PluginPanelGatewayGrants,
++  host: Pick<GatewayPanelHost, 'describe'>,
++  request: IncomingMessage,
++  response: ServerResponse,
++  url: URL,
++  nonce: string
++): Promise<void> {
++  const gone = (): void =>
++    sendPage(
++      response,
++      410,
++      buildMessagePage(
++        nonce,
++        'Link expired',
++        'This link was already used or has expired. Run orca plugin open on the server again.'
++      ),
++      openPageCsp(nonce)
++    )
++  if (request.method === 'GET') {
++    const token = url.searchParams.get('t') ?? ''
++    const target = token ? grants.peek(token) : null
++    const provenance = target ? host.describe(target.pluginKey, target.panelId) : null
++    if (!provenance) {
++      gone()
++      return
++    }
++    sendPage(response, 200, buildOpenPage(nonce, token, provenance), openPageCsp(nonce))
++    return
++  }
++  if (request.method !== 'POST') {
++    send(response, 405, 'method not allowed', { Allow: 'GET, POST' })
++    return
++  }
++  if (!isSameOriginPost(request)) {
++    send(response, 403, 'forbidden')
++    return
++  }
++  const body = await readBody(request, FORM_MAX_BYTES)
++  const token = body === null ? '' : (new URLSearchParams(body).get('t') ?? '')
++  const redeemed = token ? grants.redeem(token) : null
++  if (!redeemed) {
++    gone()
++    return
++  }
++  send(response, 303, '', {
++    Location: `/p/${redeemed.session.pathId}/`,
++    'Set-Cookie': redeemed.cookie
++  })
++}
+diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-pages.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-pages.ts
+new file mode 100644
+index 00000000000..e487ee6a670
+--- /dev/null
++++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-pages.ts
+@@ -0,0 +1,169 @@
++import { FRAME_EVENTS } from '../../../../shared/plugins/frames/plugin-frame-bridge'
++import { PLUGIN_PROTOCOL_VERSION } from '../../../../shared/plugins/frames/plugin-protocol'
++import { PLUGIN_HOST_API_MAJOR } from '../../../../shared/plugins/workers/plugin-host-api-major'
++import {
++  pluginFrameMethodsFor,
++  pluginHostApiMinorFor
++} from '../../../../shared/plugins/workers/plugin-host-api'
++
++/** Who the page says it comes from; fixed by the server, never by the plugin. */
++export type GatewayProvenance = {
++  pluginKey: string
++  pluginName: string
++  pluginVersion: string
++  panelTitle: string
++  host: string
++  serverVersion: string
++}
++
++export type GatewayStatusItem = { text: string; tooltip?: string }
++
++export function escapeHtml(value: string): string {
++  return value
++    .replaceAll('&', '&amp;')
++    .replaceAll('<', '&lt;')
++    .replaceAll('>', '&gt;')
++    .replaceAll('"', '&quot;')
++    .replaceAll("'", '&#39;')
++}
++
++export function hostPageCsp(nonce: string): string {
++  return (
++    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
++    "frame-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; " +
++    "form-action 'none'; frame-ancestors 'none'"
++  )
++}
++
++export function openPageCsp(nonce: string): string {
++  return (
++    `default-src 'none'; style-src 'nonce-${nonce}'; form-action 'self'; ` +
++    "base-uri 'none'; frame-ancestors 'none'"
++  )
++}
++
++const STYLE = `
++:root{color-scheme:light dark;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
++body{margin:0;display:flex;flex-direction:column;height:100vh;background:Canvas;color:CanvasText}
++.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:6px 12px;border-bottom:1px solid color-mix(in srgb,CanvasText 18%,transparent)}
++.who{font-weight:600}.src{opacity:.75}.items{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
++.item{padding:1px 8px;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:6px}
++button{font:inherit;padding:2px 10px}iframe{flex:1;border:0;width:100%}
++main{max-width:34rem;margin:15vh auto;padding:0 16px}`
++
++function provenanceLine(p: GatewayProvenance): string {
++  return (
++    `<span class="who">${escapeHtml(p.pluginName)} ${escapeHtml(p.pluginVersion)} · ` +
++    `${escapeHtml(p.panelTitle)}</span><span class="src">from ${escapeHtml(p.host)} ` +
++    `(orca-server ${escapeHtml(p.serverVersion)}), plugin ${escapeHtml(p.pluginKey)}</span>`
++  )
++}
++
++/** A GET never spends the link, so link previews and prefetchers cannot use it up. */
++export function buildOpenPage(nonce: string, token: string, p: GatewayProvenance): string {
++  return (
++    `<!doctype html><html><head><meta charset="utf-8">` +
++    `<title>Open ${escapeHtml(p.pluginName)} from ${escapeHtml(p.host)}</title>` +
++    `<style nonce="${nonce}">${STYLE}</style></head><body><main>` +
++    `<p>${provenanceLine(p)}</p>` +
++    `<p>The panel runs in this browser tab, in a sandbox with no access to this computer's ` +
++    `files. What it does, it does on ${escapeHtml(p.host)} with that plugin's permissions.</p>` +
++    `<form method="post" action="/open"><input type="hidden" name="t" value="${escapeHtml(token)}">` +
++    `<button type="submit">Open panel</button></form></main></body></html>`
++  )
++}
++
++export function buildMessagePage(nonce: string, title: string, message: string): string {
++  return (
++    `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>` +
++    `<style nonce="${nonce}">${STYLE}</style></head><body><main><p>${escapeHtml(message)}</p>` +
++    `</main></body></html>`
++  )
++}
++
++/** The hello a srcdoc-style frame gets: iframe methods only, never the user-gesture ones. */
++export function gatewayHello(): {
++  protocol: typeof PLUGIN_PROTOCOL_VERSION
++  surface: 'panel'
++  api: { major: number; minor: number }
++  methods: string[]
++} {
++  const methods = pluginFrameMethodsFor('panel', false)
++  return {
++    protocol: PLUGIN_PROTOCOL_VERSION,
++    surface: 'panel',
++    api: { major: PLUGIN_HOST_API_MAJOR, minor: pluginHostApiMinorFor(methods) },
++    methods
++  }
++}
++
++// Relays the frame's envelopes to the server; the frame window is the only sender it trusts.
++const HOST_SCRIPT = `(function (C) {
++  var frame = document.getElementById('panel')
++  var scheme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
++  var source = null
++  function post(m) { if (frame.contentWindow) frame.contentWindow.postMessage(m, '*') }
++  function fail(id, message) {
++    post({ orca: C.protocol, kind: 'res', id: id, error: { code: 'unavailable', message: message, retryable: true } })
++  }
++  function events() {
++    if (source) return
++    source = new EventSource('events')
++    source.onmessage = function (e) { try { post(JSON.parse(e.data)) } catch (_) {} }
++  }
++  window.addEventListener('message', function (e) {
++    if (e.source !== frame.contentWindow) return
++    var m = e.data
++    if (!m || m.orca !== C.protocol) return
++    if (m.kind === 'evt' && m.event === C.ready) {
++      var hello = Object.assign({}, C.hello, { theme: { colorScheme: scheme, tokens: '' }, locale: navigator.language })
++      post({ orca: C.protocol, kind: 'evt', event: C.helloEvent, payload: hello })
++      events()
++    } else if (m.kind === 'req' && typeof m.id === 'number') {
++      var body
++      try { body = JSON.stringify({ id: m.id, method: String(m.method), params: m.params }) } catch (_) { return fail(m.id, 'unserializable params') }
++      fetch('call', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-orca-panel': '1' }, body: body })
++        .then(function (r) { return r.json() })
++        .then(post, function () { fail(m.id, 'the server did not answer') })
++    }
++  })
++  document.getElementById('close').addEventListener('click', function () {
++    fetch('close', { method: 'POST', credentials: 'same-origin', headers: { 'x-orca-panel': '1' } }).finally(function () {
++      if (source) source.close()
++      frame.remove()
++      document.getElementById('closed').hidden = false
++    })
++  })
++  frame.src = 'frame?scheme=' + scheme
++})`
++
++export function buildHostPage(
++  nonce: string,
++  p: GatewayProvenance,
++  statusItems: readonly GatewayStatusItem[]
++): string {
++  const config = JSON.stringify({
++    protocol: PLUGIN_PROTOCOL_VERSION,
++    ready: FRAME_EVENTS.ready,
++    helloEvent: FRAME_EVENTS.hello,
++    hello: gatewayHello()
++  }).replaceAll('<', '\\u003c')
++  const items = statusItems
++    .map(
++      (item) =>
++        `<span class="item"${item.tooltip ? ` title="${escapeHtml(item.tooltip)}"` : ''}>` +
++        `${escapeHtml(item.text)}</span>`
++    )
++    .join('')
++  return (
++    `<!doctype html><html><head><meta charset="utf-8">` +
++    `<title>${escapeHtml(p.panelTitle)} · ${escapeHtml(p.host)}</title>` +
++    `<style nonce="${nonce}">${STYLE}</style></head><body>` +
++    `<div class="bar">${provenanceLine(p)}` +
++    `<span class="items" aria-label="Status items (read-only)">${items}</span>` +
++    `<button id="close" type="button">Close session</button></div>` +
++    `<p id="closed" hidden>Session closed. Run orca plugin open on ${escapeHtml(p.host)} for a new link.</p>` +
++    `<iframe id="panel" title="${escapeHtml(p.panelTitle)}" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>` +
++    `<script nonce="${nonce}">${HOST_SCRIPT}(${config})</script></body></html>`
++  )
++}
+diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway.ts
+new file mode 100644
+index 00000000000..39951c3084e
+--- /dev/null
++++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway.ts
+@@ -0,0 +1,176 @@
++import { createServer, type Server } from 'node:http'
++import { hostname } from 'node:os'
++import { FRAME_EVENTS } from '../../../../shared/plugins/frames/plugin-frame-bridge'
++import { pluginEvent } from '../../../../shared/plugins/frames/plugin-protocol'
++import type { PluginService } from '../../../plugins/plugin-service'
++import type {
++  PluginViewDesktop,
++  PluginViewOpenResult
++} from '../../../plugins/view/plugin-view-desktop'
++import { PluginPanelGatewayGrants } from './plugin-panel-gateway-grants'
++import {
++  createPluginPanelGatewayHandler,
++  type GatewayPanelHost,
++  type PluginPanelGatewayHandler
++} from './plugin-panel-gateway-http'
++
++type GatewayDeps = {
++  service: PluginService
++  serverVersion: string
++  /** Defaults to an ephemeral port; set ORCA_PLUGIN_GATEWAY_PORT to pin one. */
++  port?: number
++  host?: string
++}
++
++/** The gateway's view of the plugin service: approved html panels only, never a desktop origin. */
++export function pluginServiceGatewayHost(
++  service: PluginService,
++  serverVersion: string,
++  hostLabel: string
++): GatewayPanelHost {
++  const panelOf = (pluginKey: string, panelId: string) => {
++    const plugin = service.findApprovedPlugin(pluginKey)
++    const panel = plugin?.manifest.contributes.panels.find((entry) => entry.id === panelId)
++    return plugin && panel && panel.ui !== 'components' ? { plugin, panel } : null
++  }
++  return {
++    describe: (pluginKey, panelId) => {
++      const found = panelOf(pluginKey, panelId)
++      return found
++        ? {
++            pluginKey,
++            pluginName: found.plugin.manifest.name ?? pluginKey,
++            pluginVersion: found.plugin.manifest.version ?? '',
++            panelTitle: found.panel.title ?? panelId,
++            host: hostLabel,
++            serverVersion
++          }
++        : null
++    },
++    statusItems: (pluginKey) => {
++      const plugin = service.findApprovedPlugin(pluginKey)
++      const overrides = service.options.statusBar?.snapshot()[pluginKey] ?? {}
++      return (plugin?.manifest.contributes.statusBarItems ?? []).flatMap((item) => {
++        const merged = { ...item, ...overrides[item.id] }
++        return merged.text && merged.visible !== false
++          ? [{ text: merged.text, ...(merged.tooltip ? { tooltip: merged.tooltip } : {}) }]
++          : []
++      })
++    },
++    openPanel: (ownerKey, pluginKey, panelId) =>
++      panelOf(pluginKey, panelId)
++        ? service.panels.open(ownerKey, pluginKey, panelId)
++        : Promise.resolve(null),
++    // No origin: a gateway call is never the desktop's own window, so gesture methods refuse.
++    execute: (ownerKey, call) => service.panels.execute(ownerKey, call),
++    openPush: async (ownerKey, sessionToken, deliver) => {
++      const session = service.panels.sessionCaller(ownerKey, sessionToken)
++      if (!session) {
++        return null
++      }
++      return service.panelBridge.open(session.caller, session.pluginKey, (push) =>
++        deliver(pluginEvent(FRAME_EVENTS.push, push))
++      )
++    },
++    revokeOwner: (ownerKey) => service.panels.revokeOwner(ownerKey)
++  }
++}
++
++export type OrcadPluginPanelGateway = {
++  /** A single-use link to one panel; starts the loopback listener on first use. */
++  link(pluginKey: string, panelId: string): Promise<{ url: string; expiresAt: number }>
++  view: PluginViewDesktop
++  dispose(): Promise<void>
++}
++
++/** Serves a server-hosted plugin's panel to a browser tab on a paired desktop, through the
++ *  desktop's forward of this loopback port (plugin-panel-gateway-http.ts has the rules). */
++export function createOrcadPluginPanelGateway(deps: GatewayDeps): OrcadPluginPanelGateway {
++  const hostLabel = hostname()
++  const grants = new PluginPanelGatewayGrants()
++  const host = pluginServiceGatewayHost(deps.service, deps.serverVersion, hostLabel)
++  const handler: PluginPanelGatewayHandler = createPluginPanelGatewayHandler(grants, host)
++  let listening: Promise<{ server: Server; port: number }> | null = null
++
++  const listen = (): Promise<{ server: Server; port: number }> => {
++    listening ??= new Promise((resolve, reject) => {
++      const server = createServer((request, response) => void handler.handle(request, response))
++      server.on('error', (error) => {
++        listening = null
++        reject(error)
++      })
++      const envPort = Number(process.env.ORCA_PLUGIN_GATEWAY_PORT)
++      const port = deps.port ?? (Number.isInteger(envPort) && envPort > 0 ? envPort : 0)
++      server.listen({ host: deps.host ?? '127.0.0.1', port }, () => {
++        const address = server.address()
++        resolve({ server, port: typeof address === 'object' && address ? address.port : port })
++      })
++    })
++    return listening
++  }
++
++  const link = async (
++    pluginKey: string,
++    panelId: string
++  ): Promise<{ url: string; expiresAt: number }> => {
++    const { port } = await listen()
++    handler.pruneTabs()
++    const { token, expiresAt } = grants.mint({ pluginKey, panelId })
++    return { url: `http://127.0.0.1:${port}/open?t=${token}`, expiresAt }
++  }
++
++  const desktopOnly = (): never => {
++    throw new Error('Plugin screenshots are only available in the Orca desktop app')
++  }
++
++  const view: PluginViewDesktop = {
++    open: async (params): Promise<PluginViewOpenResult> => {
++      if (params.filePath !== undefined) {
++        throw new Error(
++          'Custom editors of server plugins cannot open outside the Orca desktop app yet; open the panel instead.'
++        )
++      }
++      const plugin = deps.service.findApprovedPlugin(params.pluginKey)
++      if (!plugin) {
++        throw new Error(`plugin ${params.pluginKey} is not installed, enabled and approved here`)
++      }
++      const panels = plugin.manifest.contributes.panels.filter((p) => p.ui !== 'components')
++      const panel = params.panelId ? panels.find((p) => p.id === params.panelId) : panels[0]
++      if (!panel) {
++        throw new Error(
++          params.panelId
++            ? `plugin ${params.pluginKey} has no html panel ${params.panelId}`
++            : `plugin ${params.pluginKey} has no html panel`
++        )
++      }
++      const { url, expiresAt } = await link(params.pluginKey, panel.id)
++      return {
++        pluginKey: params.pluginKey,
++        kind: 'link',
++        panelId: panel.id,
++        title: panel.title ?? panel.id,
++        url,
++        host: hostLabel,
++        expiresAt: new Date(expiresAt).toISOString()
++      }
++    },
++    shot: async () => desktopOnly(),
++    shotReplay: async () => desktopOnly(),
++    shotEditor: async () => desktopOnly(),
++    shotChrome: async () => desktopOnly()
++  }
++
++  return {
++    link,
++    view,
++    dispose: async () => {
++      handler.closeAll()
++      grants.clear()
++      const current = listening
++      listening = null
++      const server = await current?.then((value) => value.server).catch(() => null)
++      server?.closeAllConnections()
++      await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()))
++    }
++  }
++}
+diff --git a/src/main/plugins/view/plugin-view-desktop.ts b/src/main/plugins/view/plugin-view-desktop.ts
+index 4c556b08950..244c86763ed 100644
+--- a/src/main/plugins/view/plugin-view-desktop.ts
++++ b/src/main/plugins/view/plugin-view-desktop.ts
+@@ -42,6 +42,18 @@ import {
+ export type PluginViewOpenResult =
+   | { pluginKey: string; kind: 'panel'; panelId: string; title: string }
+   | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }
++  /** Headless server: a single-use link to the panel's loopback gateway (orcad only). */
++  | PluginViewOpenLink
++
++export type PluginViewOpenLink = {
++  pluginKey: string
++  kind: 'link'
++  panelId: string
++  title: string
++  url: string
++  host: string
++  expiresAt: string
++}
+ 
+ export type PluginShotResult = {
+   pluginKey: string
+-- 
+2.43.0
+
