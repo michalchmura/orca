@@ -1,0 +1,42 @@
+name: nq tick
+
+# Starts the sync every hour. GitHub's cron alone is not dependable: it may delay or drop scheduled
+# runs, and on 2026-12-19 it started one of this fork's hourly runs and skipped the rest. This run
+# waits in the nq-tick environment, whose 60-minute wait timer holds it without a runner, then
+# starts the sync and its own successor. The cron below only restarts a broken chain.
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+# One run waits and at most one queues behind it, so extra starts cannot multiply the chain.
+concurrency:
+  group: nq-tick
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+
+jobs:
+  tick:
+    runs-on: ubuntu-24.04
+    environment: nq-tick
+    timeout-minutes: 10
+    steps:
+      - name: Start the sync, the Mac app retry and the next tick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          start() {
+            for delay in 5 20 60 0; do
+              if gh workflow run "$1" -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"; then return 0; fi
+              sleep "$delay"
+            done
+            echo "::error::could not start $1"
+            return 1
+          }
+          failed=0
+          # The chain first: a problem with the other two must not end it.
+          for workflow in nq-tick.yml nq-sync-release.yml nq-mac-app.yml; do start "$workflow" || failed=1; done
+          exit "$failed"

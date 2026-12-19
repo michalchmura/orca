@@ -1,0 +1,373 @@
+name: nq mac app
+
+# Builds the patched desktop app for macOS and attaches it to the newest fork release, after
+# nq-sync-release.yml has published that release's server tarballs. Separate on purpose: nothing
+# here can delay or fail the server release. A failure opens its own issue and later runs retry.
+# No secrets: the app is ad-hoc signed (README.md#signing).
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build again even when the newest release already has the Mac app
+        type: boolean
+        default: false
+  # A change to the Mac build is built and launched on real runners before it merges.
+  pull_request:
+    branches: [nq/automation]
+    paths:
+      - patches/mac/**
+      - scripts/nq-mac-*
+      - scripts/orca-nq.sh
+      - .github/workflows/nq-mac-app.yml
+
+concurrency:
+  group: nq-mac-app-${{ github.event.pull_request.number || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: stablyai/orca
+  FAILURE_LABEL: nq-mac-failure
+  # A build that still fails this long after the release stops retrying; the issue stays open.
+  RETRY_HOURS: '12'
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      release: ${{ steps.plan.outputs.release }}
+      app_version: ${{ steps.plan.outputs.app_version }}
+      patches_ref: ${{ steps.plan.outputs.patches_ref }}
+      arches: ${{ steps.plan.outputs.arches }}
+      complete: ${{ steps.plan.outputs.complete }}
+    steps:
+      - name: Find the release that needs a Mac app
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1: $2" >> "$GITHUB_STEP_SUMMARY"; }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
+            out tag "$tag"; out app_version "${tag#v}+nq.0"; out patches_ref "$GITHUB_SHA"
+            out release ''; out arches '["arm64","x64"]'; out complete false
+            exit 0
+          fi
+          none() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; out arches '[]'; out complete "$2"; exit 0; }
+          release="$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 50 --json tagName -q '.[].tagName' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-nq\.[0-9]+$' | sed 's/-nq\./ /' | sort -k1,1V -k2,2n | tail -n 1 | sed 's/ /-nq./')"
+          record="$(gh api "repos/$GITHUB_REPOSITORY/contents/NQ-RELEASE?ref=$release" -q .content | base64 -d)"
+          field() { sed -n "s/^$1: //p" <<<"$record"; }
+          ref="$(field automation)"
+          # The app must come from the same patches as the server release it is attached to.
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/patches/mac?ref=$ref" >/dev/null 2>&1; then
+            none "$release predates the Mac app" true
+          fi
+          assets="$(gh release view "$release" -R "$GITHUB_REPOSITORY" --json assets,publishedAt)"
+          missing="$(jq -c --argjson force "${FORCE:-false}" '[.assets[].name] as $have | ["arm64","x64"]
+            | map(. as $arch | select($force or ("orca-nq-macos-\($arch).zip.sha256" | IN($have[]) | not)))' <<<"$assets")"
+          if [ "$missing" = '[]' ]; then none "$release has its Mac app" true; fi
+          age=$(( ($(date +%s) - $(date -d "$(jq -r .publishedAt <<<"$assets")" +%s)) / 3600 ))
+          if [ "${FORCE:-false}" != true ] && [ "$age" -ge "$RETRY_HOURS" ]; then
+            none "$release is $age h old and its Mac app still fails; run this workflow with force to retry" false
+          fi
+          out release "$release"; out tag "$(field upstream)"; out app_version "$(field app-version)"
+          out patches_ref "$ref"; out arches "$missing"; out complete false
+
+  # The app deploys its bundled server to SSH hosts. Their addons are built as upstream builds
+  # them, on glibc 2.28, so the server also starts on hosts older than the runner.
+  server-slot:
+    needs: plan
+    if: needs.plan.outputs.arches != '[]'
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64@sha256:407f771c51a2c3e83ebe5a7970b4289ead3a6db21d9b9c089168775cad11d328
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:c22ffd129ac99a8a42d1f2c2f4e88a9089288dd9ee987a7092da1c7dc48f27a9
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    env:
+      CC: gcc
+      CXX: g++
+      PYTHON: /opt/python/cp312-cp312/bin/python3
+    steps:
+      - name: Install build tools
+        run: |
+          for tool in git ps unzip which xz; do
+            command -v "$tool" >/dev/null || { dnf --disablerepo='epel*' install -y git procps-ng unzip which xz; break; }
+          done
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          cache-pnpm-store: 'false'
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add "$(uname -m)-unknown-linux-musl"
+      - name: Build and smoke the server addons
+        run: |
+          pnpm build:orcad-prebuilds
+          pnpm build:orcad-prebuilds --require-slots linux-${{ matrix.arch }}-glibc
+          pnpm build:orcad-prebuilds --smoke
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nq-server-slot-${{ matrix.arch }}
+          path: out/orcad-prebuilds/
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    needs: [plan, server-slot]
+    strategy:
+      # One architecture's failure must not cost the other its app.
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.plan.outputs.arches) }}
+    runs-on: ${{ matrix.arch == 'x64' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+      APP_VERSION: ${{ needs.plan.outputs.app_version }}
+    steps:
+      - name: Check out upstream ${{ needs.plan.outputs.tag }}
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: .nq-patches
+          ref: ${{ needs.plan.outputs.patches_ref }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: .nq-tools
+          persist-credentials: false
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          # Outside the checkout: the app package takes in unknown top-level directories.
+          mv .nq-patches "$RUNNER_TEMP/nq-patches"
+          mv .nq-tools "$RUNNER_TEMP/nq-tools"
+          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way \
+            "$RUNNER_TEMP"/nq-patches/patches/*.patch "$RUNNER_TEMP"/nq-patches/patches/mac/*.patch
+          echo "ORCA_BUILD_COMMIT=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if pnpm install --frozen-lockfile; then break; fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 20
+          done
+      - uses: ./.github/actions/install-mobile-dependencies
+      - name: Stamp the fork version
+        run: |
+          set -euo pipefail
+          node -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync("package.json", "utf8")); p.version = process.env.APP_VERSION; fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n")'
+          grep -F "\"version\": \"$APP_VERSION\"" package.json
+      - name: Test the Mac patches
+        run: |
+          set -euo pipefail
+          tests="$(grep -h '^+++ b/' "$RUNNER_TEMP"/nq-patches/patches/mac/*.patch | sed 's#^+++ b/##' | grep -E '\.test\.tsx?$' | sort -u)"
+          # shellcheck disable=SC2086 # one argument per test file
+          pnpm test $tests --maxWorkers=2
+          pnpm tc:node
+      - name: Build the app
+        # No ORCA_BUILD_IDENTITY, ORCA_POSTHOG_WRITE_KEY or ORCA_DIAGNOSTICS_TOKEN_URL: without
+        # them upstream's build compiles its telemetry and diagnostics upload to null.
+        run: pnpm run build:release
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: nq-server-slot-*
+          path: .build/nq-slots
+      - name: Build the bundled server
+        run: |
+          set -euo pipefail
+          pnpm build:orcad-prebuilds
+          mv out/orcad-prebuilds .build/nq-slots/host
+          node config/scripts/orcad-distribution/prebuilds/merge-orcad-prebuilds.mjs .build/nq-slots/*
+          pnpm build:orcad-template --targets linux-x64-glibc,linux-arm64-glibc,darwin-${{ matrix.arch }}
+      - name: Package and sign ad hoc
+        env:
+          ORCA_REQUIRE_ORCAD_TEMPLATE: '1'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # electron-builder skips signing on PRs to protect certificates. There is none here.
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          set -euo pipefail
+          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON config/scripts/orcad-distribution/prebuilds/pinned-node-downloads.mjs darwin-${{ matrix.arch }}
+          pnpm run ensure:electron-runtime
+          pnpm exec electron-builder --config "$RUNNER_TEMP/nq-tools/scripts/nq-mac-builder.config.cjs" --mac zip --${{ matrix.arch }} --publish never
+          ls -la dist
+      - name: Check nothing of upstream's release pipeline is in the app
+        run: |
+          set -euo pipefail
+          resources="$(echo dist/mac*/Orca.app)/Contents/Resources"
+          test ! -e "$resources/app-update.yml"
+          # PostHog project keys start with phc_.
+          if grep -aqE 'phc_[A-Za-z0-9]{20,}' "$resources/app.asar"; then echo "::error::telemetry key in app.asar"; exit 1; fi
+      - name: Launch the packaged app and check it
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/app"
+          # What users get: the zip, not the build directory.
+          ditto -x -k "dist/orca-nq-macos-${{ matrix.arch }}.zip" "$RUNNER_TEMP/app"
+          codesign -dvv "$RUNNER_TEMP/app/Orca.app" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          node "$RUNNER_TEMP/nq-tools/scripts/nq-mac-smoke.mjs" --app "$RUNNER_TEMP/app/Orca.app" --version "$APP_VERSION" --screenshot "$RUNNER_TEMP/orca.png" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep an app that failed its check
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: failed-app-${{ matrix.arch }}
+          path: dist/orca-nq-macos-${{ matrix.arch }}.zip
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Checksum
+        working-directory: dist
+        run: shasum -a 256 orca-nq-macos-${{ matrix.arch }}.zip | tee orca-nq-macos-${{ matrix.arch }}.zip.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: orca-nq-macos-${{ matrix.arch }}
+          path: dist/orca-nq-macos-${{ matrix.arch }}.zip*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshot-${{ matrix.arch }}
+          path: ${{ runner.temp }}/orca.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    needs: [plan, build]
+    # Attach whichever architecture was built, even when the other one failed.
+    if: ${{ !cancelled() && needs.plan.outputs.release != '' && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: orca-nq-macos-*
+          path: dist
+          merge-multiple: true
+      - name: Attach the app to ${{ needs.plan.outputs.release }}
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+        run: |
+          set -euo pipefail
+          sha256sum -c ./*.sha256
+          # The checksum goes last: the Mac updater takes a release only once both files are there.
+          gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber orca-nq-macos-*.zip
+          gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber orca-nq-macos-*.zip.sha256
+
+  # The owner's commands, on a clean Mac, against the published release.
+  verify-release:
+    needs: [plan, publish]
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      APP_VERSION: ${{ needs.plan.outputs.app_version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Install, update and go back with the published files
+        run: bash scripts/nq-mac-lifecycle.sh "$APP_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: keychain-prompt
+          path: ${{ runner.temp }}/keychain.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    needs: [plan, server-slot, build, publish, verify-release]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Open, update or close the Mac failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED: ${{ contains(needs.*.result, 'failure') }}
+          COMPLETE: ${{ needs.plan.outputs.complete }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+          VERIFIED: ${{ needs.verify-release.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          issue="$(gh issue list -R "$GITHUB_REPOSITORY" --label "$FAILURE_LABEL" --state open --limit 1 --json number -q '.[0].number')"
+          if [ "$FAILED" != true ]; then
+            # A later run with nothing to build must not close an issue about a missing or broken app.
+            if [ -n "$issue" ] && [ "$VERIFIED" = success ]; then
+              gh issue close "$issue" -R "$GITHUB_REPOSITORY" --comment "Green again: $RUN_URL"
+            fi
+            echo "nothing to report (complete=$COMPLETE)"
+            exit 0
+          fi
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --paginate)"
+          {
+            echo "The Mac app of \`${RELEASE:-the newest release}\` failed. Its server tarballs are not affected. Run: $RUN_URL"
+            echo
+            jq -r '.jobs[] | select(.conclusion == "failure") | "- **\(.name)** → step: " + ([.steps[] | select(.conclusion == "failure") | .name] | join(", "))' <<<"$jobs"
+            echo
+            echo "<details><summary>Last 60 log lines of each failed job</summary>"
+            echo
+            echo '```'
+            # Not gh: newer versions refuse to print logs that hold colour codes.
+            for job in $(jq -r '.jobs[] | select(.conclusion == "failure") | .id' <<<"$jobs"); do
+              curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" | sed -E 's/\x1b\[[0-9;]*m//g; s/^[0-9TZ:.-]+ //' | grep -v '^\s*$' | tail -n 60 | cut -c1-400 || true
+            done
+            echo '```'
+            echo "</details>"
+            echo
+            echo "Runs retry for $RETRY_HOURS hours after the release. A conflict in **Apply patches** means patches/ or patches/mac/ needs a rebase: README.md#updating-the-patches."
+          } > body.md
+          gh label create "$FAILURE_LABEL" -R "$GITHUB_REPOSITORY" --color B60205 --description 'nq Mac app build failed' 2>/dev/null || true
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" -R "$GITHUB_REPOSITORY" --body-file body.md
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "nq mac app: build or check fails" --label "$FAILURE_LABEL" --body-file body.md
+          fi

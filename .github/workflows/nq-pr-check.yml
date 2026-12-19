@@ -2,6 +2,7 @@ name: nq pr-check
 
 # Fast gate for nq/automation: lint the workflows and scripts, and prove patches/ still applies
 # (git am --3way, as the sync does) on upstream main and on the latest upstream release. No build.
+# patches/mac/ must apply on the release; on main it only warns, since it never blocks the server.
 on:
   pull_request:
     branches: [nq/automation]
@@ -57,6 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           patches=("$PWD"/.nq/patches/*.patch)
+          mac_patches=("$PWD"/.nq/patches/mac/*.patch)
           tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
           git init -q src && cd src
           git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
@@ -66,6 +68,15 @@ jobs:
             git checkout -q --detach FETCH_HEAD
             if git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${patches[@]}"; then
               echo "${#patches[@]} patches apply on upstream ${ref#refs/tags/} ($(git rev-parse --short FETCH_HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
+              if ! git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${mac_patches[@]}"; then
+                git am --abort || true
+                if [ "$ref" = main ]; then
+                  echo "::warning::patches/mac/ does not apply on upstream main; the next Mac app will need a rebase"
+                else
+                  echo "::error::patches/mac/ does not apply on upstream ${ref#refs/tags/}"
+                  failed=1
+                fi
+              fi
             else
               echo "::error::patches/ does not apply on upstream ${ref#refs/tags/}; see README.md#updating-the-patches"
               git diff --name-only --diff-filter=U | sed "s/^/conflict: /" || true
