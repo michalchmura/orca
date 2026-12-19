@@ -1,3 +1,4 @@
+import { formatPluginOpenReply, type PluginOpenReply } from './plugin-open-reply'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
@@ -64,10 +65,6 @@ export type PluginShotSaved = {
   scenario?: string
   notes?: string[]
 }
-
-type PluginOpenReply =
-  | { pluginKey: string; kind: 'panel'; panelId: string; title: string }
-  | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }
 
 // Why above the host's 20s: the host waits up to 15s for the panel to draw, then captures.
 const SHOT_RPC_TIMEOUT_MS = 30_000
@@ -256,13 +253,7 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
       ...(panelId === undefined ? {} : { panelId }),
       ...(editor === undefined ? {} : { filePath: resolveHostPluginPath(ctx, editor) })
     })
-    printPluginResult(
-      ctx,
-      result,
-      result.kind === 'panel'
-        ? `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
-        : `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`
-    )
+    printPluginResult(ctx, result, formatPluginOpenReply(result))
   },
   'plugin shot': async (ctx) => {
     const region = chromeShotRegion(ctx)
