@@ -52,25 +52,17 @@ is_nq() { case "$1" in *+nq.*) return 0 ;; *) return 1 ;; esac; }
 fetch() { /usr/bin/curl -fsSL --retry 3 --connect-timeout 20 "$@"; }
 
 # Newest nq release that carries this Mac's app. The server release is published first, so the
-# newest release can lack it for a while.
+# newest release can lack it for a while. Plain github.com pages: the API allows 60 calls an hour
+# per address without a login.
 latest_tag() {
-  fetch "https://api.github.com/repos/$REPO/releases?per_page=50" -o "$WORK/releases.json" ||
-    die "could not read the release list from GitHub"
-  /usr/bin/osascript -l JavaScript - "$WORK/releases.json" "orca-nq-macos-$(arch).zip" <<'JXA'
-ObjC.import('Foundation')
-function run(argv) {
-  const text = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null)
-  const found = JSON.parse(text.js)
-    .filter((r) => !r.draft)
-    .map((r) => ({ tag: r.tag_name, m: /^v(\d+)\.(\d+)\.(\d+)-nq\.(\d+)$/.exec(r.tag_name), names: r.assets.filter((a) => a.state === 'uploaded').map((a) => a.name) }))
-    .filter((r) => r.m && r.names.includes(argv[1]) && r.names.includes(argv[1] + '.sha256'))
-  found.sort((a, b) => {
-    for (let i = 1; i <= 4; i++) if (a.m[i] !== b.m[i]) return Number(b.m[i]) - Number(a.m[i])
-    return 0
-  })
-  return found.length ? found[0].tag : ''
-}
-JXA
+  local best='' tag tags
+  fetch "https://github.com/$REPO/releases.atom" -o "$WORK/releases.atom" || die "could not read the release list from GitHub"
+  tags=$(grep -Eo 'releases/tag/v[0-9]+\.[0-9]+\.[0-9]+-nq\.[0-9]+"' "$WORK/releases.atom" | sed -E 's#.*/##; s/"$//' | sort -u || true)
+  for tag in $tags; do
+    if [ -n "$best" ] && ! newer "$tag" "$best"; then continue; fi
+    if fetch -o /dev/null "https://github.com/$REPO/releases/download/$tag/orca-nq-macos-$(arch).zip.sha256" 2>/dev/null; then best=$tag; fi
+  done
+  printf '%s' "$best"
 }
 
 # v1.4.315-nq.2 -> 1.4.315+nq.2
@@ -288,9 +280,10 @@ cmd_background() {
 
 cmd_official() {
   local version zip
-  fetch "https://api.github.com/repos/$UPSTREAM/releases/latest" -o "$WORK/latest.json" || die "could not read the official release"
-  version=$(/usr/bin/plutil -extract tag_name raw -o - "$WORK/latest.json")
-  version=${version#v}
+  # .../releases/latest redirects to .../releases/tag/v1.4.315
+  version=$(fetch -o /dev/null -w '%{url_effective}' "https://github.com/$UPSTREAM/releases/latest") || die "could not read the official release"
+  version=${version##*/v}
+  printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "unexpected official version: $version"
   zip="Orca-$version-arm64-mac.zip"
   if [ "$(arch)" = x64 ]; then zip="Orca-$version-mac.zip"; fi
   say "Downloading the official Orca $version..."
