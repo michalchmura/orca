@@ -15,7 +15,16 @@ upstream PR [#54680](https://github.com/stablyai/orca/pull/54680). It publishes 
 | `nq/release` | The latest released upstream tag plus `patches/`. This is the source of the newest fork release. |
 
 The fork does not run upstream's own workflows. The sync job disables any that a mirrored push
-registers, and cancels their runs.
+registers, and cancels their runs. It leaves the fork's own workflows alone: those are
+`.github/workflows/nq-*.yml` with names starting `nq `.
+
+## PR check
+
+`.github/workflows/nq-pr-check.yml` runs on every PR into `nq/automation` and on every push to it.
+Its one job, `pr-check`, takes about a minute and builds nothing. It runs actionlint (with
+shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, and `git am --3way patches/*.patch`
+on upstream `main` and on the latest upstream release. Branch protection on `nq/automation`
+requires `pr-check`.
 
 ## How the hourly job works
 

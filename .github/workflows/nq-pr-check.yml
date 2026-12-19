@@ -1,0 +1,76 @@
+name: nq pr-check
+
+# Fast gate for nq/automation: lint the workflows and scripts, and prove patches/ still applies
+# (git am --3way, as the sync does) on upstream main and on the latest upstream release. No build.
+on:
+  pull_request:
+    branches: [nq/automation]
+  push:
+    branches: [nq/automation]
+  workflow_dispatch:
+
+concurrency:
+  group: nq-pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: stablyai/orca
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  pr-check:
+    name: pr-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: .nq
+          persist-credentials: false
+      - name: Lint workflows (actionlint + shellcheck)
+        run: |
+          set -euo pipefail
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$tarball" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$tarball"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" actionlint
+          # actionlint only shellchecks run: blocks when shellcheck is on PATH; require it.
+          shellcheck --version | head -2
+          cd .nq && "$RUNNER_TEMP/actionlint" -color
+      - name: Check scripts
+        working-directory: .nq
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in scripts/*.mjs scripts/*.js; do node --check "$f"; echo "ok $f"; done
+          sh_files=(scripts/*.sh)
+          if [ "${#sh_files[@]}" -gt 0 ]; then shellcheck "${sh_files[@]}"; fi
+          tests=(scripts/*.test.mjs scripts/*.test.js)
+          if [ "${#tests[@]}" -gt 0 ]; then node --test "${tests[@]}"; fi
+      - name: Apply patches on upstream main and the latest upstream release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          patches=("$PWD"/.nq/patches/*.patch)
+          tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
+          git init -q src && cd src
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          failed=0
+          for ref in main "refs/tags/$tag"; do
+            git fetch -q --filter=blob:none --depth=50 upstream "$ref"
+            git checkout -q --detach FETCH_HEAD
+            if git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${patches[@]}"; then
+              echo "${#patches[@]} patches apply on upstream ${ref#refs/tags/} ($(git rev-parse --short FETCH_HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::patches/ does not apply on upstream ${ref#refs/tags/}; see README.md#updating-the-patches"
+              git diff --name-only --diff-filter=U | sed "s/^/conflict: /" || true
+              git am --abort || true
+              failed=1
+            fi
+          done
+          exit "$failed"
