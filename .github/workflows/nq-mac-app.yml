@@ -37,6 +37,9 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       release: ${{ steps.plan.outputs.release }}
@@ -44,6 +47,7 @@ jobs:
       patches_ref: ${{ steps.plan.outputs.patches_ref }}
       arches: ${{ steps.plan.outputs.arches }}
       complete: ${{ steps.plan.outputs.complete }}
+      reverify: ${{ steps.plan.outputs.reverify }}
     steps:
       - name: Find the release that needs a Mac app
         id: plan
@@ -72,7 +76,13 @@ jobs:
           assets="$(gh release view "$release" -R "$GITHUB_REPOSITORY" --json assets,publishedAt)"
           missing="$(jq -c --argjson force "${FORCE:-false}" '[.assets[].name] as $have | ["arm64","x64"]
             | map(. as $arch | select($force or ("orca-nq-macos-\($arch).zip.sha256" | IN($have[]) | not)))' <<<"$assets")"
-          if [ "$missing" = '[]' ]; then none "$release has its Mac app" true; fi
+          if [ "$missing" = '[]' ]; then
+            # An open issue may be about the check alone; only another check can close it.
+            if [ -n "$(gh issue list -R "$GITHUB_REPOSITORY" --label "$FAILURE_LABEL" --state open --limit 1 --json number -q '.[].number')" ]; then
+              out reverify true; out app_version "$(field app-version)"
+            fi
+            none "$release has its Mac app" true
+          fi
           age=$(( ($(date +%s) - $(date -d "$(jq -r .publishedAt <<<"$assets")" +%s)) / 3600 ))
           if [ "${FORCE:-false}" != true ] && [ "$age" -ge "$RETRY_HOURS" ]; then
             none "$release is $age h old and its Mac app still fails; run this workflow with force to retry" false
@@ -301,7 +311,7 @@ jobs:
   verify-release:
     needs: [plan, publish]
     # It tests arm64, so it also runs when only the Intel build failed.
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.plan.outputs.reverify == 'true') }}
     runs-on: macos-15
     timeout-minutes: 30
     env:
