@@ -127,8 +127,9 @@ jobs:
           git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
           git fetch -q --filter=blob:none --depth=50 upstream main
           git checkout -q -B nq/main FETCH_HEAD
-          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way ../.nq/patches/*.patch
-          echo "nq/main = upstream main $(git rev-parse --short FETCH_HEAD) + $(ls ../.nq/patches/*.patch | wc -l) patches" >> "$GITHUB_STEP_SUMMARY"
+          patches=(../.nq/patches/*.patch)
+          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way "${patches[@]}"
+          echo "nq/main = upstream main $(git rev-parse --short FETCH_HEAD) + ${#patches[@]} patches" >> "$GITHUB_STEP_SUMMARY"
       - name: Push nq/main
         env:
           PUSH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN || github.token }}
@@ -145,9 +146,10 @@ jobs:
         run: |
           set -euo pipefail
           # Mirrored pushes to main register upstream workflows here; keep them off and cancel their runs.
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate -q '.workflows[] | select(.state == "active") | select(.path != ".github/workflows/nq-sync-release.yml") | .id' |
+          # The fork's own workflows are .github/workflows/nq-*.yml, named "nq ...".
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate -q '.workflows[] | select(.state == "active") | select(.path | startswith(".github/workflows/nq-") | not) | .id' |
             while read -r id; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/disable" || true; done
-          gh run list -R "$GITHUB_REPOSITORY" --limit 100 --json databaseId,workflowName,status -q '.[] | select(.workflowName != "nq sync and release") | select(.status != "completed") | .databaseId' |
+          gh run list -R "$GITHUB_REPOSITORY" --limit 100 --json databaseId,workflowName,status -q '.[] | select(.workflowName | startswith("nq ") | not) | select(.status != "completed") | .databaseId' |
             while read -r run; do gh run cancel -R "$GITHUB_REPOSITORY" "$run" || true; done
 
   build:
@@ -184,8 +186,9 @@ jobs:
       - name: Apply patches
         run: |
           set -euo pipefail
-          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way .nq/patches/*.patch
-          git log --oneline -n "$(ls .nq/patches/*.patch | wc -l)"
+          patches=(.nq/patches/*.patch)
+          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way "${patches[@]}"
+          git log --oneline -n "${#patches[@]}"
       - uses: ./.github/actions/install-node-dependencies
       - name: Stamp the fork version
         run: |
