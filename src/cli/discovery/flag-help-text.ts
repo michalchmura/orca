@@ -44,6 +44,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
   interrupt: '--interrupt            Send as an interrupt-style input when supported',
   'keep-open': '--keep-open            Stay open after the worker finishes',
   'spec-file': '--spec-file <path|->  Read the spec from a file or stdin',
+  icons: '--icons                With --json, add each icon in a form any page can draw',
   id: '--id <id>             Identifier for a target item or permission',
   issue: '--issue <number|null>  Linked GitHub issue number',
   'gitlab-issue':
