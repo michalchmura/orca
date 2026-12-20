@@ -13,6 +13,7 @@ import {
   setPluginFrameGuestLogSink
 } from '../panels/guest-isolation/plugin-frame-guest-diagnostics'
 import { setPluginHostRendererRequest } from './plugin-host-renderer-actions'
+import { PLUGIN_OPEN_CHAT_TIMEOUT_MS } from '#shared/plugins/view/plugin-view-protocol'
 import { requestPluginViewFromRenderer } from './plugin-view-renderer-relay'
 
 export function pluginWindowContents(key: string = MAIN_WINDOW_KEY, reveal = false) {
@@ -30,9 +31,9 @@ const HOST_ACTION_TIMEOUT_MS = 10_000
 
 export function requestPluginHostAction(key: string, body: PluginViewRequestBody) {
   return requestPluginViewFromRenderer(
-    pluginWindowContents(key, body.kind === 'open-folder-workspace'),
+    pluginWindowContents(key, body.kind === 'open-folder-workspace' || body.kind === 'open-chat'),
     body,
-    HOST_ACTION_TIMEOUT_MS
+    body.kind === 'open-chat' ? PLUGIN_OPEN_CHAT_TIMEOUT_MS : HOST_ACTION_TIMEOUT_MS
   )
 }
 
@@ -51,7 +52,7 @@ export function bindPluginDesktopViews(
     return
   }
   setPluginHostRendererRequest(async (body) => {
-    const key = pluginHostWindowKey(runtime, body)
+    const key = await pluginHostWindowKey(runtime, body)
     return requestPluginHostAction(key, body)
   })
   setPluginViewForRpc(async () => {
