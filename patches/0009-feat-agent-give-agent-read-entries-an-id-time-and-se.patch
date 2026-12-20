@@ -1,0 +1,1382 @@
+From 4d3d29b76535faf4a7615b31638a52aaebaf087d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 12:12:43 +0000
+Subject: [PATCH 09/10] feat(agent): give agent read entries an id, time and
+ sender, and page back
+
+`orca agent read` returned only role and text for the newest entries, most of
+them tool calls. Each entry now says its stable id and time, and each message
+who wrote it, from what the host recorded at send; `--messages` leaves out
+tool calls and `--before <id>` reads older entries, back to the latest /clear.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/site/content/docs/cli/reference.mdx      |   3 +
+ src/cli/agents/agent-conversations.ts         |  22 +-
+ src/cli/agents/agent-read-older-host.test.ts  |  29 +++
+ src/cli/specs/agent-conversations.ts          |  12 +-
+ ...ctured-agent-session-conversation-reads.ts |  11 +-
+ ...agent-session-agent-read-live-text.test.ts |   6 +-
+ ...ed-agent-session-agent-read-paging.test.ts | 123 +++++++++
+ .../history/agent-read-journal-page.ts        | 236 ++++++++++++++----
+ .../agent-conversation-read.ts                | 139 +++++++++--
+ ...ent-conversation-transcript-paging.test.ts |  91 +++++++
+ .../worker-transcript-local-read.ts           |  28 +--
+ .../transcripts/worker-transcript-read.ts     |  20 +-
+ .../agent-conversation-contracts.ts           |  31 ++-
+ .../agent-read-provenance.test.ts             |  56 +++++
+ .../agent-read-provenance.ts                  |  64 +++++
+ .../rpc-contract/agent-conversation-params.ts |   6 +-
+ 16 files changed, 765 insertions(+), 112 deletions(-)
+ create mode 100644 src/cli/agents/agent-read-older-host.test.ts
+ create mode 100644 src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
+ create mode 100644 src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
+ create mode 100644 src/shared/agent-conversations/agent-read-provenance.test.ts
+ create mode 100644 src/shared/agent-conversations/agent-read-provenance.ts
+
+diff --git a/docs/site/content/docs/cli/reference.mdx b/docs/site/content/docs/cli/reference.mdx
+index 5579369c627..3d612d2565c 100644
+--- a/docs/site/content/docs/cli/reference.mdx
++++ b/docs/site/content/docs/cli/reference.mdx
+@@ -295,6 +295,7 @@ orca agent list --json
+ orca agent show orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --json
+ orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --limit 10
+ orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --json
++orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --messages --before <entry-id> --json
+ orca agent send orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 "Run the tests again" --json
+ orca agent wait 0d6f3f0e-6b0d-4b8e-9d4c-3f2a1b0c9d8e --timeout 300 --json
+ ```
+@@ -303,6 +304,8 @@ Every agent, chat or terminal, has an Orca session ID (`orca_session_id:<id>`),
+ 
+ `agent read` reads the conversation, not a screen: a chat's history, or a terminal agent's own transcript. The agent need not be running and reading never starts it. A terminal agent can be read while Orca knows where its transcript is (it is open, or asleep in a workspace; on Windows, a sleeping WSL agent only once its tab is reopened). The read can start with a state (`state` in `--json`) for the latest turn its own history records: `working` means that history shows an unfinished turn, so its reply may not be there yet, and `done` means the turn ended with its reply in the read. A terminal agent that exited mid-turn may keep reading `working`; check `orca agent show`. No state means unknown, never done. `agent list` and `agent show` report the last state known to Orca, which may differ. To send an agent Orca mail, use `orca orchestration send` with its terminal handle (a terminal agent) or `orca_session_id:<id>` (a chat), not `orca terminal send`; a sleeping terminal agent can't be messaged, so reopen its workspace first.
+ 
++With `--json`, every entry has an `id` and a `createdAt` (epoch milliseconds, `null` when Orca does not know), and every message a `sender`: `person` (typed in Orca by its user), `agent` (its reply, or a message another agent or the CLI sent), `orca` (an automation run or another message Orca wrote) or `unknown`. `--messages` leaves out tool calls. To read further back, pass `nextBefore` to `--before` until it is `null`. A chat reads back to its latest `/clear`. A host on an older Orca refuses both flags and sends none of these fields.
++
+ `agent send` sends a message to a chat agent on the host it runs on (add `--environment <host>` for a paired host). A busy chat queues it behind its current turn; `--now` steers the running turn instead. It reports the message as accepted, which means the chat took it, not that the agent read or answered it, and prints a request ID. Terminal agents are refused. If the reply is lost, rerun the exact command with `--retry-request <request-id>`: it only replays that send, never sends twice, and is refused once the host no longer keeps its receipt (normally up to about 30 days, on the same host and from the same caller).
+ 
+ `agent wait <request-id>` waits, up to `--timeout` seconds (default 60, at most 600), for the turn that took that message, on the same host as the send. `done` means that turn ended, with its outcome; only `success` means it answered, and `shared` means the message joined a turn another message opened. `timed_out` means it is still queued or running; `unproven` means Orca can't tell which turn handled it; `fenced` means the chat's conversation was replaced; `refused` means the agent refused it before any turn. It exits 0 only for `done`, 2 for `timed_out` and 1 otherwise.
+diff --git a/src/cli/agents/agent-conversations.ts b/src/cli/agents/agent-conversations.ts
+index f852e927d6d..d36ef0af0fd 100644
+--- a/src/cli/agents/agent-conversations.ts
++++ b/src/cli/agents/agent-conversations.ts
+@@ -69,11 +69,29 @@ export const AGENT_CONVERSATION_HANDLERS: Record<string, CommandHandler> = {
+         `--limit can be at most ${AGENT_READ_MAX_LIMIT}.`
+       )
+     }
++    const messages = flags.get('messages') === true
++    const before = getOptionalStringFlag(flags, 'before')
+     const result = await callAgentMethod<AgentReadResult>(client, 'agent.read', {
+       id: normalizeAgentReference(getRequiredStringFlag(flags, 'id')),
+-      ...(limit !== undefined ? { limit } : {})
++      ...(limit !== undefined ? { limit } : {}),
++      ...(messages ? { messages } : {}),
++      ...(before !== undefined ? { before } : {})
+     })
+-    printResult(result, json, formatAgentRead)
++    // An older host drops fields it does not know and answers with its newest page.
++    if ((messages || before !== undefined) && result.result.nextBefore === undefined) {
++      throw new RuntimeClientError(
++        'incompatible_runtime',
++        "This Orca host can't leave out tool calls or page back yet. Update Orca on that host, or read without --messages and --before."
++      )
++    }
++    printResult(result, json, (value) =>
++      [
++        formatAgentRead(value),
++        ...((messages || before !== undefined) && value.nextBefore
++          ? [`[Older entries: --before ${value.nextBefore}]`]
++          : [])
++      ].join('\n')
++    )
+   }
+ }
+ 
+diff --git a/src/cli/agents/agent-read-older-host.test.ts b/src/cli/agents/agent-read-older-host.test.ts
+new file mode 100644
+index 00000000000..57e3f4a60e1
+--- /dev/null
++++ b/src/cli/agents/agent-read-older-host.test.ts
+@@ -0,0 +1,29 @@
++import { expect, it, vi } from 'vitest'
++import type { HandlerContext } from '../dispatch/dispatch'
++import { AGENT_CONVERSATION_HANDLERS } from './agent-conversations'
++
++const newest = { orcaSessionId: 'a', kind: 'chat', agent: null, source: 'chat', limited: true }
++
++function read(flags: [string, string | boolean][], result: object) {
++  const call = vi.fn(async () => ({ id: 'r', ok: true, result, _meta: { runtimeId: 'h' } }))
++  const context = { flags: new Map([['id', 'a'], ...flags]), client: { call }, json: true }
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the handler reads only these fields.
++  return AGENT_CONVERSATION_HANDLERS['agent read']!(context as unknown as HandlerContext)
++}
++
++it("never passes off an older host's newest page as the older one asked for", async () => {
++  const output = vi.spyOn(console, 'log').mockImplementation(() => {})
++  try {
++    const older = { ...newest, entries: [{ kind: 'message', role: 'user', text: 'hi' }] }
++    await expect(read([['before', 'x']], older)).rejects.toMatchObject({
++      code: 'incompatible_runtime'
++    })
++    await expect(read([['messages', true]], older)).rejects.toMatchObject({
++      code: 'incompatible_runtime'
++    })
++    await read([], older)
++    expect(JSON.parse(output.mock.lastCall![0]).result).toEqual(older)
++  } finally {
++    output.mockRestore()
++  }
++})
+diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
+index 20017c8c386..888238d775c 100644
+--- a/src/cli/specs/agent-conversations.ts
++++ b/src/cli/specs/agent-conversations.ts
+@@ -32,18 +32,24 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
+   {
+     path: ['agent', 'read'],
+     summary: 'Read what an agent said, by its Orca session ID',
+-    usage: 'orca agent read <id> [--limit <n>] [--json]',
+-    allowedFlags: [...GLOBAL_FLAGS, 'id', 'limit'],
++    usage: 'orca agent read <id> [--limit <n>] [--messages] [--before <entry-id>] [--json]',
++    allowedFlags: [...GLOBAL_FLAGS, 'id', 'limit', 'messages', 'before'],
++    booleanFlags: ['messages'],
+     positionalArgs: ['id'],
+     notes: [
+       "Reads the conversation, not a terminal screen: a chat's history, or a terminal agent's own transcript. The agent need not be running, and reading never starts it.",
+       '--limit is the number of newest entries (default 20, at most 100).',
++      '--messages leaves out tool calls. --before <entry-id> reads the entries older than that one.',
++      '--json gives every entry an `id` and `createdAt` (epoch ms, null when unknown), and every message a `sender`: person (typed in Orca by its user), agent (its reply, or a message another agent or this CLI sent), orca (an automation run or another message Orca wrote) or unknown. A terminal agent’s transcript records no sender, so its user messages are unknown.',
++      '`nextBefore` is the --before that reads the next older page; null means nothing older can be read. A page can hold fewer entries than --limit, or none, and still have one. A chat reads back to its latest /clear.',
++      'An older Orca host refuses --messages and --before, and sends none of these fields.',
+       'The output can start with a state for the latest turn this history records: `working` means it shows an unfinished turn, so its reply may not be there yet. A terminal agent that exited mid-turn may keep reading `working`; check `orca agent show`. No state means unknown, never done. `orca agent list` and `show` report the last state known to Orca, which may differ.',
+       'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
+     ],
+     examples: [
+       'orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --limit 10',
+-      'orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --json'
++      'orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --json',
++      'orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --messages --limit 50 --json'
+     ]
+   },
+   {
+diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
+index 3cd24899eae..0aafeacaea3 100644
+--- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
++++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
+@@ -21,7 +21,8 @@ import type {
+ } from './structured-agent-session-host-types'
+ import {
+   readAgentJournalPage,
+-  type AgentReadJournalPage
++  type AgentReadJournalPage,
++  type AgentReadPageOptions
+ } from '../publication/history/agent-read-journal-page'
+ import {
+   queuedSendAnswer,
+@@ -104,7 +105,11 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
+     automationRun: async (sessionId: string, messageId: string, inputIds: readonly string[]) =>
+       (await journalOf(sessionId)).reads.automationRun(messageId, inputIds),
+     /** Opened at rest; pending prompts wait only while the conversation can answer them. */
+-    agentReadPage: async (sessionId: string, limit: number): Promise<AgentReadJournalPage> => {
++    agentReadPage: async (
++      sessionId: string,
++      limit: number,
++      options: AgentReadPageOptions = {}
++    ): Promise<AgentReadJournalPage> => {
+       const journal = await journalOf(sessionId)
+       const { deps, sessions, runtimeState } = context()
+       const work = await hostStructuredAgentSessionCurrentWork(
+@@ -114,7 +119,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
+       const actionable = work ? new Set(work.actionablePromptIds()) : null
+       const page = await readAgentJournalPage(
+         journal,
+-        { sessionId, limit },
++        { ...options, sessionId, limit },
+         (itemId) => actionable?.has(itemId) ?? true,
+         (readers) => runtimeState.currentEventSink(sessionId)?.liveText(readers) ?? []
+       )
+diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
+index d8bbbdc4735..4dd698f300a 100644
+--- a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
++++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
+@@ -85,7 +85,7 @@ it('reads a working reply between saves with no viewer attached, without flushin
+   const { chat, stream, events } = await streamingReply('The saved opening.')
+   stream(text)
+   expect(chat.host.collaboratorsForTests().subscribers.subscriberCount(SESSION)).toBe(0)
+-  expect(await chat.host.reads.agentReadPage(SESSION, 1)).toEqual({
++  expect(await chat.host.reads.agentReadPage(SESSION, 1)).toMatchObject({
+     entries: [{ kind: 'message', role: 'assistant', text }],
+     limited: true,
+     state: 'working'
+@@ -98,7 +98,7 @@ it('reads a working reply between saves with no viewer attached, without flushin
+   expect(await events.written!()).toEqual({ ok: true })
+   live?.dispose()
+   live = undefined
+-  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toEqual([
++  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toMatchObject([
+     { kind: 'message', role: 'assistant', text }
+   ])
+ })
+@@ -109,7 +109,7 @@ it('reads live growth when the history window is nearly full of earlier output',
+   const { chat, stream } = await streamingReply('Opening.', 'o'.repeat(1800 * 1024))
+   const text = `Opening. ${'n'.repeat(200 * 1024)}`
+   stream(text)
+-  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toEqual([
++  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toMatchObject([
+     { kind: 'message', role: 'assistant', text }
+   ])
+ })
+diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
+new file mode 100644
+index 00000000000..20465b47da4
+--- /dev/null
++++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
+@@ -0,0 +1,123 @@
++import { afterEach, expect, it } from 'vitest'
++import type { AgentReadEntry } from '../../../../../shared/agent-conversations/agent-conversation-contracts'
++import {
++  AGENT_JOURNAL_THREAD_SCOPE,
++  type AgentJournalItemBody
++} from '../../../../../shared/agent-session/journal/agent-session-journal-types'
++import { AgentReadEntryNotFound } from '../../publication/history/agent-read-journal-page'
++import {
++  HOST_TEST_SESSION as SESSION,
++  HOST_TEST_THREAD as THREAD
++} from './structured-agent-session-host-test-data.test-fixture'
++import {
++  createQueuedMessageTestRig,
++  type QueuedMessageTestRig
++} from './structured-agent-session-queued-message-rig.test-fixture'
++
++let rig: QueuedMessageTestRig | undefined
++
++afterEach(async () => {
++  await rig?.dispose()
++  rig = undefined
++})
++
++const say = (text: string): AgentJournalItemBody => ({
++  kind: 'message',
++  role: 'assistant',
++  blocks: [{ type: 'text', text }]
++})
++const tool: AgentJournalItemBody = {
++  kind: 'tool-call',
++  name: 'Read',
++  input: {},
++  state: 'completed'
++}
++const clear: AgentJournalItemBody = {
++  kind: 'status',
++  text: 'Context cleared',
++  presentation: 'context-cleared',
++  contextClear: { operationId: 'clear-1', afterFence: 1, clearedAt: 1 }
++}
++
++async function chatWith(bodies: readonly AgentJournalItemBody[]): Promise<QueuedMessageTestRig> {
++  const chat = await createQueuedMessageTestRig({ agent: 'claude' })
++  rig = chat
++  await append(chat, bodies, 'row')
++  return chat
++}
++
++async function append(
++  chat: QueuedMessageTestRig,
++  bodies: readonly AgentJournalItemBody[],
++  prefix: string
++): Promise<void> {
++  const events = chat.providerEvents()
++  for (const [index, body] of bodies.entries()) {
++    events.appendItem({ provider: 'claude', sessionId: THREAD, uuid: `${prefix}-${index}` }, body, {
++      turnScope: AGENT_JOURNAL_THREAD_SCOPE
++    })
++    // The journal's queue holds a bounded number of unsaved rows.
++    if (index % 100 === 99 || index === bodies.length - 1) {
++      expect(await events.written!()).toEqual({ ok: true })
++    }
++  }
++}
++
++async function readBack(
++  chat: QueuedMessageTestRig,
++  limit: number,
++  messages?: boolean
++): Promise<{ entries: AgentReadEntry[]; pages: number }> {
++  let before: string | undefined
++  let entries: AgentReadEntry[] = []
++  for (let pages = 1; pages < 100; pages++) {
++    const page = await chat.host.reads.agentReadPage(SESSION, limit, { messages, before })
++    entries = [...page.entries, ...entries]
++    if (page.nextBefore === null) {
++      return { entries, pages }
++    }
++    before = page.nextBefore
++  }
++  throw new Error('paging never reached the start')
++}
++
++const texts = (entries: readonly AgentReadEntry[]): string[] =>
++  entries.map((entry) => (entry.kind === 'message' ? entry.text : entry.kind))
++
++it('pages messages back to the start across long runs of tool calls, skipping and repeating none', async () => {
++  const chat = await chatWith([
++    say('one'),
++    say('two'),
++    ...Array.from({ length: 900 }, () => tool),
++    say('three'),
++    ...Array.from({ length: 210 }, () => tool),
++    say('four')
++  ])
++  const read = await readBack(chat, 2, true)
++  expect(texts(read.entries)).toEqual(['one', 'two', 'three', 'four'])
++  expect(new Set(read.entries.map((entry) => entry.id)).size).toBe(4)
++  expect((await readBack(chat, 100)).entries).toHaveLength(1114)
++})
++
++it('gets past a message that fills a whole history window', async () => {
++  const chat = await chatWith([say('first'), say('x'.repeat(1900 * 1024)), say('last')])
++  expect(texts((await readBack(chat, 1)).entries).map((text) => text.slice(0, 5))).toEqual([
++    'first',
++    'xxxxx',
++    'last'
++  ])
++})
++
++it('never reads what /clear put away, also by an id read before it', async () => {
++  const chat = await chatWith([say('old one'), say('old two')])
++  const old = (await chat.host.reads.agentReadPage(SESSION, 10)).entries
++  await append(chat, [clear, say('new')], 'after')
++
++  expect(texts((await readBack(chat, 1)).entries)).toEqual(['Context cleared', 'new'])
++  await expect(
++    chat.host.reads.agentReadPage(SESSION, 10, { before: old[1]!.id })
++  ).rejects.toBeInstanceOf(AgentReadEntryNotFound)
++  await expect(
++    chat.host.reads.agentReadPage(SESSION, 10, { before: 'orca:gone' })
++  ).rejects.toBeInstanceOf(AgentReadEntryNotFound)
++})
+diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
+index 9006d92c6cf..1ea93e5a598 100644
+--- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
++++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
+@@ -1,11 +1,20 @@
+-import type { AgentReadEntry } from '../../../../../shared/agent-conversations/agent-conversation-contracts'
++import {
++  AGENT_READ_MAX_WINDOWS,
++  type AgentReadEntry
++} from '../../../../../shared/agent-conversations/agent-conversation-contracts'
++import {
++  agentReadCreatedAt,
++  agentReadSenderOf
++} from '../../../../../shared/agent-conversations/agent-read-provenance'
+ import { agentChatEntryOf } from '../../../../../shared/agent-conversations/agent-chat-entries'
+ import {
+   AGENT_SESSION_HISTORY_MAX_LIMIT,
++  type AgentSessionHistoryPage,
+   type AgentSessionLatestTurn
+ } from '../../../../../shared/agent-session/agent-session-wire'
+ import { isAgentSessionContextClear } from '../../../../../shared/agent-session/conversation-context/agent-session-context-clear'
+ import type { AgentJournalRenderItem } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
++import { isRootAgentJournalItem } from '../../../../../shared/agent-session/journal/agent-session-journal-producer'
+ import type { AgentStatusState } from '../../../../../shared/agent-status/contracts/agent-status-types'
+ import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
+ import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
+@@ -21,86 +30,196 @@ import {
+ export type AgentReadJournalPage = {
+   entries: AgentReadEntry[]
+   limited: boolean
++  nextBefore: string | null
+   state?: AgentStatusState
+ }
+ 
++export type AgentReadPageOptions = { messages?: boolean; before?: string }
++type AgentReadPageRequest = AgentReadPageOptions & { limit: number }
++
++/** `before` names no entry of the conversation as it stands now. */
++export class AgentReadEntryNotFound extends Error {}
++
+ /** One bounded root-only history window, from one snapshot. Stop at its latest `/clear`
+  *  divider; sparse non-entry rows spend the window too, so they cannot cause an unbounded walk. */
+ export async function readAgentJournalPage(
+   journal: SqlAgentSessionJournal,
+-  request: { sessionId: string; limit: number },
++  request: AgentReadPageRequest & { sessionId: string },
+   waiting: (itemId: string) => boolean,
+   readLive: LiveTextRead
+ ): Promise<AgentReadJournalPage> {
++  const page = new PageEntries(request, waiting)
++  let state: AgentStatusState | undefined
++  if (request.before === undefined) {
++    state = await readTail(journal, request.sessionId, page, readLive)
++  } else {
++    const anchor = await journal.reads.item(request.before)
++    if (!anchor || !isRootAgentJournalItem(anchor)) {
++      throw new AgentReadEntryNotFound()
++    }
++    page.startBefore(anchor)
++  }
++  const windows = request.messages || request.before !== undefined ? AGENT_READ_MAX_WINDOWS : 0
++  for (let window = 0; window < windows && page.wantsOlder(request.messages === true); window++) {
++    await readOlder(journal, request.sessionId, page, readLive)
++  }
++  // What a `/clear` put away stays unreadable, also when it lands during this read.
++  if (request.before !== undefined && !(await inCurrentContext(journal, request.before))) {
++    throw new AgentReadEntryNotFound()
++  }
++  return { ...page.result(), ...(state ? { state } : {}) }
++}
++
++async function inCurrentContext(journal: SqlAgentSessionJournal, itemId: string): Promise<boolean> {
++  const [floor, item] = [await journal.reads.contextFloor(), await journal.reads.item(itemId)]
++  return (
++    item !== null &&
++    (isAgentSessionContextClear(item.body) || item.sequence > (floor?.sequence ?? 0))
++  )
++}
++
++async function readOlder(
++  journal: SqlAgentSessionJournal,
++  sessionId: string,
++  page: PageEntries,
++  readLive: LiveTextRead
++): Promise<void> {
++  const { epoch, sequence } = journal.cursor()
++  const { result } = await readAgentSessionHistoryFrame(
++    journal,
++    {
++      sessionId,
++      // A cursor past the newest row is refused; `take` cuts the newest window at the same place.
++      ...(page.end > sequence
++        ? { direction: 'tail' }
++        : { direction: 'before', cursor: { epoch, sequence: page.end } }),
++      limit: AGENT_SESSION_HISTORY_MAX_LIMIT
++    },
++    { scope: 'own-agent' }
++  )
++  if (!result.ok) {
++    throw new AgentReadEntryNotFound()
++  }
++  page.take(withLiveText(journal, result.page, readLive), result.page.hasOlder)
++}
++
++async function readTail(
++  journal: SqlAgentSessionJournal,
++  sessionId: string,
++  entries: PageEntries,
++  readLive: LiveTextRead
++): Promise<AgentStatusState | undefined> {
+   const frame = await readAgentSessionHistoryFrame(
+     journal,
+     {
+-      sessionId: request.sessionId,
++      sessionId,
+       direction: 'tail',
+       limit: AGENT_SESSION_HISTORY_MAX_LIMIT
+     },
+     { scope: 'own-agent', acceptedUnopened: true }
+   )
+   const { page } = frame.result
+-  const cursor = page.liveCursor ?? page.window.nextCursor
+-  // Keep the snapshot's placements; only its own epoch can supply newer in-memory text.
+-  // pageEntries bounds the entries it shows, so live growth skips the subscriber page's room.
+-  const items =
+-    cursor.epoch === journal.cursor().epoch
+-      ? withSubscriberLiveText(
+-          page.items,
+-          (itemIds) => readLive({ appends: true, shown: true, takes: (id) => itemIds().has(id) }),
+-          CLIENT_HISTORY_READER.form,
+-          undefined,
+-          null
+-        )
+-      : page.items
+-  const shown = pageEntries(items, page.hasOlder, request.limit, waiting)
+-  const state = journalTurnState(
++  entries.take(withLiveText(journal, page, readLive), page.hasOlder)
++  return journalTurnState(
+     page.latestTurn,
+     frame.acceptedUnopened === true,
+-    shown,
++    entries.newest,
+     page.items.some(
+       (item) =>
+         (item.body.kind === 'approval' || item.body.kind === 'question') &&
+         item.body.resolution.state === 'pending'
+     )
+   )
+-  return { entries: shown.entries, limited: shown.limited, ...(state ? { state } : {}) }
+ }
+ 
+-type ShownEntries = { entries: AgentReadEntry[]; limited: boolean; newest?: AgentJournalRenderItem }
++/** Keep the snapshot's placements; only its own epoch can supply newer in-memory text.
++ *  PageEntries bounds the entries it shows, so live growth skips the subscriber page's room. */
++function withLiveText(
++  journal: SqlAgentSessionJournal,
++  page: AgentSessionHistoryPage,
++  readLive: LiveTextRead
++): readonly AgentJournalRenderItem[] {
++  const cursor = page.liveCursor ?? page.window.nextCursor
++  return cursor.epoch === journal.cursor().epoch
++    ? withSubscriberLiveText(
++        page.items,
++        (itemIds) => readLive({ appends: true, shown: true, takes: (id) => itemIds().has(id) }),
++        CLIENT_HISTORY_READER.form,
++        undefined,
++        null
++      )
++    : page.items
++}
+ 
+-function pageEntries(
+-  items: readonly AgentJournalRenderItem[],
+-  hasOlder: boolean,
+-  limit: number,
+-  waiting: (itemId: string) => boolean
+-): ShownEntries {
+-  const page = new PageBudget(limit)
+-  const newestFirst: AgentReadEntry[] = []
+-  let newest: AgentJournalRenderItem | undefined
+-  let omitted = false
+-  const shown = (limited: boolean): ShownEntries => ({
+-    entries: newestFirst.toReversed(),
+-    limited,
+-    ...(newest ? { newest } : {})
+-  })
+-  for (const item of items.toReversed()) {
+-    const entry = entryOf(item, waiting)
+-    if (entry) {
+-      if (!page.admit(entry)) {
+-        return shown(true)
++type NewestEntry = { entry: AgentReadEntry; item: AgentJournalRenderItem }
++
++/** The page as it fills, newest first, across the windows it takes to fill it. */
++class PageEntries {
++  /** The conversation's newest entry, also when the page leaves it out. */
++  newest: NewestEntry | undefined
++  /** The sequence the next older window ends before. */
++  end = Number.MAX_SAFE_INTEGER
++  private readonly newestFirst: AgentReadEntry[] = []
++  private readonly budget: PageBudget
++  private oldest: string | null = null
++  private hasOlder = true
++  private full = false
++  private omitted = false
++
++  constructor(
++    private readonly request: AgentReadPageRequest,
++    private readonly waiting: (itemId: string) => boolean
++  ) {
++    this.budget = new PageBudget(request.limit)
++  }
++
++  startBefore(anchor: AgentJournalRenderItem): void {
++    this.oldest = anchor.itemId
++    // Items of one write share a sequence, and a window holds it whole: read the anchor's again.
++    this.end = anchor.sequence + 1
++    this.hasOlder = !isAgentSessionContextClear(anchor.body)
++  }
++
++  /** Another window helps only a page that found none of what it may show, or too few messages. */
++  wantsOlder(fill: boolean): boolean {
++    return this.hasOlder && !this.full && this.newestFirst.length < (fill ? this.request.limit : 1)
++  }
++
++  take(items: readonly AgentJournalRenderItem[], hasOlder: boolean): void {
++    this.hasOlder = hasOlder
++    const taken = items.findIndex((item) => item.itemId === this.oldest)
++    const older =
++      taken === -1 ? items.filter((item) => item.sequence < this.end) : items.slice(0, taken)
++    this.end = items[0]?.sequence ?? this.end
++    for (const item of older.toReversed()) {
++      const entry = entryOf(item, this.waiting)
++      if (entry) {
++        this.newest ??= { entry, item }
++        if (!(this.request.messages && entry.kind === 'tool')) {
++          if (!this.budget.admit(entry)) {
++            this.full = true
++            return
++          }
++          this.newestFirst.push(entry)
++          this.omitted ||= entry.shortened === true
++        }
++      }
++      this.oldest = item.itemId
++      if (isAgentSessionContextClear(item.body)) {
++        this.hasOlder = false
++        return
+       }
+-      newestFirst.push(entry)
+-      newest ??= item
+-      omitted ||= entry.shortened === true
+     }
+-    if (isAgentSessionContextClear(item.body)) {
+-      return shown(omitted)
++  }
++
++  result(): Pick<AgentReadJournalPage, 'entries' | 'limited' | 'nextBefore'> {
++    const more = this.full || this.hasOlder
++    return {
++      entries: this.newestFirst.toReversed(),
++      limited: this.omitted || more,
++      nextBefore: more ? this.oldest : null
+     }
+   }
+-  return shown(omitted || hasOlder)
+ }
+ 
+ /** The latest turn as this snapshot records it. `done` only for an explicitly successful turn
+@@ -109,7 +228,7 @@ function pageEntries(
+ function journalTurnState(
+   latest: AgentSessionLatestTurn | null | undefined,
+   acceptedUnopened: boolean,
+-  shown: ShownEntries,
++  newest: NewestEntry | undefined,
+   unresolvedPrompt: boolean
+ ): AgentStatusState | undefined {
+   if (unresolvedPrompt) {
+@@ -118,8 +237,8 @@ function journalTurnState(
+   if (acceptedUnopened || latest?.turn.state === 'running') {
+     return 'working'
+   }
+-  const reply = shown.entries.at(-1)
+-  const scope = shown.newest?.turnScope
++  const reply = newest?.entry
++  const scope = newest?.item.turnScope
+   return latest?.turn.state === 'completed' &&
+     readAgentJournalTurnOutcome(latest.turn) === 'success' &&
+     reply?.kind === 'message' &&
+@@ -136,14 +255,25 @@ function entryOf(
+   item: AgentJournalRenderItem,
+   waiting: (itemId: string) => boolean
+ ): AgentReadEntry | null {
++  const origin = { id: item.itemId, createdAt: agentReadCreatedAt(item) }
+   const entry: AgentReadEntry | null =
+     item.body.kind === 'status' && item.body.presentation === 'history-item-too-large'
+-      ? { kind: 'message', role: 'system', text: String(item.body.text), shortened: true }
++      ? {
++          kind: 'message',
++          role: 'system',
++          text: String(item.body.text),
++          shortened: true,
++          sender: 'orca'
++        }
+       : agentChatEntryOf(item, waiting)
+   if (!entry) {
+     return null
+   }
+-  const shown: AgentReadEntry = item.shortened ? { ...entry, shortened: true } : entry
++  const shown: AgentReadEntry = {
++    ...(entry.kind === 'message' ? { sender: agentReadSenderOf(item), ...entry } : entry),
++    ...origin,
++    ...(item.shortened ? { shortened: true } : {})
++  }
+   if (entryBytes(shown) <= HISTORY_PAGE_CONTENT_BUDGET_BYTES) {
+     return shown
+   }
+@@ -152,6 +282,8 @@ function entryOf(
+     kind: 'message',
+     role: 'system',
+     text: marker.kind === 'status' ? String(marker.text) : '',
++    sender: 'orca',
++    ...origin,
+     shortened: true
+   }
+ }
+diff --git a/src/main/runtime/agent-conversations/agent-conversation-read.ts b/src/main/runtime/agent-conversations/agent-conversation-read.ts
+index 4df475fa3c7..8c1a6d44022 100644
+--- a/src/main/runtime/agent-conversations/agent-conversation-read.ts
++++ b/src/main/runtime/agent-conversations/agent-conversation-read.ts
+@@ -1,12 +1,15 @@
+ import {
+   AGENT_CONVERSATION_REFUSAL_CODES as CODES,
+   AGENT_READ_DEFAULT_LIMIT,
++  AGENT_READ_MAX_WINDOWS,
+   type AgentReadEntry,
+   type AgentReadResult
+ } from '../../../shared/agent-conversations/agent-conversation-contracts'
+ import type { NativeChatMessage } from '../../../shared/native-chat/native-chat-types'
+ import type { AgentStatusState } from '../../../shared/agent-status/contracts/agent-status-types'
+ import type { NativeChatTurnEvidence } from '../../native-chat/transcript-decoding/transcript-turn-evidence'
++import { AgentReadEntryNotFound } from '../../native-chat/agent-session-wire/publication/history/agent-read-journal-page'
++import { isZstdTranscriptPath } from '../../native-chat/transcript-streaming/transcript-zstd-decompression'
+ import type { RpcContext } from '../rpc/core'
+ import {
+   requireInstalledStructuredHost,
+@@ -15,7 +18,8 @@ import {
+ import { resolveLineageRunningSession } from '../orchestration/addressing/session-lineage/structured-session-lineage'
+ import {
+   canReadWorkerTranscript,
+-  readWorkerTranscript
++  readWorkerTranscript,
++  type WorkerTranscriptReadResult
+ } from '../orchestration/workers/transcripts/worker-transcript-read'
+ import { agentHookServer } from '../../agent-hooks/server/agent-hook-server'
+ import type { TerminalAgentTranscriptSource } from '../../agent-hooks/server/server-agent-identities'
+@@ -29,7 +33,8 @@ import {
+ import type { ResolvedAgentConversation } from './agent-conversation-address'
+ import { AgentConversationRefusal } from './agent-conversation-refusal'
+ 
+-type ReadRequest = { limit?: number }
++type ReadRequest = { limit?: number; messages?: boolean; before?: string }
++type PageRequest = ReadRequest & { limit: number }
+ 
+ /** One page of what an agent said, by its conversation, never by a pane: a chat's own history,
+  *  or a terminal agent's transcript. Reading needs no running agent and never starts one.
+@@ -43,16 +48,23 @@ export async function readAgentConversation(
+   resolved: ResolvedAgentConversation,
+   request: ReadRequest
+ ): Promise<AgentReadResult> {
+-  const limit = request.limit ?? AGENT_READ_DEFAULT_LIMIT
++  const page = { ...request, limit: request.limit ?? AGENT_READ_DEFAULT_LIMIT }
+   return resolved.kind === 'chat'
+-    ? readChat(ctx, resolved, limit)
+-    : readTerminalTranscript(ctx, resolved.orcaSessionId, limit)
++    ? readChat(ctx, resolved, page)
++    : readTerminalTranscript(ctx, resolved.orcaSessionId, page)
++}
++
++function messageNotFound(orcaSessionId: string): AgentConversationRefusal {
++  return new AgentConversationRefusal(
++    CODES.messageNotFound,
++    `Agent ${orcaSessionId}'s conversation no longer has that entry. Read it again without --before.`
++  )
+ }
+ 
+ async function readChat(
+   ctx: RpcContext,
+   resolved: Extract<ResolvedAgentConversation, { kind: 'chat' }>,
+-  limit: number
++  { limit, messages, before }: PageRequest
+ ): Promise<AgentReadResult> {
+   const { record, store, orcaSessionId } = resolved
+   requireStructuredAgentAudience(ctx, record.provider)
+@@ -72,7 +84,11 @@ async function readChat(
+   }
+   const sessionId = running.sessionId
+   const host = await requireInstalledStructuredHost(ctx, sessionId)
+-  const page = await host.reads.agentReadPage(sessionId, limit)
++  const page = await host.reads
++    .agentReadPage(sessionId, limit, { messages, before })
++    .catch((error: unknown) => {
++      throw error instanceof AgentReadEntryNotFound ? messageNotFound(orcaSessionId) : error
++    })
+   return {
+     orcaSessionId,
+     kind: 'chat',
+@@ -80,6 +96,7 @@ async function readChat(
+     source: 'chat',
+     entries: page.entries,
+     limited: page.limited,
++    nextBefore: page.nextBefore,
+     ...(page.state ? { state: page.state } : {})
+   }
+ }
+@@ -87,7 +104,7 @@ async function readChat(
+ async function readTerminalTranscript(
+   ctx: RpcContext,
+   orcaSessionId: string,
+-  limit: number
++  request: PageRequest
+ ): Promise<AgentReadResult> {
+   const locate = (
+     known?: TerminalAgentTranscriptSource
+@@ -130,14 +147,19 @@ async function readTerminalTranscript(
+       `Orca can't read ${tuiAgentDisplayName(key.agent) ?? key.agent} agent ${orcaSessionId}'s transcript because its saved location doesn't identify which WSL distro holds it. Run \`orca agent show ${orcaSessionId}\` to find any open terminal for this agent and view it there.`
+     )
+   }
+-  const transcript = await readWorkerTranscript({
+-    agent: key.agent,
+-    sessionId: providerSession.id,
+-    transcriptPath: providerSession.transcriptPath,
+-    // The key's own distro keeps a WSL agent's guest path on that guest.
+-    ...(key.wslDistro ? { wslDistro: key.wslDistro } : {}),
+-    limit
+-  })
++  const transcript = await readTranscriptPage(
++    {
++      agent: key.agent,
++      sessionId: providerSession.id,
++      transcriptPath: providerSession.transcriptPath,
++      // The key's own distro keeps a WSL agent's guest path on that guest.
++      ...(key.wslDistro ? { wslDistro: key.wslDistro } : {})
++    },
++    request
++  )
++  if (!transcript) {
++    throw messageNotFound(orcaSessionId)
++  }
+   if (!transcript.ok) {
+     throw new AgentConversationRefusal(
+       CODES.noTranscript,
+@@ -158,8 +180,7 @@ async function readTerminalTranscript(
+       `Agent ${orcaSessionId}'s transcript changed while Orca was reading it. Read it again.`
+     )
+   }
+-  const entries = transcriptEntries(transcript.messages)
+-  const state = transcriptTurnState(transcript.turn, transcript.messages, entries)
++  const { entries, state } = transcript
+   return {
+     orcaSessionId,
+     kind: 'terminal',
+@@ -167,10 +188,77 @@ async function readTerminalTranscript(
+     source: 'transcript',
+     entries,
+     limited: transcript.limited,
++    nextBefore: transcript.nextBefore,
+     ...(state ? { state } : {})
+   }
+ }
+ 
++/** A transcript entry's ID says where its record starts, so paging back never scans for it. */
++const transcriptEntryId = (messageId: string, offset: number): string => `${messageId}@${offset}`
++
++type TranscriptPage = Pick<AgentReadResult, 'entries' | 'state' | 'limited'> & {
++  ok: true
++  nextBefore: string | null
++}
++
++/** Null when `before` names no record of this transcript. */
++async function readTranscriptPage(
++  source: Parameters<typeof readWorkerTranscript>[0],
++  { limit, messages, before }: PageRequest
++): Promise<TranscriptPage | Extract<WorkerTranscriptReadResult, { ok: false }> | null> {
++  let beforeOffset: number | undefined
++  if (before !== undefined) {
++    const [, messageId, offset] = /^(.+)@(\d{1,15})$/s.exec(before) ?? []
++    beforeOffset = Number(offset)
++    const named = offset
++      ? await readWorkerTranscript({ ...source, offset: beforeOffset, limit: 1 })
++      : null
++    if (!named?.ok || named.messages[0]?.id !== messageId) {
++      return null
++    }
++  }
++  const page: TranscriptPage = { ok: true, entries: [], limited: false, nextBefore: null }
++  for (let window = 0; window < AGENT_READ_MAX_WINDOWS; window++) {
++    const read = await readWorkerTranscript({
++      ...source,
++      beforeOffset,
++      limit: limit - page.entries.length
++    })
++    if (!read.ok) {
++      return read
++    }
++    const offsets = read.messageOffsets ?? []
++    const entries = transcriptEntries(read.messages, offsets)
++    if (window === 0 && before === undefined) {
++      page.state = transcriptTurnState(read.turn, read.messages, entries)
++    }
++    page.entries.unshift(...(messages ? entries.flatMap(withoutTools) : entries))
++    page.limited = page.limited || read.limited
++    const oldest = read.messages[0]
++    beforeOffset = offsets[0]
++    // A compressed transcript has no record starts to check an ID against, so it reads one page.
++    const pages = read.hasOlder && !isZstdTranscriptPath(read.filePath)
++    page.nextBefore =
++      pages && oldest && beforeOffset !== undefined
++        ? transcriptEntryId(oldest.id, beforeOffset)
++        : null
++    // Only leaving tool calls out, or an older page of nothing but them, reads on.
++    const enough = messages ? limit : before === undefined ? 0 : 1
++    if (page.nextBefore === null || page.entries.length >= enough) {
++      return page
++    }
++  }
++  return page
++}
++
++function withoutTools(entry: AgentReadEntry): AgentReadEntry[] {
++  if (entry.kind !== 'message' || !entry.tools) {
++    return [entry]
++  }
++  const { tools: _tools, ...message } = entry
++  return message.text ? [message] : []
++}
++
+ /** The newest turn marker in the bytes read: a prompt with no end after it is `working`; `done`
+  *  needs an explicit end whose reply is the newest entry here. Anything else is unknown. */
+ function transcriptTurnState(
+@@ -194,9 +282,12 @@ function transcriptTurnState(
+ 
+ /** One entry per transcript message, its tool calls folded in, so `limit` messages are at most
+  *  `limit` entries. */
+-function transcriptEntries(messages: readonly NativeChatMessage[]): AgentReadEntry[] {
++function transcriptEntries(
++  messages: readonly NativeChatMessage[],
++  offsets: readonly number[] = []
++): AgentReadEntry[] {
+   const entries: AgentReadEntry[] = []
+-  for (const message of messages) {
++  for (const [index, message] of messages.entries()) {
+     if (message.role === 'reasoning' || message.role === 'tool') {
+       continue
+     }
+@@ -215,7 +306,13 @@ function transcriptEntries(messages: readonly NativeChatMessage[]): AgentReadEnt
+         kind: 'message',
+         role: message.role,
+         text,
+-        ...(tools.length > 0 ? { tools } : {})
++        ...(tools.length > 0 ? { tools } : {}),
++        // Terminals record no sender, and mail is typed into them like a person's words.
++        sender: message.role === 'assistant' ? 'agent' : 'unknown',
++        ...(offsets[index] === undefined
++          ? {}
++          : { id: transcriptEntryId(message.id, offsets[index]) }),
++        createdAt: message.timestamp
+       })
+     }
+   }
+diff --git a/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts b/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
+new file mode 100644
+index 00000000000..59b3684f7a4
+--- /dev/null
++++ b/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
+@@ -0,0 +1,91 @@
++import { randomUUID } from 'node:crypto'
++import { mkdtemp, rm, writeFile } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, beforeEach, expect, it, vi } from 'vitest'
++import type { AgentReadEntry } from '../../../shared/agent-conversations/agent-conversation-contracts'
++import { createOrcaSessionId } from '../../../shared/agent-session/identity/orca-session-address'
++import { agentHookServer } from '../../agent-hooks/server/agent-hook-server'
++import type { TerminalAgentTranscriptSource } from '../../agent-hooks/server/server-agent-identities'
++import type { RpcContext } from '../rpc/core'
++import { readAgentConversation } from './agent-conversation-read'
++
++let dir: string
++let transcript: string
++
++beforeEach(async () => {
++  dir = await mkdtemp(join(tmpdir(), 'orca-agent-read-'))
++  transcript = join(dir, 'session.jsonl')
++})
++afterEach(async () => {
++  vi.restoreAllMocks()
++  await rm(dir, { recursive: true, force: true })
++})
++
++const row = (index: number, content: unknown, role = 'assistant'): string =>
++  `${JSON.stringify({
++    type: role,
++    uuid: `uuid-${index}`,
++    sessionId: 'provider-session',
++    timestamp: new Date(1_700_000_000_000 + index).toISOString(),
++    message: { role, content }
++  })}\n`
++const say = (index: number): string => row(index, [{ type: 'text', text: `message ${index}` }])
++const tool = (index: number): string =>
++  row(index, [{ type: 'tool_use', id: `tool-${index}`, name: 'Read', input: {} }])
++
++function read(options: { limit?: number; messages?: boolean; before?: string }) {
++  const source: TerminalAgentTranscriptSource = {
++    key: {
++      executionHost: 'local',
++      wslDistro: '',
++      agent: 'claude',
++      providerSessionId: 'provider-session',
++      locator: ''
++    },
++    providerSession: { key: 'session_id', id: 'provider-session', transcriptPath: transcript },
++    authority: 1
++  }
++  vi.spyOn(agentHookServer, 'terminalAgentTranscriptSource').mockResolvedValue(source)
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a terminal read uses only the sleeping sessions, which the spy ignores.
++  const ctx = { runtime: {} } as unknown as RpcContext
++  return readAgentConversation(
++    ctx,
++    { kind: 'terminal', orcaSessionId: createOrcaSessionId(randomUUID) },
++    options
++  )
++}
++
++it('pages a transcript back to its start, leaving out tool calls, without naming its file', async () => {
++  const rows = Array.from({ length: 230 }, (_, index) =>
++    index % 20 === 0 ? say(index) : tool(index)
++  )
++  await writeFile(transcript, rows.join(''))
++  let before: string | undefined
++  let entries: AgentReadEntry[] = []
++  for (let page = 0; page < 50 && before !== null; page++) {
++    const result = await read({ limit: 3, messages: true, before })
++    entries = [...result.entries, ...entries]
++    if (result.nextBefore === null) {
++      break
++    }
++    before = result.nextBefore
++  }
++  expect(entries.map((entry) => entry.kind === 'message' && entry.text)).toEqual(
++    [0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220].map((index) => `message ${index}`)
++  )
++  expect(entries[1]).toMatchObject({ sender: 'agent', createdAt: 1_700_000_000_020 })
++  expect(JSON.stringify(entries)).not.toContain(dir)
++})
++
++it('refuses an id whose record is no longer there', async () => {
++  await writeFile(transcript, [say(0), say(1), say(2)].join(''))
++  const id = (await read({})).entries[1]!.id!
++  expect((await read({ before: id })).entries).toHaveLength(1)
++
++  await writeFile(transcript, [say(7), say(8), say(9)].join(''))
++  await expect(read({ before: id })).rejects.toMatchObject({ code: 'agent_message_not_found' })
++  await expect(read({ before: 'made-up' })).rejects.toMatchObject({
++    code: 'agent_message_not_found'
++  })
++})
+diff --git a/src/main/runtime/orchestration/workers/transcripts/worker-transcript-local-read.ts b/src/main/runtime/orchestration/workers/transcripts/worker-transcript-local-read.ts
+index 225e421975e..bbb25963d5a 100644
+--- a/src/main/runtime/orchestration/workers/transcripts/worker-transcript-local-read.ts
++++ b/src/main/runtime/orchestration/workers/transcripts/worker-transcript-local-read.ts
+@@ -6,10 +6,7 @@ import {
+   type NativeChatLineDecoder
+ } from '../../../../native-chat/transcript-tail-reader'
+ import { TAIL_CHUNK_BYTES } from '../../../../native-chat/transcript-watching/transcript-tail-boundary'
+-import type {
+-  nativeChatTurnEvidenceObserverForAgent,
+-  NativeChatTurnEvidence
+-} from '../../../../native-chat/transcript-decoding/transcript-turn-evidence'
++import type { nativeChatTurnEvidenceObserverForAgent } from '../../../../native-chat/transcript-decoding/transcript-turn-evidence'
+ import { transcriptFallbackId } from '../../../../native-chat/transcript-streaming/transcript-fallback-id'
+ import {
+   localTranscriptOffsetStartsInsideRecord,
+@@ -17,6 +14,7 @@ import {
+   readLocalTranscriptPathBoundaryCheckpoint,
+   readLocalTranscriptSourceIdentity
+ } from './worker-transcript-local-checkpoint'
++import type { WorkerTranscriptReadSuccess } from './worker-transcript-read'
+ import {
+   localWorkerTranscriptSourceIdentity,
+   workerTranscriptForwardCursorInvalid,
+@@ -26,19 +24,7 @@ import {
+ 
+ const MAX_TRANSCRIPT_SCAN_BYTES = 8 * 1024 * 1024
+ 
+-type LocalTranscriptReadSuccess = {
+-  ok: true
+-  filePath: string
+-  sourceFingerprint: string
+-  boundaryCheckpoint: string
+-  messages: NativeChatMessage[]
+-  nextOffset: number
+-  limited: boolean
+-  clipping: string[]
+-  warnings: string[]
+-  /** An initial page's newest turn marker, from the bytes it decoded. */
+-  turn?: NativeChatTurnEvidence
+-}
++type LocalTranscriptReadSuccess = WorkerTranscriptReadSuccess
+ 
+ type LocalTranscriptPage = Omit<LocalTranscriptReadSuccess, 'boundaryCheckpoint'>
+ 
+@@ -50,7 +36,8 @@ export async function readInitialLocalWorkerTranscriptPage(
+   filePath: string,
+   limit: number,
+   decode: NativeChatLineDecoder,
+-  turnObserver: ReturnType<typeof nativeChatTurnEvidenceObserverForAgent>
++  turnObserver: ReturnType<typeof nativeChatTurnEvidenceObserverForAgent>,
++  endOffset?: number
+ ): Promise<LocalTranscriptReadResult> {
+   const before = await readLocalTranscriptSourceIdentity(filePath)
+   if (!before) {
+@@ -61,12 +48,12 @@ export async function readInitialLocalWorkerTranscriptPage(
+     limit,
+     decode,
+     false,
+-    undefined,
++    endOffset,
+     null,
+     undefined,
+     undefined,
+     false,
+-    turnObserver?.observe
++    turnObserver?.observe ?? (() => {})
+   )
+   const after = await readLocalTranscriptSourceIdentity(filePath)
+   if (workerTranscriptSourceChanged(before, after, page.consumedTo, filePath)) {
+@@ -94,6 +81,7 @@ export async function readInitialLocalWorkerTranscriptPage(
+     limited: page.hasMore,
+     clipping: [],
+     warnings: recordWarnings(page.malformedRecordCount, page.oversizedRecordCount),
++    ...(page.messageOffsets ? { messageOffsets: page.messageOffsets } : {}),
+     ...(turn ? { turn } : {})
+   }
+ }
+diff --git a/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts b/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
+index 4040cc52313..2119a1b3e4c 100644
+--- a/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
++++ b/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
+@@ -43,6 +43,9 @@ export type WorkerTranscriptReadSuccess = {
+   /** A first page's newest turn marker, decoded from the same bytes as its messages; cursor
+    *  pages carry none. */
+   turn?: NativeChatTurnEvidence
++  /** On a page read from the end: where each message's record starts, and whether older ones exist. */
++  messageOffsets?: number[]
++  hasOlder?: boolean
+ }
+ 
+ export type WorkerTranscriptReadResult = WorkerTranscriptReadFailure | WorkerTranscriptReadSuccess
+@@ -56,6 +59,8 @@ export async function readWorkerTranscript(args: {
+   /** Attested local WSL distro. Keeps host path translation on the selected guest. */
+   wslDistro?: string
+   offset?: number
++  /** Read the newest messages before this record start, instead of the transcript's newest. */
++  beforeOffset?: number
+   limit?: number
+   /** Prior file identity from the cursor owner, when it retains that evidence. */
+   expectedSourceFingerprint?: string
+@@ -93,7 +98,9 @@ export async function readWorkerTranscript(args: {
+   const resolvedPath = filePath
+   const read = () => readResolvedWorkerTranscript(resolvedPath, decode, limit, args)
+   // A first read of an unchanged file serves its settled page; any other read scans.
+-  return args.offset === undefined && args.expectedSourceFingerprint === undefined
++  return args.offset === undefined &&
++    args.beforeOffset === undefined &&
++    args.expectedSourceFingerprint === undefined
+     ? readInitialWorkerTranscriptReusing(resolvedPath, [limit, decode], read)
+     : read()
+ }
+@@ -104,7 +111,7 @@ async function readResolvedWorkerTranscript(
+   limit: number,
+   args: Pick<
+     Parameters<typeof readWorkerTranscript>[0],
+-    'agent' | 'offset' | 'expectedSourceFingerprint' | 'expectedBoundaryCheckpoint'
++    'agent' | 'offset' | 'beforeOffset' | 'expectedSourceFingerprint' | 'expectedBoundaryCheckpoint'
+   >
+ ): Promise<WorkerTranscriptReadResult> {
+   try {
+@@ -116,7 +123,8 @@ async function readResolvedWorkerTranscript(
+             filePath,
+             limit,
+             decode,
+-            nativeChatTurnEvidenceObserverForAgent(args.agent)
++            nativeChatTurnEvidenceObserverForAgent(args.agent),
++            args.beforeOffset
+           )
+         : await readForwardLocalWorkerTranscriptPage(
+             filePath,
+@@ -162,6 +170,12 @@ async function readResolvedWorkerTranscript(
+         ...(bounded.limited ? ['transcript_payload'] : [])
+       ],
+       warnings: [...page.warnings, ...bounded.warnings],
++      ...(page.messageOffsets
++        ? {
++            messageOffsets: page.messageOffsets.slice(dropped),
++            hasOlder: page.limited || dropped > 0
++          }
++        : {}),
+       ...(turn ? { turn } : {})
+     }
+   } catch (error) {
+diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
+index 87a6d159c4a..aec6afb132c 100644
+--- a/src/shared/agent-conversations/agent-conversation-contracts.ts
++++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
+@@ -38,12 +38,29 @@ export type AgentShowResult = {
+ 
+ export type AgentReadTool = { name: string; state?: string }
+ 
+-/** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole. */
+-export type AgentReadEntry = AgentReadEntryBody & { shortened?: true }
++/** `person`: typed in Orca by its user. `agent`: this agent's reply, or a message another agent or the
++ *  orca CLI sent. `orca`: Orca's own, such as an automation run. */
++export type AgentReadSender = 'person' | 'agent' | 'orca' | 'unknown'
++
++/** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole.
++ *  Hosts that predate `id`, `createdAt` and `sender` send none of them. */
++export type AgentReadEntry = AgentReadEntryBody & {
++  shortened?: true
++  /** Opaque and stable across reads; `--before` takes it. */
++  id?: string
++  /** Epoch ms; null when the host does not know. */
++  createdAt?: number | null
++}
+ 
+ type AgentReadEntryBody =
+   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
+-  | { kind: 'message'; role: string; text: string; tools?: AgentReadTool[] }
++  | {
++      kind: 'message'
++      role: string
++      text: string
++      tools?: AgentReadTool[]
++      sender?: AgentReadSender
++    }
+   | ({ kind: 'tool' } & AgentReadTool)
+   | { kind: 'approval' | 'question'; text: string; pending: boolean }
+   | { kind: 'error'; text: string }
+@@ -62,10 +79,15 @@ export type AgentReadResult = {
+   entries: AgentReadEntry[]
+   /** Conversation content was omitted or an entry was shortened. */
+   limited: boolean
++  /** The `--before` that reads the next older page; null when nothing older can be read. Absent from
++   *  hosts that predate paging, which ignore `messages` and `before`. */
++  nextBefore?: string | null
+ }
+ 
+ export const AGENT_READ_DEFAULT_LIMIT = 20
+ export const AGENT_READ_MAX_LIMIT = 100
++/** How many history windows one read may scan for messages between tool calls. */
++export const AGENT_READ_MAX_WINDOWS = 4
+ 
+ /** Codes `orca agent` refusals carry in `--json`; the message says what to do. */
+ export const AGENT_CONVERSATION_REFUSAL_CODES = {
+@@ -76,7 +98,8 @@ export const AGENT_CONVERSATION_REFUSAL_CODES = {
+   unavailable: 'agent_unavailable',
+   noTranscript: 'agent_no_transcript',
+   terminalUnsupported: 'agent_terminal_unsupported',
+-  sendUnkeyed: 'agent_send_unkeyed'
++  sendUnkeyed: 'agent_send_unkeyed',
++  messageNotFound: 'agent_message_not_found'
+ } as const
+ 
+ export const AGENT_WAIT_DEFAULT_MS = 60_000
+diff --git a/src/shared/agent-conversations/agent-read-provenance.test.ts b/src/shared/agent-conversations/agent-read-provenance.test.ts
+new file mode 100644
+index 00000000000..5b6f9232da1
+--- /dev/null
++++ b/src/shared/agent-conversations/agent-read-provenance.test.ts
+@@ -0,0 +1,56 @@
++import { expect, it } from 'vitest'
++import type {
++  AgentJournalMessageItem,
++  AgentJournalRenderItem
++} from '../agent-session/journal/agent-session-journal-types'
++import { agentReadCreatedAt, agentReadSenderOf } from './agent-read-provenance'
++
++const item = (
++  body: Partial<AgentJournalMessageItem>,
++  fields: Partial<AgentJournalRenderItem> = {}
++): AgentJournalRenderItem => ({
++  itemId: 'orca:m',
++  revision: 1,
++  sequence: 1,
++  observedAt: 1_000,
++  body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hi' }], ...body },
++  ...fields
++})
++const mailFrom = (...addresses: string[]): AgentJournalMessageItem['from'] => ({
++  kind: 'agent',
++  senders: addresses.map((address) => ({
++    party: { address, terminalHandle: null, orcaSessionId: null },
++    name: null
++  })),
++  orchestration: null
++})
++
++it('names the person only for what the host saw them type', () => {
++  expect(agentReadSenderOf(item({ typedBy: { by: 'host' } }))).toBe('person')
++  expect(agentReadSenderOf(item({ typedBy: { by: 'device', deviceId: 'd' } }))).toBe('person')
++
++  // Another account's device, a connector's asker, and a message from before the stamp.
++  expect(agentReadSenderOf(item({ typedBy: { by: 'device', deviceId: 'd', own: false } }))).toBe(
++    'unknown'
++  )
++  expect(agentReadSenderOf(item({ origin: 'connector' }))).toBe('unknown')
++  expect(agentReadSenderOf(item({}))).toBe('unknown')
++})
++
++it("tells another agent's message from Orca's own", () => {
++  expect(agentReadSenderOf(item({ typedBy: { by: 'agent' } }))).toBe('agent')
++  expect(agentReadSenderOf(item({ from: mailFrom('orca:items', 'term_1') }))).toBe('agent')
++  expect(agentReadSenderOf(item({ role: 'assistant' }))).toBe('agent')
++
++  expect(agentReadSenderOf(item({ from: mailFrom('orca:items') }))).toBe('orca')
++  // A host stamps who started a run, so the origin outranks the stamp.
++  expect(agentReadSenderOf(item({ origin: 'automation-run', typedBy: { by: 'host' } }))).toBe(
++    'orca'
++  )
++})
++
++it('gives no time for a row only a crash recovery wrote', () => {
++  expect(agentReadCreatedAt(item({}))).toBe(1_000)
++  expect(agentReadCreatedAt(item({}, { recovered: true, recoveredAt: 1_000 }))).toBeNull()
++  expect(agentReadCreatedAt(item({}, { recovered: true, recoveredAt: 2_000 }))).toBe(1_000)
++})
+diff --git a/src/shared/agent-conversations/agent-read-provenance.ts b/src/shared/agent-conversations/agent-read-provenance.ts
+new file mode 100644
+index 00000000000..59cc057a424
+--- /dev/null
++++ b/src/shared/agent-conversations/agent-read-provenance.ts
+@@ -0,0 +1,64 @@
++import type { AgentJournalRenderItem } from '../agent-session/journal/agent-session-journal-types'
++import {
++  readAgentMessageSource,
++  type AgentMessageSource
++} from '../agent-session/journal/agent-session-message-source'
++import { isAgentSessionContextClear } from '../agent-session/conversation-context/agent-session-context-clear'
++import { BOT_ITEM_MAIL_SENDER } from '../bots/bot-item-mail-sender'
++import { BACKGROUND_WAKE_SENDER } from '../orchestration/mailbox/background-wake-sender'
++import type { AgentReadSender } from './agent-conversation-contracts'
++
++/** Mail handles only Orca may write from; `callerMailProvenance` refuses them to anyone else. */
++const ORCA_MAIL_SENDERS: ReadonlySet<string> = new Set([
++  BOT_ITEM_MAIL_SENDER,
++  BACKGROUND_WAKE_SENDER,
++  'orca:side-chat'
++])
++
++function mailSender(from: AgentMessageSource): AgentReadSender {
++  return from.senders.length > 0 &&
++    from.senders.every((sender) => ORCA_MAIL_SENDERS.has(sender.party.address))
++    ? 'orca'
++    : 'agent'
++}
++
++/** Who wrote a chat message, from what the host stamped on it, never from its words: a message with
++ *  no stamp (from before Orca kept them, or a provider's own) is `unknown`. */
++export function agentReadSenderOf(item: AgentJournalRenderItem): AgentReadSender {
++  const { body } = item
++  if (body.kind !== 'message') {
++    return isAgentSessionContextClear(body) ? 'orca' : 'unknown'
++  }
++  if (body.role !== 'user') {
++    return body.role === 'assistant' ? 'agent' : 'unknown'
++  }
++  if (
++    body.origin === 'automation-run' ||
++    body.origin === 'bot-created' ||
++    body.origin === 'took-over' ||
++    body.origin === 'restart-continuation' ||
++    body.memorySource !== undefined ||
++    body.command?.idle
++  ) {
++    return 'orca'
++  }
++  if (body.from !== undefined) {
++    const from = readAgentMessageSource(body.from)
++    return from ? mailSender(from) : 'unknown'
++  }
++  const { typedBy } = body
++  // A connector asker, or a device signed in to another account, is not this host's user.
++  if (
++    body.origin === 'connector' ||
++    !typedBy ||
++    (typedBy.by === 'device' && typedBy.own === false)
++  ) {
++    return 'unknown'
++  }
++  return typedBy.by === 'agent' ? 'agent' : 'person'
++}
++
++/** When the item was first seen; null for a row a crash recovery wrote, whose own time is lost. */
++export function agentReadCreatedAt(item: AgentJournalRenderItem): number | null {
++  return item.recovered && item.recoveredAt === item.observedAt ? null : item.observedAt
++}
+diff --git a/src/shared/rpc-contract/agent-conversation-params.ts b/src/shared/rpc-contract/agent-conversation-params.ts
+index f259091c1fd..dab120c6e52 100644
+--- a/src/shared/rpc-contract/agent-conversation-params.ts
++++ b/src/shared/rpc-contract/agent-conversation-params.ts
+@@ -25,7 +25,11 @@ export const AgentShowParams = lazyZodSchema(() =>
+ export const AgentReadParams = lazyZodSchema(() =>
+   z.object({
+     id: requiredString('Missing agent ID'),
+-    limit: z.number().int().positive().max(AGENT_READ_MAX_LIMIT).optional()
++    limit: z.number().int().positive().max(AGENT_READ_MAX_LIMIT).optional(),
++    /** Leave out tool calls. */
++    messages: z.boolean().optional(),
++    /** Read the entries older than this entry id. */
++    before: z.string().min(1).max(4096).optional()
+   })
+ )
+ 
+-- 
+2.43.0
+

@@ -19,6 +19,8 @@ Upstream states are as of 2026-12-20.
 | While a workspace or bot of a paired server has the focus, a plugin's sidebar panel shows that server's own copy of the plugin, in Orca's window. Its file editors open in the main area. Plugins opt in; `michalchmura.ensemble` does ([details](#server-plugin-panels-in-the-window)). | Both | [0006](patches/0006-feat-plugins-show-a-paired-server-s-plugin-panel-in-.patch) | [#23](https://github.com/michalchmura/orca/pull/23) | Issue [#52269](https://github.com/stablyai/orca/issues/52269), open |
 | The Needs you row takes your own answer next to the options: typed text, plus images by paste, drop or the file picker. They go to the bot's server as files it can open. Questions without options get the same field. The draft stays with its question, also after a failed send or a restart. | Mac app | [0007](patches/0007-feat-bots-take-typed-text-and-images-as-a-Needs-you-.patch) | [#25](https://github.com/michalchmura/orca/pull/25) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open |
 | A plugin can add a full page to Orca: its own icon in the left app rail, opening over the whole main area. Nothing there today is replaced. The command palette and `orca plugin open` open it too, also with the rail off. Official Orca loads the same plugin without the page ([details](#plugin-pages)). | Both | [0008](patches/0008-feat-plugins-let-a-plugin-add-a-full-page-to-the-app.patch) | [#26](https://github.com/michalchmura/orca/pull/26) | Issues [#66337](https://github.com/stablyai/orca/issues/66337), [#42080](https://github.com/stablyai/orca/issues/42080) and [#12531](https://github.com/stablyai/orca/issues/12531), open; PRs [#36360](https://github.com/stablyai/orca/pull/36360) and [#42085](https://github.com/stablyai/orca/pull/42085) by others, open |
+| `orca agent read --json` says each entry's id and time, and who wrote each message: the person, an agent, Orca itself, or unknown. `--messages` leaves out tool calls, and `--before <id>` pages back, to the chat's latest `/clear`. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0009](patches/0009-feat-agent-give-agent-read-entries-an-id-time-and-se.patch) | [#28](https://github.com/michalchmura/orca/pull/28) | Issues [#70415](https://github.com/stablyai/orca/issues/70415) and [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, has ids, times and paging, but no sender |
+| The plugin call `workspace.open` can open one chat at one message, also a closed chat and a chat on a paired server. It says when the message is gone ([details](#reading-and-opening-messages)). | Mac app | [0010](patches/0010-feat-plugins-open-a-chat-at-a-message-with-workspace.patch) | [#28](https://github.com/michalchmura/orca/pull/28) | Issue [#72818](https://github.com/stablyai/orca/issues/72818), open |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -324,6 +326,39 @@ loads; `orca plugin validate` says why. The patch brings a sample, `examples/plu
 A new Orca version can break the page while the patch still applies. `plugin-page-entry.test.tsx`
 clicks through the real rail and shell before each release is built, and the Mac build opens the
 sample's page in the packaged app.
+
+## Reading and opening messages
+
+Patches 0009 and 0010.
+
+```sh
+orca agent read <id> --messages --limit 50 --json
+orca agent read <id> --messages --limit 50 --before <nextBefore> --json   # until nextBefore is null
+```
+
+| Field | What it says |
+| --- | --- |
+| `id` | Stable and opaque, on every entry. `--before` and `workspace.open` take it. |
+| `createdAt` | Epoch milliseconds, or `null` when Orca does not know. |
+| `sender` | On messages. `person`: typed in Orca by its user. `agent`: the agent's reply, or a message another agent or the CLI sent. `orca`: an automation run or another message Orca wrote. `unknown`: everything else. |
+| `nextBefore` | The next older page. A page can be short, or empty, and still have one. |
+
+Orca takes `sender` from what it recorded when the message was sent, never from the text. So it is
+`unknown` for messages from before Orca recorded it, the prompt a chat was launched with, messages
+from Slack, GitHub or Linear, people signed in to another account, and every user message in a
+terminal agent's transcript.
+
+**Mixed versions.** The server that runs the chat needs patch 0009. Without it, a read without the new
+flags works as before and has none of the new fields. `--messages` and `--before` then fail with
+`incompatible_runtime`, because an unpatched server ignores them and would answer with its newest
+page. An older client sees only extra fields.
+
+A plugin worker opens a chat with
+`orca.host.call('workspace.open', { workspaceId, sessionId, messageId })`. The answer's `message` is
+`shown`, `not_found`, or `unknown` when Orca was still loading the history. This needs the desktop
+app; the server does not need patch 0010. Official Orca refuses the new fields with `invalid_params`.
+The patch calls itself host API 1.11, and official Orca may give that number to something else, so
+check for the error, not the number.
 
 ## Server plugin panels on the desktop
 
