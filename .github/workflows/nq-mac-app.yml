@@ -3,7 +3,9 @@ name: nq mac app
 # Builds the patched desktop app for macOS and attaches it to the newest fork release, after
 # nq-sync-release.yml has published that release's server tarballs. Separate on purpose: nothing
 # here can delay or fail the server release. A failure opens its own issue and later runs retry.
-# No secrets: the app is ad-hoc signed (README.md#signing).
+# No secrets: the app is ad-hoc signed (README.md#signing). GitHub vouches for each build to the key
+# helper (key-helper/DESIGN.md); that certificate names this file on nq/automation, so a copy of this
+# workflow, another branch or a pull request cannot get one the helper accepts.
 on:
   workflow_dispatch:
     inputs:
@@ -18,6 +20,7 @@ on:
       - patches/mac/**
       - scripts/nq-mac-*
       - scripts/orca-nq.sh
+      - key-helper/**
       - .github/workflows/nq-mac-app.yml
 
 concurrency:
@@ -50,6 +53,35 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/nq-mac-updater-test.sh 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The stored key helper is what its source gives, and it refuses everybody but a vouched Orca.
+  key-helper:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Compare the stored key helper with its source
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: |
+          set -euo pipefail
+          bash key-helper/build.sh "$RUNNER_TEMP/rebuilt"
+          cmp "$RUNNER_TEMP/rebuilt" key-helper/dist/orca-nq-key-helper
+      - name: Test it
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/src" && cd "$RUNNER_TEMP/src"
+          git apply --include='native/macos-key-helper-client/*' "$GITHUB_WORKSPACE"/patches/mac/*key-helper.patch
+          include="$(dirname "$(dirname "$(node -p process.execPath)")")/include/node"
+          clang -O2 -bundle -undefined dynamic_lookup -mmacosx-version-min=13.0 -DNODE_GYP_MODULE_NAME=orca_key_helper_client \
+            -I "$include" native/macos-key-helper-client/key-helper-client.c -o "$RUNNER_TEMP/client.node"
+          bash "$GITHUB_WORKSPACE/key-helper/test/helper-test.sh" "$RUNNER_TEMP/client.node" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
   plan:
     runs-on: ubuntu-24.04
@@ -263,6 +295,15 @@ jobs:
           test ! -e "$resources/app-update.yml"
           # PostHog project keys start with phc_.
           if grep -aqE 'phc_[A-Za-z0-9]{20,}' "$resources/app.asar"; then echo "::error::telemetry key in app.asar"; exit 1; fi
+      - name: Check the key helper in the app
+        run: |
+          set -euo pipefail
+          resources="$(echo dist/mac*/Orca.app)/Contents/Resources"
+          cmp "$resources/orca-nq-key-helper" "$RUNNER_TEMP/nq-tools/key-helper/dist/orca-nq-key-helper"
+          for arch in arm64 x86_64; do
+            cdhash="$(codesign -dvvv --arch "$arch" "$resources/orca-nq-key-helper" 2>&1 | sed -n 's/^CDHash=//p')"
+            grep -aqF "$cdhash" "$resources/app.asar" || { echo "::error::the app does not accept its own key helper ($arch $cdhash)"; exit 1; }
+          done
       - name: Launch the packaged app and check it
         run: |
           set -euo pipefail
@@ -282,7 +323,11 @@ jobs:
           retention-days: 1
       - name: Checksum
         working-directory: dist
-        run: shasum -a 256 orca-nq-macos-${{ matrix.arch }}.zip | tee orca-nq-macos-${{ matrix.arch }}.zip.sha256
+        run: |
+          set -euo pipefail
+          shasum -a 256 orca-nq-macos-${{ matrix.arch }}.zip | tee orca-nq-macos-${{ matrix.arch }}.zip.sha256
+          codesign -dvvvvv "$(echo mac*/Orca.app)" 2>&1 | sed -n 's/^CandidateCDHashFull sha256=//p' | tee orca-nq-macos-${{ matrix.arch }}.zip.cdhash
+          grep -Eq '^[0-9a-f]{64}$' orca-nq-macos-${{ matrix.arch }}.zip.cdhash
       - uses: actions/upload-artifact@v7
         with:
           name: orca-nq-macos-${{ matrix.arch }}
@@ -298,8 +343,49 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  publish:
+  # GitHub signs "this workflow built the app with this cdhash" with a key that exists for this step
+  # only. Nothing from npm runs in this job.
+  vouch:
     needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.release != '' && needs.build.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.plan.outputs.arches) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: orca-nq-macos-${{ matrix.arch }}
+          path: dist
+      - id: cdhash
+        run: |
+          set -euo pipefail
+          echo "sha256=$(grep -Ex '[0-9a-f]{64}' dist/orca-nq-macos-${{ matrix.arch }}.zip.cdhash)" >> "$GITHUB_OUTPUT"
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: orca-nq-macos-${{ matrix.arch }}
+          subject-digest: sha256:${{ steps.cdhash.outputs.sha256 }}
+          predicate-type: https://github.com/michalchmura/orca/nq-app-cdhash/v1
+          predicate: '{"version":"${{ needs.plan.outputs.app_version }}"}'
+      - env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" orca-nq-macos-${{ matrix.arch }}.voucher.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: orca-nq-macos-voucher-${{ matrix.arch }}
+          path: orca-nq-macos-${{ matrix.arch }}.voucher.json
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    # Without a voucher the app still works; macOS then asks about the keychain as before.
+    needs: [plan, build, vouch]
     # Attach whichever architecture was built, even when the other one failed.
     if: ${{ !cancelled() && needs.plan.outputs.release != '' && needs.build.result != 'skipped' }}
     runs-on: ubuntu-24.04
@@ -322,6 +408,9 @@ jobs:
           sha256sum -c ./*.sha256
           # The checksum goes last: the Mac updater takes a release only once both files are there.
           gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber orca-nq-macos-*.zip
+          for voucher in orca-nq-macos-*.voucher.json; do
+            if [ -s "$voucher" ]; then gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber "$voucher"; fi
+          done
           gh release upload "$RELEASE" -R "$GITHUB_REPOSITORY" --clobber orca-nq-macos-*.zip.sha256
 
   # The owner's commands, on a clean Mac, against the published release.
@@ -353,7 +442,7 @@ jobs:
           retention-days: 7
 
   report:
-    needs: [plan, server-slot, build, publish, verify-release]
+    needs: [plan, server-slot, build, vouch, publish, verify-release]
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

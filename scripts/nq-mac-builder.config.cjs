@@ -37,6 +37,12 @@ module.exports = {
     ...upstream.mac,
     // Ad hoc. A Developer ID build would drop this line and set hardenedRuntime and notarize.
     identity: '-',
+    // Not rebuilt and not signed again: macOS remembers the key helper by its exact bytes.
+    signIgnore: [...upstream.mac.signIgnore, '/Contents/Resources/orca-nq-key-helper$'],
+    extraResources: [
+      ...upstream.mac.extraResources,
+      { from: resolve(__dirname, '../key-helper/dist/orca-nq-key-helper'), to: 'orca-nq-key-helper' }
+    ],
     artifactName: 'orca-nq-macos-${arch}.${ext}'
   }
 }

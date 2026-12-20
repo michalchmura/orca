@@ -1,0 +1,404 @@
+From 519e413baaf9711ffe18b1b40b5405a509a5f1de Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 18:57:45 +0000
+Subject: [PATCH] nq: read the Safe Storage key through the key helper, so
+ updates do not ask again
+
+---
+ config/electron-builder.config.cjs            |   7 +
+ native/macos-key-helper-client/binding.gyp    |  11 ++
+ .../key-helper-client.c                       | 136 ++++++++++++++++++
+ src/main/host/electron-secret-store.ts        |   2 +-
+ src/main/host/nq-key-helper.ts                |  68 +++++++++
+ src/main/host/os-crypt-mac-cipher.test.ts     |  19 +++
+ src/main/host/os-crypt-mac-cipher.ts          |  40 ++++++
+ src/main/host/safe-storage-availability.ts    |  19 ++-
+ .../startup/main-process-ready-foundation.ts  |   5 +
+ 9 files changed, 305 insertions(+), 2 deletions(-)
+ create mode 100644 native/macos-key-helper-client/binding.gyp
+ create mode 100644 native/macos-key-helper-client/key-helper-client.c
+ create mode 100644 src/main/host/nq-key-helper.ts
+ create mode 100644 src/main/host/os-crypt-mac-cipher.test.ts
+ create mode 100644 src/main/host/os-crypt-mac-cipher.ts
+
+diff --git a/config/electron-builder.config.cjs b/config/electron-builder.config.cjs
+index 7518626360c..0c7a0edd423 100644
+--- a/config/electron-builder.config.cjs
++++ b/config/electron-builder.config.cjs
+@@ -670,6 +670,13 @@ module.exports = {
+         'History swipe lift monitor',
+         context.packager
+       )
++      const keyHelperClient = buildMacNativeAddon(
++        resourcesDir,
++        architecture,
++        'macos-key-helper-client',
++        'orca_key_helper_client.node'
++      )
++      await signMacStandaloneHelper(keyHelperClient, 'Key helper client', context.packager)
+       const version = context.packager.appInfo.version
+       let commit = process.env.ORCA_BUILD_COMMIT || process.env.GITHUB_SHA || 'unknown'
+       if (commit === 'unknown') {
+diff --git a/native/macos-key-helper-client/binding.gyp b/native/macos-key-helper-client/binding.gyp
+new file mode 100644
+index 00000000000..d6aa6d8554d
+--- /dev/null
++++ b/native/macos-key-helper-client/binding.gyp
+@@ -0,0 +1,11 @@
++{
++  "targets": [
++    {
++      "target_name": "orca_key_helper_client",
++      "sources": ["key-helper-client.c"],
++      "xcode_settings": {
++        "MACOSX_DEPLOYMENT_TARGET": "13.0"
++      }
++    }
++  ]
++}
+diff --git a/native/macos-key-helper-client/key-helper-client.c b/native/macos-key-helper-client/key-helper-client.c
+new file mode 100644
+index 00000000000..49487540e65
+--- /dev/null
++++ b/native/macos-key-helper-client/key-helper-client.c
+@@ -0,0 +1,136 @@
++// One question to the nq key helper over XPC, whose messages carry the sender's identity from the kernel.
++// request(service, requirement, interactive, timeoutMs) -> Promise<{ status, reason?, key? }>
++#include <dispatch/dispatch.h>
++#include <node_api.h>
++#include <stdlib.h>
++#include <string.h>
++#include <xpc/xpc.h>
++
++typedef struct {
++  char service[128];
++  char requirement[512];
++  bool interactive;
++  int64_t timeoutMs;
++  char status[32];
++  char reason[256];
++  uint8_t key[256];
++  size_t keyLength;
++  napi_deferred deferred;
++  napi_async_work work;
++} Request;
++
++static void answer(Request *request, const char *status, const char *reason) {
++  strlcpy(request->status, status, sizeof request->status);
++  strlcpy(request->reason, reason ? reason : "", sizeof request->reason);
++}
++
++static void readReply(Request *request, xpc_object_t reply) {
++  if (xpc_get_type(reply) != XPC_TYPE_DICTIONARY) {
++    const char *text = xpc_get_type(reply) == XPC_TYPE_ERROR
++      ? xpc_dictionary_get_string(reply, XPC_ERROR_KEY_DESCRIPTION) : NULL;
++    answer(request, "unreachable", text);
++    return;
++  }
++  const char *status = xpc_dictionary_get_string(reply, "status");
++  answer(request, status ? status : "unreachable", xpc_dictionary_get_string(reply, "reason"));
++  size_t length = 0;
++  const void *key = xpc_dictionary_get_data(reply, "key", &length);
++  if (key && length <= sizeof request->key) {
++    memcpy(request->key, key, length);
++    request->keyLength = length;
++  }
++}
++
++static void execute(napi_env env, void *data) {
++  Request *request = data;
++  xpc_connection_t connection = xpc_connection_create_mach_service(request->service, NULL, 0);
++  xpc_connection_set_event_handler(connection, ^(xpc_object_t event) { (void)event; });
++  // Only the pinned helper may answer: a wrong key would seal secrets nobody can open.
++  if (xpc_connection_set_peer_code_signing_requirement(connection, request->requirement) != 0) {
++    answer(request, "unreachable", "bad helper requirement");
++    xpc_connection_activate(connection);
++    xpc_connection_cancel(connection);
++    xpc_release(connection);
++    return;
++  }
++  xpc_connection_activate(connection);
++  xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
++  xpc_dictionary_set_bool(message, "interactive", request->interactive);
++  dispatch_semaphore_t replied = dispatch_semaphore_create(0);
++  __block xpc_object_t reply = NULL;
++  xpc_connection_send_message_with_reply(
++    connection, message, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(xpc_object_t object) {
++      reply = xpc_retain(object);
++      dispatch_semaphore_signal(replied);
++    });
++  dispatch_time_t deadline = request->timeoutMs > 0
++    ? dispatch_time(DISPATCH_TIME_NOW, request->timeoutMs * (int64_t)NSEC_PER_MSEC) : DISPATCH_TIME_FOREVER;
++  bool timedOut = dispatch_semaphore_wait(replied, deadline) != 0;
++  xpc_connection_cancel(connection);
++  // Cancelling always delivers the reply block, so nothing can write to `reply` after this.
++  if (timedOut) dispatch_semaphore_wait(replied, DISPATCH_TIME_FOREVER);
++  if (timedOut) answer(request, "unreachable", "no answer in time");
++  else readReply(request, reply);
++  xpc_release(reply);
++  dispatch_release(replied);
++  xpc_release(message);
++  xpc_release(connection);
++}
++
++static void setString(napi_env env, napi_value object, const char *name, const char *text) {
++  napi_value value;
++  napi_create_string_utf8(env, text, NAPI_AUTO_LENGTH, &value);
++  napi_set_named_property(env, object, name, value);
++}
++
++static void complete(napi_env env, napi_status status, void *data) {
++  Request *request = data;
++  napi_value result;
++  napi_create_object(env, &result);
++  setString(env, result, "status", status == napi_ok ? request->status : "unreachable");
++  setString(env, result, "reason", request->reason);
++  if (request->keyLength > 0) {
++    napi_value key;
++    napi_create_buffer_copy(env, request->keyLength, request->key, NULL, &key);
++    napi_set_named_property(env, result, "key", key);
++  }
++  napi_resolve_deferred(env, request->deferred, result);
++  napi_delete_async_work(env, request->work);
++  memset_s(request, sizeof *request, 0, sizeof *request);
++  free(request);
++}
++
++static bool readText(napi_env env, napi_value value, char *into, size_t size) {
++  size_t length = 0;
++  return napi_get_value_string_utf8(env, value, NULL, 0, &length) == napi_ok && length < size &&
++    napi_get_value_string_utf8(env, value, into, size, &length) == napi_ok;
++}
++
++static napi_value requestKey(napi_env env, napi_callback_info info) {
++  size_t count = 4;
++  napi_value args[4], promise, name;
++  napi_get_cb_info(env, info, &count, args, NULL, NULL);
++  Request *request = calloc(1, sizeof *request);
++  if (count != 4 || !request || !readText(env, args[0], request->service, sizeof request->service) ||
++      !readText(env, args[1], request->requirement, sizeof request->requirement) ||
++      napi_get_value_bool(env, args[2], &request->interactive) != napi_ok ||
++      napi_get_value_int64(env, args[3], &request->timeoutMs) != napi_ok) {
++    free(request);
++    napi_throw_type_error(env, NULL, "request(service, requirement, interactive, timeoutMs)");
++    return NULL;
++  }
++  napi_create_promise(env, &request->deferred, &promise);
++  napi_create_string_utf8(env, "orca_key_helper_client", NAPI_AUTO_LENGTH, &name);
++  napi_create_async_work(env, NULL, name, execute, complete, request, &request->work);
++  napi_queue_async_work(env, request->work);
++  return promise;
++}
++
++static napi_value initialize(napi_env env, napi_value exports) {
++  napi_value function;
++  napi_create_function(env, "request", NAPI_AUTO_LENGTH, requestKey, NULL, &function);
++  napi_set_named_property(env, exports, "request", function);
++  return exports;
++}
++
++NAPI_MODULE(NODE_GYP_MODULE_NAME, initialize)
+diff --git a/src/main/host/electron-secret-store.ts b/src/main/host/electron-secret-store.ts
+index b1b2cca79fb..ab3ecf27c75 100644
+--- a/src/main/host/electron-secret-store.ts
++++ b/src/main/host/electron-secret-store.ts
+@@ -80,7 +80,7 @@ export function assessSecretProtection(): SecretProtectionAssessment {
+     }
+   }
+   // Availability probes the keyring; backend reads below do not.
+-  if (!safeStorage.isEncryptionAvailable()) {
++  if (!guardedSafeStorage.isEncryptionAvailable()) {
+     // Remediation differs by platform.
+     if (process.platform !== 'linux') {
+       return {
+diff --git a/src/main/host/nq-key-helper.ts b/src/main/host/nq-key-helper.ts
+new file mode 100644
+index 00000000000..365605f37b1
+--- /dev/null
++++ b/src/main/host/nq-key-helper.ts
+@@ -0,0 +1,68 @@
++import { createRequire } from 'node:module'
++import { join } from 'node:path'
++import { app } from 'electron'
++import { isNqBuild } from '../updater/nq-build'
++import { createOsCryptMacCipher } from './os-crypt-mac-cipher'
++import { safeStorageWithheldReason, setSafeStorageBackend } from './safe-storage-availability'
++
++const SERVICE = 'com.michalchmura.orca-nq.key-helper'
++/** The helper's arm64 and x64 builds. No other program may hand Orca a key. */
++const HELPER_CDHASHES = [
++  'fcbf997a2c1e70d1914bf0cf88711a615c7831eb',
++  '8b0e0e42eccf83b110267281f735617e53237bf1'
++]
++const ANSWER_TIMEOUT_MS = 5_000
++
++type HelperAnswer = { status: string; reason: string; key?: Buffer }
++type HelperClient = {
++  request: (
++    service: string,
++    requirement: string,
++    interactive: boolean,
++    timeoutMs: number
++  ) => Promise<HelperAnswer>
++}
++
++/** Takes the Safe Storage key from the nq key helper, whose keychain approval outlives updates.
++ *  Whatever goes wrong, safeStorage stays in charge and macOS asks as it does without the helper. */
++export async function connectNqKeyHelper(): Promise<void> {
++  if (
++    process.platform !== 'darwin' ||
++    !app.isPackaged ||
++    !isNqBuild(app.getVersion()) ||
++    app.commandLine.hasSwitch('use-mock-keychain') ||
++    safeStorageWithheldReason() !== null
++  ) {
++    return
++  }
++  try {
++    const client = createRequire(import.meta.url)(
++      join(process.resourcesPath, 'orca_key_helper_client.node')
++    ) as HelperClient
++    const requirement = HELPER_CDHASHES.map((hash) => `cdhash H"${hash}"`).join(' or ')
++    let answer = await client.request(SERVICE, requirement, false, ANSWER_TIMEOUT_MS)
++    if (answer.status === 'needs-approval') {
++      // The helper's own macOS prompt; it waits for the person, as Orca's does.
++      answer = await client.request(SERVICE, requirement, true, 0)
++    }
++    if (answer.status !== 'ok' || !answer.key) {
++      console.warn(`[secrets] key helper not used: ${answer.status} ${answer.reason}`.trim())
++      return
++    }
++    const cipher = createOsCryptMacCipher(answer.key)
++    setSafeStorageBackend({
++      isEncryptionAvailable: () => true,
++      encryptString: cipher.encrypt,
++      decryptString: cipher.decrypt,
++      isAsyncEncryptionAvailable: async () => true,
++      encryptStringAsync: async (plainText) => cipher.encrypt(plainText),
++      decryptStringAsync: async (sealed) => ({
++        result: cipher.decrypt(sealed),
++        shouldReEncrypt: false
++      })
++    })
++    console.log('[secrets] key helper in use')
++  } catch (error) {
++    console.warn('[secrets] key helper not used:', error instanceof Error ? error.message : error)
++  }
++}
+diff --git a/src/main/host/os-crypt-mac-cipher.test.ts b/src/main/host/os-crypt-mac-cipher.test.ts
+new file mode 100644
+index 00000000000..3eaf356bc1d
+--- /dev/null
++++ b/src/main/host/os-crypt-mac-cipher.test.ts
+@@ -0,0 +1,19 @@
++import { describe, expect, it } from 'vitest'
++import { createOsCryptMacCipher } from './os-crypt-mac-cipher'
++
++describe('createOsCryptMacCipher', () => {
++  // Made with openssl, not with this code: PBKDF2-SHA1(1003, saltysalt), AES-128-CBC, IV of spaces.
++  const password = Buffer.from('c2FmZS1zdG9yYWdlLWtleQ==')
++  const sealed = Buffer.from('djEwvBq2s67v/+vaqrceFc0R+w==', 'base64')
++  const cipher = createOsCryptMacCipher(password)
++
++  it('opens and makes the bytes Chromium makes', () => {
++    expect(cipher.decrypt(sealed)).toBe('geheim ✓')
++    expect(cipher.encrypt('geheim ✓')).toEqual(sealed)
++  })
++
++  it('fails instead of returning garbage for another key or unsealed bytes', () => {
++    expect(() => createOsCryptMacCipher(Buffer.from('other')).decrypt(sealed)).toThrow()
++    expect(() => cipher.decrypt(Buffer.from('plain text'))).toThrow()
++  })
++})
+diff --git a/src/main/host/os-crypt-mac-cipher.ts b/src/main/host/os-crypt-mac-cipher.ts
+new file mode 100644
+index 00000000000..e996db10299
+--- /dev/null
++++ b/src/main/host/os-crypt-mac-cipher.ts
+@@ -0,0 +1,40 @@
++import { createCipheriv, createDecipheriv, pbkdf2Sync } from 'node:crypto'
++
++const PREFIX = Buffer.from('v10')
++const IV = Buffer.alloc(16, ' ')
++const ALGORITHM = 'aes-128-cbc'
++
++export type OsCryptMacCipher = {
++  encrypt: (plainText: string) => Buffer
++  decrypt: (cipher: Buffer) => string
++}
++
++/** Chromium's macOS os_crypt format for a Safe Storage password, so Electron can open what this seals and back. */
++export function createOsCryptMacCipher(password: Buffer): OsCryptMacCipher {
++  if (password.length === 0) {
++    throw new Error('empty Safe Storage password')
++  }
++  const key = pbkdf2Sync(password, 'saltysalt', 1003, 16, 'sha1')
++  return {
++    encrypt(plainText) {
++      if (plainText === '') {
++        return Buffer.alloc(0)
++      }
++      const cipher = createCipheriv(ALGORITHM, key, IV)
++      return Buffer.concat([PREFIX, cipher.update(plainText, 'utf8'), cipher.final()])
++    },
++    decrypt(sealed) {
++      if (sealed.length === 0) {
++        return ''
++      }
++      if (!sealed.subarray(0, PREFIX.length).equals(PREFIX)) {
++        throw new Error('Ciphertext does not appear to be encrypted.')
++      }
++      const decipher = createDecipheriv(ALGORITHM, key, IV)
++      return Buffer.concat([
++        decipher.update(sealed.subarray(PREFIX.length)),
++        decipher.final()
++      ]).toString('utf8')
++    }
++  }
++}
+diff --git a/src/main/host/safe-storage-availability.ts b/src/main/host/safe-storage-availability.ts
+index 71d622fb682..47023e9955c 100644
+--- a/src/main/host/safe-storage-availability.ts
++++ b/src/main/host/safe-storage-availability.ts
+@@ -1,4 +1,21 @@
+-import { safeStorage } from 'electron'
++import { safeStorage as electronSafeStorage } from 'electron'
++
++export type SafeStorageBackend = Pick<
++  typeof electronSafeStorage,
++  | 'isEncryptionAvailable'
++  | 'encryptString'
++  | 'decryptString'
++  | 'isAsyncEncryptionAvailable'
++  | 'encryptStringAsync'
++  | 'decryptStringAsync'
++>
++
++let safeStorage: SafeStorageBackend = electronSafeStorage
++
++/** Electron reads the keychain only when its own safeStorage is called, which then no longer happens. */
++export function setSafeStorageBackend(backend: SafeStorageBackend): void {
++  safeStorage = backend
++}
+ 
+ let withheldReason: string | null = null
+ 
+diff --git a/src/main/startup/main-process-ready-foundation.ts b/src/main/startup/main-process-ready-foundation.ts
+index 79f0de5682a..e6981f8f46c 100644
+--- a/src/main/startup/main-process-ready-foundation.ts
++++ b/src/main/startup/main-process-ready-foundation.ts
+@@ -113,6 +113,11 @@ export async function initializeReadyFoundation(): Promise<void> {
+       usesMockKeychain: app.commandLine.hasSwitch('use-mock-keychain')
+     })
+   }
++  if (process.platform === 'darwin') {
++    // Before the profile loads: its sealed settings are the first keychain use.
++    const { connectNqKeyHelper } = await import('../host/nq-key-helper')
++    await connectNqKeyHelper()
++  }
+   // Managed WSL launchers live outside the bundle; reconcile launcher/bridge compatibility after app updates.
+   if (process.platform === 'win32' && app.isPackaged) {
+     state.managedWslCliReconciliationStatus = 'pending'
+-- 
+2.43.0
+
