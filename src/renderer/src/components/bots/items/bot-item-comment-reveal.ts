@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
 import { useLatestHandler } from '@/lib/use-latest-handler'
 import { nativeChatDockFade } from '../../native-chat/appearance/native-chat-dock-fade'
 import type { NativeChatTranscriptScroll } from '../../native-chat/viewport/scroll/native-chat-transcript-scroll-types'
+import { consumeLinkedBotItemComment, useLinkedBotItemComment } from './bot-item-linked-comment'
 import type { BotItemViewRead } from './use-bot-item-view'
 import { useScrollPaddingBelow } from './use-bot-item-scroll-padding'
 import {
@@ -144,17 +145,66 @@ export function useBotItemQuestionReveal(
   )
 }
 
+/** Shows the comment a link named, reading back to its page first. Returns whether a link opened this
+ *  view, which then leaves its question where it is. */
+function useRevealLinkedBotItemComment(
+  scrollRef: RefObject<HTMLDivElement | null>,
+  view: BotItemViewRead,
+  activityMounted: boolean,
+  leaveEnd: () => void
+): boolean {
+  const eventId = useLinkedBotItemComment(view.item?.uid)
+  const [openedByLink, setOpenedByLink] = useState(eventId !== null)
+  if (eventId !== null && !openedByLink) {
+    setOpenedByLink(true)
+  }
+  const { events, eventsRead, refreshed, hasEarlier, loadEarlier } = view
+  useEffect(() => {
+    if (eventId === null || !eventsRead || !activityMounted) {
+      return
+    }
+    if (!events.some((event) => event.id === eventId)) {
+      if (hasEarlier) {
+        loadEarlier()
+      } else if (refreshed) {
+        consumeLinkedBotItemComment()
+      }
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      leaveEnd()
+      revealBotItemComment(scrollRef.current, eventId, 'flash')
+      consumeLinkedBotItemComment()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [
+    eventId,
+    events,
+    eventsRead,
+    refreshed,
+    hasEarlier,
+    loadEarlier,
+    activityMounted,
+    leaveEnd,
+    scrollRef
+  ])
+  return openedByLink
+}
+
 /** Loads earlier pages if needed and scrolls the active Needs you question card below the sticky header on open,
  *  or, when the card is taller than the room there, brings its end (the question and quick replies) into view.
  *  A reopened item paints from its last read first; if the fresh read names another question, it scrolls there once more.
  *  Returns the sticky header's ref: its height is the scroller's padding, set before this scroll reads it. */
 export function useScrollToInitialBotItemQuestion(
   scrollRef: RefObject<HTMLDivElement | null>,
-  questionId: string | undefined,
+  waitingQuestionId: string | undefined,
   view: BotItemViewRead,
   activityMounted: boolean,
-  scrollMessageToTop: NativeChatTranscriptScroll['scrollMessageToTop']
+  scrollMessageToTop: NativeChatTranscriptScroll['scrollMessageToTop'],
+  leaveEnd: () => void
 ): RefObject<HTMLDivElement | null> {
+  const isLinked = useRevealLinkedBotItemComment(scrollRef, view, activityMounted, leaveEnd)
+  const questionId = isLinked ? undefined : waitingQuestionId
   const { events, eventsRead, refreshed, hasEarlier, loadEarlier } = view
   // Declared first: layout effects run in order, and the scroll below reads this padding.
   const headerRef = useScrollPaddingBelow(scrollRef, view.item)

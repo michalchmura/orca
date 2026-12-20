@@ -18,6 +18,7 @@ import {
   botItemWorkerRow,
   type BotItemLinkRow
 } from '../../../../../shared/bots/bot-item-link-rows'
+import { parseGitLabIssueOrMRLink } from '../../../../../shared/new-workspace/gitlab-links'
 import { botItemLinkChipOrder } from '../../../../../shared/bots/bot-item-link-order'
 import { BotAppBrandLogo } from '../apps/BotAppBrandLogo'
 import {
@@ -31,6 +32,7 @@ import { useBotItemFileContext } from './bot-item-link-context'
 import { useBotItemLinkOpened } from './bot-item-link-opened'
 import { BotItemChipButton as ChipButton } from './BotItemChipButton'
 import { BotItemGitHubChip as GitHubChip } from './BotItemGitHubChip'
+import { BotItemGitLabChip } from './BotItemGitLabChip'
 import { BotItemLinkRowList, useLinearTitle, useOpenBotItemFile, useOpenWeb } from './BotItemLinks'
 import { useBotItemPrWorkspacesVisible } from './use-bot-item-live-pr'
 import { ItemAutomationChip } from './ItemAutomationChip'
@@ -257,7 +259,11 @@ function Chip({
         />
       )
     case 'web':
-      return <WebChip row={row} />
+      return parseGitLabIssueOrMRLink(row.url) ? (
+        <BotItemGitLabChip url={row.url} title={row.title} visible={visible} />
+      ) : (
+        <WebChip row={row} />
+      )
     case 'file':
       return <FileChip row={row} fileContext={fileContext} />
     case 'automation':

@@ -22,7 +22,8 @@ export type ItemLinkFate = { keep: true } | { url: string } | { words: true }
  *  character references spell its destination. */
 export const mayHoldItemLinks = (text: string): boolean => text.includes('](')
 
-const ITEM_TARGET = /^item:([1-9]\d{0,9})$/
+/** With `#e<id>`, one comment on the item, which only Orca's own chats can show. */
+const ITEM_TARGET = /^item:([1-9]\d{0,9})(?:#e\d{1,15})?$/
 
 type ItemLink = { start: number; end: number; number: number; label: string }
 
