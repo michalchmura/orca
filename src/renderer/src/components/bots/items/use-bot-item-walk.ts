@@ -1,7 +1,7 @@
 // The open item and the walk it steps through: the section it opened from. Stepping onto a Closed item not
 // paged in yet reads the next page first; the current item stays up meanwhile, and a failed read keeps the
 // place for Retry.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   botItemWalkDrop,
   botItemWalkExtend,
@@ -10,6 +10,7 @@ import {
   botItemWalkStep,
   type BotItemWalk
 } from '../../../../../shared/bots/bot-item-walk'
+import { useLatestHandler } from '@/lib/use-latest-handler'
 import type { GroupClosedPaging, GroupClosedWalk } from '../bot-group-closed-page-load'
 import type { BotItemsShownList } from './use-bot-items-shown-list'
 
@@ -27,6 +28,32 @@ type Open = {
 // Each bot's open item for the app session, like the panel's settings place: a workspace switch
 // unmounts the panel, and coming back reopens it.
 const openByBot = new Map<string, Open>()
+const openItemListeners = new Set<() => void>()
+const shownPanels = new Map<string, (uid: string | null) => void>()
+
+export function readOpenBotItem(botKey: string): string | null {
+  return openByBot.get(botKey)?.uid ?? null
+}
+
+export function subscribeOpenBotItems(listener: () => void): () => void {
+  openItemListeners.add(listener)
+  return () => openItemListeners.delete(listener)
+}
+
+/** Opens `uid` in the bot's panel, or its list for null, now or when the panel next mounts. */
+export function showBotItem(botKey: string, uid: string | null): void {
+  if (readOpenBotItem(botKey) === uid) {
+    return
+  }
+  const show = shownPanels.get(botKey)
+  if (show) {
+    show(uid)
+  } else if (uid === null) {
+    openByBot.delete(botKey)
+  } else {
+    openByBot.set(botKey, { uid, walk: null, gone: false })
+  }
+}
 
 export type BotItemWalkState = {
   uid: string | null
@@ -82,6 +109,7 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
     } else {
       openByBot.delete(botKey)
     }
+    openItemListeners.forEach((listener) => listener())
   }, [botKey, current])
 
   const settle = (next: Open | null): void => {
@@ -98,6 +126,15 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
       walk && walk.total > walk.uids.length ? list.closedWalk?.capture() : undefined
     settle({ uid, walk, closedWalk, gone: false })
   }
+
+  const show = useLatestHandler((uid: string | null): void => (uid ? open(uid) : settle(null)))
+  // Layout: a restore from an effect of the commit that mounts this panel must find it.
+  useLayoutEffect(() => {
+    shownPanels.set(botKey, show)
+    return () => {
+      shownPanels.delete(botKey)
+    }
+  }, [botKey, show])
 
   const moved = (from: Open, walk: BotItemWalk, to: string): Open => ({
     uid: to,

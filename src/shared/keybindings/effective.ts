@@ -249,6 +249,8 @@ export function isKeybindingPotentialTerminalConflict(definition: KeybindingDefi
 const MAIN_PROCESS_INTERCEPTED_ACTIONS: Partial<
   Record<KeybindingActionId, 'beforeBrowserChords' | 'afterBrowserChords'>
 > = {
+  // The OS delivers it to main ahead of any window.
+  'app.toggleVisibility': 'beforeBrowserChords',
   'worktree.history.back': 'beforeBrowserChords',
   'worktree.history.forward': 'beforeBrowserChords',
   'floatingTerminal.toggle': 'beforeBrowserChords',

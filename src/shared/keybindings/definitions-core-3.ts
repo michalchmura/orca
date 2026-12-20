@@ -1,5 +1,5 @@
 import type { KeybindingDefinition } from './types'
-import { platformBindings } from './definitions-support'
+import { NEXT_PANE_BINDINGS, platformBindings } from './definitions-support'
 
 export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
   {
@@ -304,6 +304,6 @@ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
     group: 'Terminal Panes',
     scope: 'terminal',
     searchKeywords: ['shortcut', 'pane', 'focus', 'next'],
-    defaultBindings: platformBindings(['Mod+BracketRight'])
+    defaultBindings: NEXT_PANE_BINDINGS
   }
 ]

@@ -52,14 +52,17 @@ export function setMainWindowOpener(
 }
 
 // Not isQuittingForUpdate: preflight and deferred staging can abort or stall with the app still in use.
-const isWindowRevealBlocked = (): boolean =>
+export const isWindowRevealBlocked = (): boolean =>
   isNativeUpdateInstallUnderWay() || quitTeardownStartGate.hasStarted()
 
-export function focusExistingWindow(request: DesktopActivationRequest = {}): void {
+export function focusExistingWindow(
+  request: DesktopActivationRequest = {},
+  getWindow: () => BrowserWindow | null = mainWindow
+): void {
   focusExistingMainWindow({
     app,
     background: request.background === true,
-    getWindow: () => mainWindow(),
+    getWindow,
     openWindow,
     // Repair rewrites renderer DACLs; second-click activation during a blank launch must wait for the gated opener.
     // A window opened after committed quit teardown binds to dying services and hangs the exit (#37625).

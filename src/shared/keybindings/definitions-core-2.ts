@@ -1,5 +1,9 @@
 import type { KeybindingDefinition } from './types'
-import { platformBindings } from './definitions-support'
+import {
+  HISTORY_BACK_BINDINGS,
+  HISTORY_FORWARD_BINDINGS,
+  platformBindings
+} from './definitions-support'
 
 export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
   {
@@ -54,25 +58,18 @@ export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
     title: 'Worktree History Back',
     group: 'Global',
     scope: 'global',
-    searchKeywords: ['shortcut', 'worktree', 'history', 'back'],
-    // Why: GNOME claims Ctrl+Alt+Left/Right for workspace switching; Ctrl+Alt+-/= avoids that and terminal Ctrl+_ (readline undo).
-    defaultBindings: {
-      darwin: ['Mod+Alt+ArrowLeft'],
-      linux: ['Mod+Alt+Minus', 'Mod+Alt+ArrowLeft'],
-      win32: ['Mod+Alt+ArrowLeft', 'Mod+Alt+Minus']
-    }
+    searchKeywords: ['shortcut', 'worktree', 'history', 'back', 'previous', 'screen', 'tab'],
+    defaultBindings: HISTORY_BACK_BINDINGS,
+    implicitDefaultYields: true
   },
   {
     id: 'worktree.history.forward',
     title: 'Worktree History Forward',
     group: 'Global',
     scope: 'global',
-    searchKeywords: ['shortcut', 'worktree', 'history', 'forward'],
-    defaultBindings: {
-      darwin: ['Mod+Alt+ArrowRight'],
-      linux: ['Mod+Alt+Equal', 'Mod+Alt+ArrowRight'],
-      win32: ['Mod+Alt+ArrowRight', 'Mod+Alt+Equal']
-    }
+    searchKeywords: ['shortcut', 'worktree', 'history', 'forward', 'next', 'screen', 'tab'],
+    defaultBindings: HISTORY_FORWARD_BINDINGS,
+    implicitDefaultYields: true
   },
   {
     id: 'tab.newTerminal',
