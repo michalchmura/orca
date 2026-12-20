@@ -1,3 +1,4 @@
+import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plugin-paired-frame'
 import type { PluginBlockNotice } from '../../../shared/plugins/catalog/plugin-kill-list'
 import type { PluginHostImages } from '../../../shared/plugins/images/plugin-image-url'
 import type { EditorSaveHookDecision } from '../../../shared/plugins/events/plugin-editor-save-hook'
@@ -174,12 +175,14 @@ export type PluginsApi = {
     pluginKey: string
     panelId: string
     theme?: PluginFrameTheme
+    server?: PluginPairedFrameTarget
   }) => Promise<PluginFrameEntry | null>
   /** CSP-wrapped custom editor HTML and its host-call session; null if missing or disabled. */
   readCustomEditorEntry?: (args: {
     pluginKey: string
     editorId: string
     theme?: PluginFrameTheme
+    server?: PluginPairedFrameTarget
   }) => Promise<PluginFrameEntry | null>
   /** A new file's starting text (its template, or empty); null if the plugin is off or lacks it. */
   readNewFileTemplate?: (args: { pluginKey: string; newFileId: string }) => Promise<string | null>

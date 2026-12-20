@@ -314,6 +314,7 @@ export function EditorEditFileSurface({
       fileId={activeFile.id}
       viewStateKey={`${editorViewStateKey}:plugin-editor:${customEditor.key}`}
       viewStateOwner={viewStateOwner}
+      worktreeId={activeFile.worktreeId}
       content={currentContent}
       readOnly={activeFile.readOnly === true}
       onContentChange={handleContentChange}

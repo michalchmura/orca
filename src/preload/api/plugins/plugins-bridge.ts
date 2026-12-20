@@ -4,6 +4,7 @@ import type {
   PluginFrameEntry,
   PluginFrameTheme
 } from '../../../shared/plugins/frames/plugin-frame-bridge'
+import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plugin-paired-frame'
 import type { PluginHostCallOutcome } from '../../../shared/plugins/frames/plugin-protocol'
 import type { PluginConsentRequest } from '../../../shared/plugins/approval/plugin-consent-request'
 import type { PluginChangeEvent } from '../../../shared/plugins/events/plugin-change-event'
@@ -45,11 +46,13 @@ export const pluginsApi = {
     pluginKey: string
     panelId: string
     theme?: PluginFrameTheme
+    server?: PluginPairedFrameTarget
   }): Promise<PluginFrameEntry | null> => ipcRenderer.invoke('plugins:readPanelEntry', args),
   readCustomEditorEntry: (args: {
     pluginKey: string
     editorId: string
     theme?: PluginFrameTheme
+    server?: PluginPairedFrameTarget
   }): Promise<PluginFrameEntry | null> => ipcRenderer.invoke('plugins:readCustomEditorEntry', args),
   readNewFileTemplate: (args: { pluginKey: string; newFileId: string }): Promise<string | null> =>
     ipcRenderer.invoke('plugins:readNewFileTemplate', args),
