@@ -1,4 +1,4 @@
-From 770cbc83539be2c128165d6eded93997e8be4181 Mon Sep 17 00:00:00 2001
+From eb745ca9755d24278ff4ebeab13866cfd18c4d9e Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 23:25:19 +0000
 Subject: [PATCH] feat(plugins): open a chat attachment from a panel with
@@ -18,28 +18,31 @@ sits in the attachment store of a paired server.
   previews' are.
 - Needs `workspace:read` and a gesture in the frame; desktop app only, and
   audit-logged. Orca opens a private copy (folder 0700, file 0600, marked as
-  downloaded) under its data folder, which it empties when it starts.
+  downloaded) under its data folder, which it empties when it starts. A
+  copy is written and marked under a private name, then renamed into place,
+  and none is kept for a plugin that lost its approval meanwhile.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  docs/reference/plugin-host-api.md             |  12 +-
+ resources/plugins/declarative/orca.d.ts       |   2 +
  resources/plugins/types/orca-host.d.ts        |   8 +-
  src/cli/skills/bundled-skill-guides.ts        |   8 +-
  .../references/host-api.md                    |   8 +-
  ...ent-session-attachment-environment-call.ts |   7 +-
- .../plugin-attachment-open.test.ts            | 156 ++++++++++++++++++
- .../desktop-actions/plugin-attachment-open.ts |  98 +++++++++++
+ .../plugin-attachment-open.test.ts            | 187 ++++++++++++++++++
+ .../desktop-actions/plugin-attachment-open.ts | 124 ++++++++++++
  .../plugin-attachment-remote-read.ts          |  35 ++++
- .../plugin-frame-desktop-services.ts          |  44 ++++-
+ .../plugin-frame-desktop-services.ts          |  46 ++++-
  .../plugin-host-attachment-method-bindings.ts |  25 +++
  .../host-api/plugin-host-method-bindings.ts   |   2 +
  .../workers/host-api/plugin-host-methods.ts   |   2 +
  .../plugin-host-panel-method-bindings.ts      |   2 +
  .../plugins/workers/plugin-host-api-1-14.ts   |   2 +
- .../workers/plugin-host-api-attachment.ts     |  37 +++++
+ .../workers/plugin-host-api-attachment.ts     |  37 ++++
  .../workers/plugin-host-api-panel-methods.ts  |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
- 17 files changed, 441 insertions(+), 11 deletions(-)
+ 18 files changed, 502 insertions(+), 11 deletions(-)
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts
@@ -88,6 +91,19 @@ index ac75533549c..242a7a2f6a3 100644
  | 1.12 | 1.4.317 |
  | 1.13 | 1.4.317 |
 +| 1.14 | 1.4.317 |
+diff --git a/resources/plugins/declarative/orca.d.ts b/resources/plugins/declarative/orca.d.ts
+index 417a4646420..9fcf268d317 100644
+--- a/resources/plugins/declarative/orca.d.ts
++++ b/resources/plugins/declarative/orca.d.ts
+@@ -107,6 +107,8 @@ declare module 'orca' {
+     "shell.openExternal": { params: { url: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" } }
+     /** Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only. */
+     "files.saveAs": { params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }; result: { status: "saved" | "cancelled" } }
++    /** Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca reads it through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. */
++    "attachment.open": { params: { hostId: string; path: string }; result: { opened: boolean; reason?: string } }
+     /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. */
+     "history.push": { params: { state: JsonValue; title: string }; result: { ok: true } }
+     /** Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. */
 diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
 index 5db90c18f6c..f14a5aefeea 100644
 --- a/resources/plugins/types/orca-host.d.ts
@@ -192,11 +208,21 @@ index efe3d45b121..d455ee0aa26 100644
  }
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
 new file mode 100644
-index 00000000000..bdfd9d1a39c
+index 00000000000..abc000d1bc0
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
-@@ -0,0 +1,156 @@
-+import { mkdir, mkdtemp, readFile, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises'
+@@ -0,0 +1,187 @@
++import {
++  mkdir,
++  mkdtemp,
++  readdir,
++  readFile,
++  rm,
++  stat,
++  symlink,
++  truncate,
++  writeFile
++} from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -211,6 +237,7 @@ index 00000000000..bdfd9d1a39c
 +let stores: { local: string; server: string }
 +let opened: string[]
 +let reads: string[]
++let revoked: boolean
 +
 +function deps(): PluginAttachmentOpenDeps {
 +  return {
@@ -221,6 +248,11 @@ index 00000000000..bdfd9d1a39c
 +      return (request) => {
 +        reads.push(request.path)
 +        return readAttachmentTextChunk(root, request)
++      }
++    },
++    assertActive: () => {
++      if (revoked) {
++        throw new Error('plugin is no longer approved')
 +      }
 +    },
 +    open: async (path) => {
@@ -251,6 +283,7 @@ index 00000000000..bdfd9d1a39c
 +  }
 +  opened = []
 +  reads = []
++  revoked = false
 +})
 +
 +afterEach(async () => {
@@ -270,6 +303,20 @@ index 00000000000..bdfd9d1a39c
 +      expect((await stat(opened[0]!)).mode & 0o777).toBe(0o600)
 +      expect((await stat(join(opened[0]!, '..'))).mode & 0o777).toBe(0o700)
 +    }
++  })
++
++  it('leaves only the finished copy, and none for a plugin that lost its approval', async () => {
++    const path = await stored(stores.local, 'report.pdf')
++    await openPluginAttachment({ hostId: 'local', path }, deps())
++    const dir = join(opened[0]!, '..')
++    expect(await readdir(dir)).toEqual(['report.pdf'])
++    await rm(dir, { recursive: true })
++    revoked = true
++    await expect(openPluginAttachment({ hostId: 'local', path }, deps())).rejects.toThrow(
++      'plugin is no longer approved'
++    )
++    expect(opened).toHaveLength(1)
++    expect(await readdir(dir).catch(() => [])).toEqual([])
 +  })
 +
 +  it("reads a paired server's file through that server's store, in ranges", async () => {
@@ -354,15 +401,15 @@ index 00000000000..bdfd9d1a39c
 +})
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
 new file mode 100644
-index 00000000000..609e47de088
+index 00000000000..3b8842190dd
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,124 @@
 +// `attachment.open`: a chat attachment store file, on this computer or a paired server, opened from a
 +// private copy. The store's own read checks the path, so this never reads anything else.
-+import { createHash } from 'node:crypto'
-+import { mkdir, readFile, writeFile } from 'node:fs/promises'
-+import { extname, join, posix, win32 } from 'node:path'
++import { createHash, randomUUID } from 'node:crypto'
++import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
++import { dirname, extname, join, posix, win32 } from 'node:path'
 +import {
 +  AGENT_SESSION_ATTACHMENT_MAX_BYTES,
 +  AGENT_SESSION_ATTACHMENTS_DIR_NAME,
@@ -389,6 +436,8 @@ index 00000000000..609e47de088
 +  readerFor: (
 +    host: Extract<ParsedExecutionHost, { kind: 'local' | 'runtime' }>
 +  ) => Promise<AttachmentRangeRead>
++  /** Throws once the plugin lost its approval. */
++  assertActive: () => void
 +  /** '' once opened, else why not. */
 +  open: (path: string) => Promise<string>
 +  markDownloaded: (path: string) => Promise<void>
@@ -442,6 +491,8 @@ index 00000000000..609e47de088
 +    throw new Error('the file is larger than 50 MB')
 +  }
 +  const bytes = Buffer.from(content, 'base64')
++  // The read may have taken a while: nothing is kept for a plugin that lost its approval.
++  deps.assertActive()
 +  // Why per host and upload: two files of one name, or one id on two hosts, never share a copy.
 +  const hostDir = createHash('sha256').update(host.id).digest('hex').slice(0, 16)
 +  const dir = join(deps.copiesDir, hostDir, file.uploadId)
@@ -450,11 +501,33 @@ index 00000000000..609e47de088
 +  // An app may still hold the earlier copy open; the same bytes need no new write.
 +  const earlier = await readFile(target).catch(() => null)
 +  if (!earlier?.equals(bytes)) {
-+    await writeFile(target, bytes, { mode: 0o600 })
-+    await deps.markDownloaded(target)
++    await publish(target, bytes, deps.markDownloaded)
++  }
++  try {
++    deps.assertActive()
++  } catch (error) {
++    await rm(target, { force: true })
++    throw error
 +  }
 +  const failure = await deps.open(target)
 +  return failure ? { opened: false, reason: failure.slice(0, 500) } : { opened: true }
++}
++
++/** Written and marked under a private name, then renamed: an opener never sees a partial or
++ *  unmarked copy, and one that holds the earlier copy keeps it. */
++async function publish(
++  target: string,
++  bytes: Buffer,
++  markDownloaded: (path: string) => Promise<void>
++): Promise<void> {
++  const staged = join(dirname(target), `.${randomUUID()}.part`)
++  try {
++    await writeFile(staged, bytes, { mode: 0o600, flag: 'wx' })
++    await markDownloaded(staged)
++    await rename(staged, target)
++  } finally {
++    await rm(staged, { force: true })
++  }
 +}
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts
 new file mode 100644
@@ -498,7 +571,7 @@ index 00000000000..90427fdd1dd
 +  return (request) => call('agentSessionAttachment.readTextChunk', request)
 +}
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts b/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
-index 45b118dccfd..bb2935ffd5a 100644
+index 45b118dccfd..2038ff4a981 100644
 --- a/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
 +++ b/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
 @@ -1,5 +1,5 @@
@@ -508,24 +581,28 @@ index 45b118dccfd..bb2935ffd5a 100644
  import { extname, join } from 'node:path'
  import type { PanelMessageBudget } from '../../../../shared/plugins/frames/plugin-panel-message-budget'
  import type { PluginDesktopFrameServices } from '../../workers/host-api/plugin-host-method-bindings'
-@@ -27,6 +27,8 @@ const DESKTOP_FRAME_RATE_LIMIT = {
+@@ -27,6 +27,9 @@ const DESKTOP_FRAME_RATE_LIMIT = {
  const hostWindows = new Set<BrowserWindow>()
  const budgets = new Map<string, PanelMessageBudget>()
  let services: PluginDesktopFrameServices | null = null
 +/** `attachment.open` copies; emptied once per launch, before the first open. */
 +const attachmentCopiesDir = (): string => join(app.getPath('userData'), 'plugin-attachment-open')
++let copiesCleared: Promise<void> = Promise.resolve()
  const getAskOnce = memoizeSuccessfulLoad(() =>
    import('../../consent/plugin-confirmation-gate').then(({ createPluginConfirmationGate }) =>
      createPluginConfirmationGate()
-@@ -107,6 +109,7 @@ export function installPluginDesktopFrameServices(
+@@ -107,6 +110,10 @@ export function installPluginDesktopFrameServices(
    if (services) {
      return
    }
-+  void rm(attachmentCopiesDir(), { recursive: true, force: true }).catch(() => {})
++  // Copies of the last run go before this run's first open.
++  copiesCleared = rm(attachmentCopiesDir(), { recursive: true, force: true }).catch((error) =>
++    console.warn('[plugins] earlier attachment.open copies could not be removed:', error)
++  )
    services = {
      async confirm(pluginId, subject, scope) {
        const [{ canConfirmInWindow, confirmPluginAction }, { pluginConfirmationCopy }, askOnce] =
-@@ -195,6 +198,45 @@ export function installPluginDesktopFrameServices(
+@@ -195,6 +202,43 @@ export function installPluginDesktopFrameServices(
        await shell.openExternal(url)
        return { opened: true }
      },
@@ -544,6 +621,7 @@ index 45b118dccfd..bb2935ffd5a 100644
 +        import('./plugin-save-as-download-mark')
 +      ])
 +      await admit(callingWindow(scope), pluginId)
++      await copiesCleared
 +      return openPluginAttachment(file, {
 +        copiesDir: attachmentCopiesDir(),
 +        readerFor: async (host) => {
@@ -560,11 +638,8 @@ index 45b118dccfd..bb2935ffd5a 100644
 +          }
 +          return (request) => store.readTextChunk(request)
 +        },
-+        open: async (path) => {
-+          // The read may have taken a while; the plugin may be off by now.
-+          scope.assertActive()
-+          return openPathWithSystemDefault(path)
-+        },
++        assertActive: () => scope.assertActive(),
++        open: (path) => openPathWithSystemDefault(path),
 +        markDownloaded: markPluginSavedFileAsDownloaded
 +      })
 +    },
