@@ -103,7 +103,7 @@ describe("a bot's Permissions pick applies to its existing Home chat", () => {
         requireStore: () => ({ getSettings: () => ({ agentPermissionDefault: 'auto' }) })
       }
       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow RpcContext subset exercised by updateBot.
-      const owner = { runtime } as unknown as RpcContext
+      const owner = { runtime, caller: { kind: 'desktop' } } as unknown as RpcContext
       const mode = () => cur.store.getRecord('home-chat')?.permissionMode
       expect(mode()).toBe('ask')
 
@@ -275,7 +275,7 @@ describe("a bot's Permissions pick applies to its existing Home chat", () => {
       expect(records.get(unseenTight)?.permissionMode).toBe('ask')
 
       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow RpcContext subset exercised by updateBot.
-      const owner = { runtime } as unknown as RpcContext
+      const owner = { runtime, caller: { kind: 'desktop' } } as unknown as RpcContext
       await updateBot({ botId: saved.id, updates: { permissionMode: 'full-access' } }, owner)
       expect([...records.values()].map((record) => record.permissionMode)).toEqual([
         'full-access',

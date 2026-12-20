@@ -23,6 +23,8 @@ export type OrchestrationSessionCaller = OrchestrationCallerIdentity &
     sessionId: OrcaSessionId
     /** Where the session runs, from its record; `worker-start --worktree current` places here. */
     workspaceId: string
+    /** The call carried the session's current per-launch secret, not just its public id. */
+    launchProven?: true
   }>
 
 /** A paired Orca acting as the coordinator of its Run here, as its authenticated frame names it.

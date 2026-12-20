@@ -1,6 +1,7 @@
 /** Resolve session identity before params, compatibility, receipts and dispatch branching; ids identify same-user callers, not credentials.
  * Refuse paired/SSH/WSL claims, provider ids that rotate on /clear, and non-live leases; a released (sleeping) one may act except as NEEDS_RUNNING_AGENT lists. Session identity overrides declarations and maps workers to minted handles/panes.
  * Without session evidence, a declared orca_session_id: may resolve a worker handle; a chat address alone identifies no caller. */
+import { timingSafeEqual } from 'node:crypto'
 import {
   agentSessionLeaseAdmitsWriter,
   agentSessionLeaseIsReleased
@@ -139,7 +140,8 @@ export async function resolveOrchestrationSessionCaller(
   const caller: OrchestrationSessionCaller = Object.freeze({
     ...resolveOrcaSessionParty(sessionId, db),
     sessionId,
-    workspaceId: record.location.workspaceId
+    workspaceId: record.location.workspaceId,
+    ...(provesSessionLaunch(record, evidence?.agentSessionProof) ? { launchProven: true } : {})
   })
   return {
     request: {
@@ -150,6 +152,17 @@ export async function resolveOrchestrationSessionCaller(
     },
     caller
   }
+}
+
+/** Whether `proof` is the spawn token of the process that owns the session now. */
+export function provesSessionLaunch(record: AgentSessionRecord, proof: unknown): boolean {
+  const token = record.lease.ownerProcess?.spawnToken
+  if (typeof proof !== 'string' || !token) {
+    return false
+  }
+  const a = Buffer.from(proof)
+  const b = Buffer.from(token)
+  return a.length === b.length && timingSafeEqual(a, b)
 }
 
 /** The record of the session an id names, refused unless that session runs on this host and may act now. */

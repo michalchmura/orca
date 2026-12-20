@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type * as SessionCallerModule from '../../../rpc/orchestration/callers/orchestration-session-caller'
 import { parsePairingCode } from '../../../../../shared/remote-runtime/pairing/pairing'
 import {
   pairedRuntimeConnectionFromOffer,
@@ -48,6 +49,40 @@ const WORKER_PTY_ID = 'pty_stub_1'
 const DIALOG_SCREEN = ['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc to cancel']
 
 type PromptDecision = ClaudePermissionVerdict
+
+const COORDINATOR_PROOF = 'coordinator-launch-secret'
+
+// The coordinator chat's identity as the session resolver proves it; this rig runs no chat host.
+vi.mock('../../../rpc/orchestration/callers/orchestration-session-caller', async (load) => {
+  const real = await load<typeof SessionCallerModule>()
+  return {
+    ...real,
+    resolveOrchestrationSessionCaller: async (
+      ...args: Parameters<typeof real.resolveOrchestrationSessionCaller>
+    ) => {
+      const [, request] = args
+      const evidence = request.orchestrationCompatibilityEvidence
+      const sessionId = '11111111-1111-4111-8111-111111111111'
+      if (evidence?.agentSessionId !== sessionId) {
+        return real.resolveOrchestrationSessionCaller(...args)
+      }
+      return {
+        request: { ...request, orchestrationCompatibilityEvidence: { agentSessionId: sessionId } },
+        caller: {
+          address: `orca_session_id:${sessionId}`,
+          terminalHandle: null,
+          paneKey: null,
+          orcaSessionId: sessionId,
+          sessionId,
+          workspaceId: 'repo::/w',
+          ...(evidence.agentSessionProof === 'coordinator-launch-secret'
+            ? { launchProven: true }
+            : {})
+        }
+      }
+    }
+  }
+})
 
 const cleanups: (() => Promise<void> | void)[] = []
 
@@ -509,6 +544,10 @@ describe('remote-owned worker approval cards across real E2EE pairing', () => {
         authToken: '',
         method: 'orchestration.approvalAnswer',
         orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION,
+        orchestrationCompatibilityEvidence: {
+          agentSessionId: CHAT_SESSION_ID,
+          agentSessionProof: COORDINATOR_PROOF
+        },
         params: {
           dispatch: rig.remoteDispatch.id,
           prompt: first.approvalId,
@@ -558,6 +597,10 @@ describe('remote-owned worker approval cards across real E2EE pairing', () => {
         authToken: '',
         method: 'orchestration.approvalAnswer',
         orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION,
+        orchestrationCompatibilityEvidence: {
+          agentSessionId: CHAT_SESSION_ID,
+          agentSessionProof: COORDINATOR_PROOF
+        },
         params: {
           dispatch: rig.remoteDispatch.id,
           prompt: second.approvalId,
