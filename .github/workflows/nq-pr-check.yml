@@ -62,15 +62,21 @@ jobs:
           patches=("$PWD"/.nq/patches/*.patch)
           mac_patches=("$PWD"/.nq/patches/mac/*.patch)
           tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
-          git init -q src && cd src
-          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
-          # `git am --abort` writes a reflog entry, so it needs an identity too; without one a failed
-          # apply on main left .git/rebase-apply behind and the release check failed with it.
-          git config user.name nq-check
-          git config user.email nq-check@users.noreply.github.com
           failed=0
           for ref in main "refs/tags/$tag"; do
-            git fetch -q --filter=blob:none --depth=50 upstream "$ref"
+            # A fresh clone per ref, fetched as the sync fetches it: main partial and shallow, the
+            # release whole at depth 1 like its build. A partial clone fetches missing blobs on
+            # demand, so a 3-way apply that only works with main's blobs would pass here and fail there.
+            rm -rf src && git init -q src && cd src
+            git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+            # `git am --abort` writes a reflog entry, so it needs an identity too.
+            git config user.name nq-check
+            git config user.email nq-check@users.noreply.github.com
+            if [ "$ref" = main ]; then
+              git fetch -q --filter=blob:none --depth=50 upstream "$ref"
+            else
+              git fetch -q --depth=1 upstream "$ref"
+            fi
             git checkout -q --detach FETCH_HEAD
             if git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${patches[@]}"; then
               echo "${#patches[@]} patches apply on upstream ${ref#refs/tags/} ($(git rev-parse --short FETCH_HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -89,6 +95,7 @@ jobs:
               git am --abort
               failed=1
             fi
+            cd ..
           done
           exit "$failed"
       # src/ is now the latest upstream release with every patch on it.
