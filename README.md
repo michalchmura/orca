@@ -15,14 +15,15 @@ Upstream states are as of 2026-12-20.
 | When a plugin hook set to deny on error fails, the refusal you see is one short line instead of a stack trace with the host's file paths. | Both | [0002](patches/0002-fix-plugins-keep-a-fail-closed-hook-s-reason-short-a.patch) | [`05aa634`](https://github.com/michalchmura/orca/commit/05aa634536fc40a5b16551e63793e359e301a8e3) | None |
 | `orca plugin open` on a server prints a single-use link that opens the plugin's panel in a browser tab on your paired desktop ([details](#server-plugin-panels-on-the-desktop)). | Server | [0003](patches/0003-feat-orcad-open-a-server-plugin-s-panel-in-a-paired-.patch) | [#8](https://github.com/michalchmura/orca/pull/8) | Issues [#52269](https://github.com/stablyai/orca/issues/52269) and [#30852](https://github.com/stablyai/orca/issues/30852), both open |
 | You can answer a bot's Needs you ask with buttons in its chat row, when it has one decision and a single pick. | Mac app | [0004](patches/0004-feat-bots-answer-a-Needs-you-ask-from-its-chat-row.patch) | [#10](https://github.com/michalchmura/orca/pull/10) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open; PR [#74338](https://github.com/stablyai/orca/pull/74338), open |
-| `orca bot avatar --bot <id> --environment <server> --json` prints a bot's avatar: its kind, reference, revision and uploaded image. It only reads, and works with paired servers that run official Orca. | Both | [0005](patches/0005-feat-cli-read-a-bot-s-avatar-with-orca-bot-avatar.patch) | [#20](https://github.com/michalchmura/orca/pull/20) | Issue [#53278](https://github.com/stablyai/orca/issues/53278), open; PR [#75000](https://github.com/stablyai/orca/pull/75000), open |
+| `orca bot avatar --bot <id> --environment <server> --json` prints a bot's avatar: its kind, reference, revision and uploaded image. It only reads, and works with paired servers that run official Orca. It checks the image against its reference, and fails with `bot_avatar_unavailable` when the server cannot read an uploaded picture. | Both | [0005](patches/0005-feat-cli-read-a-bot-s-avatar-with-orca-bot-avatar.patch) | [#20](https://github.com/michalchmura/orca/pull/20) | Issue [#53278](https://github.com/stablyai/orca/issues/53278), open; PR [#75000](https://github.com/stablyai/orca/pull/75000), open |
 | While a workspace or bot of a paired server has the focus, a plugin's sidebar panel shows that server's own copy of the plugin, in Orca's window. Its file editors open in the main area. Plugins opt in; `michalchmura.ensemble` does ([details](#server-plugin-panels-in-the-window)). | Both | [0006](patches/0006-feat-plugins-show-a-paired-server-s-plugin-panel-in-.patch) | [#23](https://github.com/michalchmura/orca/pull/23) | Issue [#52269](https://github.com/stablyai/orca/issues/52269), open |
 | The Needs you row takes your own answer next to the options: typed text, plus images by paste, drop or the file picker. They go to the bot's server as files it can open. Questions without options get the same field. The draft stays with its question, also after a failed send or a restart. | Mac app | [0007](patches/0007-feat-bots-take-typed-text-and-images-as-a-Needs-you-.patch) | [#25](https://github.com/michalchmura/orca/pull/25) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open |
-| A plugin can add a full page to Orca: its own icon in the left app rail, opening over the whole main area. Nothing there today is replaced. The command palette and `orca plugin open` open it too, also with the rail off. Official Orca loads the same plugin without the page ([details](#plugin-pages)). | Both | [0008](patches/0008-feat-plugins-let-a-plugin-add-a-full-page-to-the-app.patch) | [#26](https://github.com/michalchmura/orca/pull/26) | Issues [#66337](https://github.com/stablyai/orca/issues/66337), [#42080](https://github.com/stablyai/orca/issues/42080) and [#12531](https://github.com/stablyai/orca/issues/12531), open; PRs [#36360](https://github.com/stablyai/orca/pull/36360) and [#42085](https://github.com/stablyai/orca/pull/42085) by others, open |
+| A plugin can add a full page to Orca: its own icon in the left app rail, opening over the whole main area. Nothing there today is replaced. The command palette and `orca plugin open` open it too, also with the rail off. Official Orca loads the same plugin without the page ([details](#plugin-pages)). | Both | [0008](patches/0008-feat-plugins-let-a-plugin-add-a-full-page-to-the-app.patch) | [#26](https://github.com/michalchmura/orca/pull/26) | Issues [#66337](https://github.com/stablyai/orca/issues/66337), [#42080](https://github.com/stablyai/orca/issues/42080) and [#12531](https://github.com/stablyai/orca/issues/12531), open; PR [#75151](https://github.com/stablyai/orca/pull/75151), open; PRs [#36360](https://github.com/stablyai/orca/pull/36360) and [#42085](https://github.com/stablyai/orca/pull/42085) by others, open |
 | `orca agent read --json` gives every entry an id, a time and who wrote it: a human, the bot, another agent, or Orca itself ([details](#reading-and-opening-messages)). | Both | [0009](patches/0009-feat-cli-expose-per-message-id-timestamp-and-authorT.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | PR [#70590](https://github.com/stablyai/orca/pull/70590), open (this is a port of it) |
 | The plugin call `workspace.open` can open one chat at one message, also a closed chat and a chat on a paired server. It says when the message is gone ([details](#reading-and-opening-messages)). | Mac app | [0010](patches/0010-feat-plugins-open-a-chat-at-a-message-with-workspace.patch) | [#28](https://github.com/michalchmura/orca/pull/28) | Issue [#72818](https://github.com/stablyai/orca/issues/72818), open; PR [#75139](https://github.com/stablyai/orca/pull/75139), open |
 | `orca agent read --messages` leaves out tool calls, and `--before` reads older pages, back to the chat's latest `/clear`. `typedInOrca` marks the messages Orca recorded its user typing. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0011](patches/0011-feat-agent-page-agent-read-back-leave-out-tool-calls.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | Issue [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, pages with `--cursor` |
 | `orca orchestration send --file` also works with `--chat new`, so a new chat with a bot starts with your images. `--no-reply` lets a plugin or script mail a bot on a paired server with `--on`, with files. A server without this patch refuses the whole message ([details](#sending-files-to-a-bot)). | Both | [0012](patches/0012-feat-orchestration-send-files-with-a-new-chat-and-to.patch) | [#32](https://github.com/michalchmura/orca/pull/32) | Issues [#60436](https://github.com/stablyai/orca/issues/60436) and [#57079](https://github.com/stablyai/orca/issues/57079), open; PRs [#60557](https://github.com/stablyai/orca/pull/60557) and [#51348](https://github.com/stablyai/orca/pull/51348) by others, open, refuse `--chat new` |
+| `orca bot set --bot <name> --claude-account <account>` keeps one bot and all its workers on one saved Claude account, whatever the server selects. If that account is gone, signed out or at its limit, they stop with a message and use no other ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch) | [#33](https://github.com/michalchmura/orca/pull/33) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -85,8 +86,10 @@ group makes runs queue instead of overlapping.
    and pushes `nq/main`.
 3. **build** (x64 and arm64, on GitHub-hosted runners): checks out the upstream tag, runs
    `git am --3way patches/*.patch`, then `pnpm tc:node` and the tests the patches touch. It builds
-   the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs two smokes: upstream's
-   start/pair/terminal smoke and `scripts/nq-plugin-smoke.mjs`. The plugin smoke fails on stock
+   the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs three smokes: upstream's
+   start/pair/terminal smoke, `scripts/nq-plugin-smoke.mjs` and `scripts/nq-claude-account-smoke.mjs`.
+   The last gives one bot an account and checks which account every launched Claude gets, with a stub
+   Claude and made-up accounts. The plugin smoke fails on stock
    orcad with "Plugin service is not available on this runtime". It then loads a fixture plugin
    and drives the panel gateway over HTTP: single-use link, same-origin POST, path cookie,
    sandboxed frame, and a bridge call that reaches the plugin's worker.
@@ -313,15 +316,17 @@ Patch 0008. A plugin declares its pages in `orca-pages.json`, next to `orca-plug
 An entry has the shape and rules of one in `contributes.panels`. Its `id` must differ from the
 plugin's panel ids. The plugin needs manifest format 2 with `sandboxed-ui` or `trusted-worker`,
 because only then does its approval always cover the page's code. It is a file of its own because
-official Orca refuses a manifest with a field it does not know, but ignores a file it does not know. So `engines.orca` stays as it is. A page that breaks a rule is left out and the plugin still
-loads; `orca plugin validate` says why. The patch brings a sample, `examples/plugins/hello-page`.
+official Orca refuses a manifest with a field it does not know, but ignores a file it does not know.
+So `engines.orca` stays as it is. A page that breaks a rule, or whose file is missing or named in
+another case, is left out and the plugin still loads; `orca plugin validate` says why. The patch
+brings a sample, `examples/plugins/hello-page`.
 
 | | |
 | --- | --- |
 | Where it opens | In the main window, over everything right of the rail and above the status bar. Orca draws the title above it. Workspaces brings back what was open. |
-| Ways in | Its icon in the rail, its name in the command palette, and `orca plugin open <plugin-key> --panel <page id>`. On a short rail, plugin pages fold into More before any of Orca's own. |
+| Ways in | Its icon in the rail, its name in the command palette, and `orca plugin open <plugin-key> --panel <page id>`. On a short rail, plugin pages fold into More before any of Orca's own. A page named like one of Orca's own entries also shows its plugin's key. `orca plugin shot` takes a page only while Orca shows it. |
 | What it may do | What a panel of that plugin may do: same frame, permissions and API. |
-| Updates | An update that adds a page asks for approval once, as for a new panel. The installed version keeps running until then. A plugin approved on an Orca without pages keeps running when that Orca gains them, and its page appears: the approval covered these exact files. |
+| Updates | An update that adds a page, or turns a panel into one, asks for approval once, as for a new panel. The installed version keeps running until then. A plugin approved on an Orca without pages keeps running when that Orca gains them, and its page appears: the approval covered these exact files. |
 | The plugin goes away | Turned off or removed: Orca goes back to the view before the page. Crashed: the page reloads by itself, and after three crashes in a minute it shows an error until you open it again. |
 | While you work elsewhere | With `"whenHidden": "keep"` the page stays loaded. It gets no event when it is hidden or shown again. |
 
@@ -357,7 +362,9 @@ page. An older client sees only extra fields.
 
 A plugin worker opens a chat with
 `orca.host.call('workspace.open', { workspaceId, sessionId, messageId })`. The answer's `message` is
-`shown`, `not_found`, or `unknown` when Orca was still loading the history. This needs the desktop
+`shown` once the message is on screen, `not_found`, or `unknown` when Orca could not tell in time. It is
+also `unknown` when another Orca window holds a bot's chat: that window jumps to the message and does not
+report back. The call can take 45 seconds. This needs the desktop
 app; the server does not need patch 0010. Official Orca refuses the new fields with `invalid_params`.
 The patch calls itself host API 1.11, and official Orca may give that number to something else, so
 check for the error, not the number.
@@ -391,6 +398,67 @@ every six hours and takes files that are older than one hour.
 **Mixed versions.** With `--on`, both this computer and the server need the patch for `--chat new` and
 `--no-reply`. An unpatched server gives `server_mail_unsupported` and nothing is sent. An Orca that is too
 old for any files used to get the text without them; now that send is refused too.
+
+## A Claude account for one bot
+
+Patch 0013. It does nothing until a bot is given an account. Run these on the computer the bot runs on:
+
+```sh
+orca account list --agent claude                                # the saved accounts
+orca bot set --bot Azoreanian --claude-account me@example.com   # an id, email or label
+orca bot set --bot Azoreanian --claude-account system           # that computer's own sign-in
+orca bot set --bot Azoreanian --claude-account none             # follow the selected account again
+orca bot list                                                   # shows "Claude account:" per bot
+```
+
+It never changes the selected account or another bot, and `orca account select` does not move the bot.
+Teammates of a shared bot neither see nor change it. An account that is not signed in is refused.
+
+**What runs on it:** the bot's chats, its automation runs, the workers it starts in any worktree or
+project, the workers those start, and agents it starts with `orca agent launch` or
+`orca worktree create --agent claude`. A follow-up keeps a worker on its bot's account, whoever sends
+it. Chats and terminals you open yourself in the bot's home, or in a worktree the bot created, use it
+too. Only Claude is affected; its Codex agents are not.
+
+**When a change takes effect**
+
+| | Moves |
+| --- | --- |
+| New chats, workers and automation runs | At once. |
+| Open chats and existing workers | With the next message they get after finishing their work, background tasks included. A working agent is never stopped. A message sent while it works is still handled on the old account. A server restart in between changes nothing. |
+| Terminals that are already open | Not at all. Open a new one. |
+
+The conversation continues on the new account, because the saved accounts of a computer share their
+history folder. If a chat's history cannot be read there, the chat refuses with "This chat's history is
+in another Claude account". Start a new chat, or set the old account again.
+
+**When the account cannot run.** Removed or signed out: every start is refused with "This bot runs only
+on its own Claude account, which is signed out or was removed", and nothing retries by itself. At its
+limit: the chat shows the usual limit notice and waits for the reset. Automatic account switching
+neither moves the bot nor changes the selected account because of it.
+
+**Refused, because the account could not be kept**
+
+- A Claude worker in a terminal, and a Claude terminal the bot opens in a workspace that is not its own.
+  Chats there work. `claude` typed in a plain terminal the bot opened does use its account.
+- A Claude worker on another server (`worker-start --on`): the account is saved on this computer.
+- Claude in WSL.
+
+**Not covered**
+
+- Agents a bot starts on another server with `--environment`. They use that server's account.
+- Agents a bot started without a task, in a worktree it did not create, before any bot had an account.
+  Its workers from before do move.
+- An API key or gateway set in the shell or in Orca's agent settings wins over every saved account, as
+  it always does.
+- If you delete the bot, its workers follow the selected account again.
+- Automatic switching can still pick the same account for the rest of the computer.
+
+**Official Orca.** An official Mac app works with such a server and shows the refusal text. An official
+server opens the bot normally but ignores the account and forgets it, so after going back to a fork
+server, set it again.
+
+`worker-start --account`, which stablyai/orca#59965 adds, is not part of this patch.
 
 ## Server plugin panels on the desktop
 
