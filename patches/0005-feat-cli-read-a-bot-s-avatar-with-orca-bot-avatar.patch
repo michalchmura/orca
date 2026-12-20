@@ -1,0 +1,234 @@
+From 17119e9c394e4b443c923f714cc5491520c9e458 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 09:18:41 +0000
+Subject: [PATCH] feat(cli): read a bot's avatar with orca bot avatar
+
+Scripts and plugins could list bots but not show their pictures: the avatar
+is stored on the bot's own host, and nothing in the CLI reads it. `orca bot
+avatar` reads it through the existing bots.list and bots.avatar.read calls,
+so it also works for a paired server that is already released.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/site/content/docs/cli/reference.mdx |  3 ++
+ src/cli/bots/bot-avatar.test.ts          | 59 ++++++++++++++++++++++++
+ src/cli/bots/bot-avatar.ts               | 58 +++++++++++++++++++++++
+ src/cli/bots/bot-handler-groups.ts       |  5 ++
+ src/cli/specs/bot-avatar.ts              | 16 +++++++
+ src/cli/specs/bot.ts                     |  2 +
+ 6 files changed, 143 insertions(+)
+ create mode 100644 src/cli/bots/bot-avatar.test.ts
+ create mode 100644 src/cli/bots/bot-avatar.ts
+ create mode 100644 src/cli/specs/bot-avatar.ts
+
+diff --git a/docs/site/content/docs/cli/reference.mdx b/docs/site/content/docs/cli/reference.mdx
+index cce87708414..5579369c627 100644
+--- a/docs/site/content/docs/cli/reference.mdx
++++ b/docs/site/content/docs/cli/reference.mdx
+@@ -313,6 +313,7 @@ Bot commands run against the host selected by the current runtime. See [Bots qui
+ 
+ ```bash
+ orca bot list --json
++orca bot avatar --bot <name-or-id> --environment <server> --json
+ orca bot set --bot <name> --model <provider/model-id> --effort high --json
+ orca bot chats --bot <name> --json
+ orca bot chats open <chat-id> --bot <name> --json
+@@ -320,6 +321,8 @@ orca bot chats open <chat-id> --bot <name> --json
+ 
+ `orca bot set` changes an existing bot's model, reasoning effort, or both. Omit a flag to keep its current value; pass `--model`, `--effort`, or both. On hosts that sync bot settings to open chats, chats using the bot's defaults pick up the change on their next turn.
+ 
++`orca bot avatar` reads a bot's avatar without changing it, also from a paired server. The result has `kind` (`upload`, `mascot`, `emoji` or `none`), `avatar` (the stored reference, such as `mascot:D1`), `avatarColor`, `avatarOutfit`, `revision` and `image`. `image` is `{ mimeType, base64 }` for an uploaded picture and `null` otherwise, because Orca draws mascots, emoji and initials itself. `revision` changes when the picture, color or outfit does, so it can key a cache.
++
+ ## Chats
+ 
+ ```bash
+diff --git a/src/cli/bots/bot-avatar.test.ts b/src/cli/bots/bot-avatar.test.ts
+new file mode 100644
+index 00000000000..ba56c3b1aac
+--- /dev/null
++++ b/src/cli/bots/bot-avatar.test.ts
+@@ -0,0 +1,59 @@
++import { afterEach, beforeEach, expect, it, vi } from 'vitest'
++import type { HandlerContext } from '../dispatch/dispatch'
++import { BOT_AVATAR_HANDLERS } from './bot-avatar'
++
++const PNG = 'iVBORw0KGgoAAAANSUhEUg=='
++const UPLOADED = { id: 'bot:a', name: 'Fixture', avatar: 'upload:aaaa' }
++
++let output: ReturnType<typeof vi.spyOn>
++beforeEach(() => {
++  output = vi.spyOn(console, 'log').mockImplementation(() => {})
++})
++afterEach(() => output.mockRestore())
++
++async function readAvatar(bot: object, read: object) {
++  const client = {
++    call: async (method: string) => ({
++      id: 'request',
++      ok: true,
++      result: method === 'bots.list' ? { bots: [bot] } : read,
++      _meta: { runtimeId: 'host' }
++    })
++  }
++  const flags = new Map([['bot', 'bot:a']])
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the handler reads only these fields.
++  const context = { flags, client, json: true } as unknown as HandlerContext
++  await BOT_AVATAR_HANDLERS['bot avatar'](context)
++  return JSON.parse(output.mock.lastCall![0]).result
++}
++
++it('never pairs image bytes with the label of another picture', async () => {
++  await expect(readAvatar(UPLOADED, { png: PNG, avatar: 'upload:bbbb' })).rejects.toMatchObject({
++    code: 'bot_avatar_changed'
++  })
++  await expect(
++    readAvatar({ ...UPLOADED, avatar: 'mascot:D1' }, { png: PNG, avatar: 'upload:bbbb' })
++  ).rejects.toMatchObject({ code: 'bot_avatar_changed' })
++  expect(await readAvatar(UPLOADED, { png: PNG, avatar: 'upload:aaaa' })).toMatchObject({
++    kind: 'upload',
++    avatar: 'upload:aaaa',
++    image: { mimeType: 'image/png', base64: PNG }
++  })
++})
++
++it('reads a host too old to send a label or revision', async () => {
++  expect(await readAvatar(UPLOADED, { png: PNG })).toMatchObject({
++    avatar: 'upload:aaaa',
++    image: { mimeType: 'image/png', base64: PNG }
++  })
++})
++
++it('changes the revision with the color, which keeps the same avatar reference', async () => {
++  const mascot = { ...UPLOADED, avatar: 'mascot:D1' }
++  const read = { png: null, avatar: null }
++  const plain = await readAvatar(mascot, read)
++  const recolored = await readAvatar({ ...mascot, avatarColor: '#c9b8e8' }, read)
++  expect(plain).toMatchObject({ kind: 'mascot', avatar: 'mascot:D1', image: null })
++  expect(recolored.avatar).toBe('mascot:D1')
++  expect(recolored.revision).not.toBe(plain.revision)
++})
+diff --git a/src/cli/bots/bot-avatar.ts b/src/cli/bots/bot-avatar.ts
+new file mode 100644
+index 00000000000..db3f47ed163
+--- /dev/null
++++ b/src/cli/bots/bot-avatar.ts
+@@ -0,0 +1,58 @@
++import { createHash } from 'node:crypto'
++import { isUploadAvatar, parseBotAvatar } from '../../shared/bot-avatar'
++import { detectImageFileSignature } from '../../shared/file-content/image-file-signature'
++import { getRequiredStringFlag } from '../arguments/flags'
++import type { CommandHandler } from '../dispatch/dispatch'
++import { printResult } from '../output/command-result-output'
++import { formatBase64PayloadByteCount } from '../screenshots/base64-payload-byte-count'
++import { RuntimeClientError } from '../runtime/connection/types'
++import { callBots, findBot } from './bot'
++
++type BotAvatarImage = { mimeType: string; base64: string }
++
++function avatarImage(png: string): BotAvatarImage {
++  const type = detectImageFileSignature(Buffer.from(png, 'base64'))
++  if (!type) {
++    throw new RuntimeClientError('bot_avatar_invalid', "The bot's picture is not an image")
++  }
++  return { mimeType: type.mimeType, base64: png }
++}
++
++export const BOT_AVATAR_HANDLERS: Record<string, CommandHandler> = {
++  'bot avatar': async ({ flags, client, json }) => {
++    const bot = await findBot(client, getRequiredStringFlag(flags, 'bot'))
++    const read = await callBots<{ png: string | null; avatar?: string | null }>(
++      client,
++      'bots.avatar.read',
++      { botId: bot.id }
++    )
++    const { png, avatar: readLabel } = read.result
++    // Older hosts send no label to check the bytes against.
++    if (readLabel !== undefined && readLabel !== (isUploadAvatar(bot.avatar) ? bot.avatar : null)) {
++      throw new RuntimeClientError(
++        'bot_avatar_changed',
++        `${bot.name}'s picture changed while it was being read. Run the command again.`
++      )
++    }
++    const look = [bot.avatar, bot.avatarColor ?? null, bot.avatarOutfit ?? null] as const
++    const [avatar, avatarColor, avatarOutfit] = look
++    const result = {
++      botId: bot.id,
++      kind: parseBotAvatar(avatar)?.kind ?? 'none',
++      avatar,
++      avatarColor,
++      avatarOutfit,
++      // Not the host's write counter: that one is absent on older hosts.
++      revision: createHash('sha256').update(JSON.stringify(look)).digest('hex').slice(0, 16),
++      image: png === null ? null : avatarImage(png)
++    }
++    printResult({ ...read, result }, json, ({ kind, image }) =>
++      [
++        `${bot.name}: ${avatar ?? 'no avatar'} (${kind})`,
++        image
++          ? `${image.mimeType}, ${formatBase64PayloadByteCount(image.base64)}. Use --json for the image.`
++          : 'No image.'
++      ].join('\n')
++    )
++  }
++}
+diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
+index 4fc1f5f1065..13eda6d206f 100644
+--- a/src/cli/bots/bot-handler-groups.ts
++++ b/src/cli/bots/bot-handler-groups.ts
+@@ -13,6 +13,11 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
+     ],
+     load: async () => (await import('./bot.js')).BOT_HANDLERS
+   },
++  {
++    name: 'bot-avatar',
++    keys: ['bot avatar'],
++    load: async () => (await import('./bot-avatar.js')).BOT_AVATAR_HANDLERS
++  },
+   {
+     name: 'bot-create',
+     keys: ['bot create'],
+diff --git a/src/cli/specs/bot-avatar.ts b/src/cli/specs/bot-avatar.ts
+new file mode 100644
+index 00000000000..cb330c2fbe0
+--- /dev/null
++++ b/src/cli/specs/bot-avatar.ts
+@@ -0,0 +1,16 @@
++import { CLI_GLOBAL_FLAGS as GLOBAL_FLAGS } from '../../shared/cli/cli-argument-boundary'
++import type { CommandSpec } from '../discovery/command-spec'
++
++export const BOT_AVATAR_SPEC: CommandSpec = {
++  path: ['bot', 'avatar'],
++  summary: "Read a bot's avatar: its kind, reference, revision and uploaded image",
++  usage: 'orca bot avatar --bot <name-or-id> [--environment <server>] [--json]',
++  allowedFlags: [...GLOBAL_FLAGS, 'bot'],
++  notes: [
++    'Read-only. The bot is looked up on one host: this computer, or the paired server --environment names. Two hosts can have bots with the same name.',
++    '--json prints botId, kind (upload, mascot, emoji or none), avatar (the stored reference, such as upload:<version> or mascot:<id>), avatarColor, avatarOutfit, revision and image.',
++    'image is {mimeType, base64} for an uploaded picture and null otherwise: Orca draws mascots, emoji and initials itself.',
++    'revision changes when the picture, color or outfit does, so it can key a cache.'
++  ],
++  examples: ['orca bot avatar --bot ranger --environment my-server --json']
++}
+diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
+index 9cdcf694415..98c13631b4b 100644
+--- a/src/cli/specs/bot.ts
++++ b/src/cli/specs/bot.ts
+@@ -5,6 +5,7 @@ import {
+ } from '../../shared/connector-action-contract'
+ import type { CommandSpec } from '../discovery/command-spec'
+ import { CLI_GLOBAL_FLAGS as GLOBAL_FLAGS } from '../../shared/cli/cli-argument-boundary'
++import { BOT_AVATAR_SPEC } from './bot-avatar'
+ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
+ 
+ const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<name>.']
+@@ -53,6 +54,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
+       "It also lists paired servers' bots (`--on <server>`) and, on a paired server, its connected paired computers with the bots each lets this Orca ask (`--on-client <computer>`)."
+     ]
+   },
++  BOT_AVATAR_SPEC,
+   {
+     path: ['bot', 'set'],
+     summary:
+-- 
+2.43.0
+
