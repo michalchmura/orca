@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron'
 import type { KeybindingFileSnapshot } from '../../shared/keybindings/types'
 import { refreshGrabShortcutPolicies } from '../browser/guest-lifecycle/input/shortcuts/browser-guest-grab-shortcuts'
+import { registerAppVisibilityShortcut } from '../window/activation/app-visibility-shortcut'
 import { rebuildAppMenu } from '../menu/register-app-menu'
 
 export function broadcastKeybindingsChanged(snapshot: KeybindingFileSnapshot): void {
@@ -19,6 +20,11 @@ export function broadcastKeybindingsChanged(snapshot: KeybindingFileSnapshot): v
     refreshGrabShortcutPolicies()
   } catch (error) {
     console.error('[keybindings] Failed to refresh grab shortcut policies:', error)
+  }
+  try {
+    registerAppVisibilityShortcut()
+  } catch (error) {
+    console.error('[keybindings] Failed to register the show/hide shortcut:', error)
   }
   try {
     rebuildAppMenu()

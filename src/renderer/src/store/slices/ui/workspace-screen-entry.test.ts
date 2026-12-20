@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { StoreApi } from 'zustand/vanilla'
+import { makeCreatedAgentWorktree } from '@/lib/workspace/activation/worktree-activation-created-agent.test-fixture'
+import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
+import type { AppState } from '../../types'
+import { makeStructuredChatTab } from '../tabs/tab-group.test-fixture'
+import { createUIStore } from './ui-slice-test-harness'
+import {
+  setWorktreeNavActivator,
+  setWorktreeNavScreenHooks,
+  setWorktreeNavViewActivator
+} from './workspace-navigation-history'
+import type { WorkspaceScreenEntry } from './workspace-screen-entry'
+
+const restored = vi.fn<(entry: WorkspaceScreenEntry) => void>()
+let store: StoreApi<AppState>
+
+function screen(
+  worktreeId: string,
+  tabId: string | null,
+  layout: Partial<WorkspaceScreenEntry> = {}
+): WorkspaceScreenEntry {
+  return {
+    kind: 'workspace-screen',
+    worktreeId,
+    hostId: null,
+    tab: tabId ? { id: tabId, contentType: 'agent-session', entityId: `chat-${tabId}` } : null,
+    otherTabs: [],
+    sidebarOpen: true,
+    sidebarBody: 'workspaces',
+    rightSidebarOpen: true,
+    rightSidebarTab: 'bot-activity',
+    botPanel: 'bot',
+    botItem: null,
+    ...layout
+  }
+}
+
+const chatTab = (worktreeId: string, id: string, entityId = `chat-${id}`): Tab =>
+  makeStructuredChatTab({ id, worktreeId, entityId })
+
+function openTabs(tabs: Record<string, string[]>): void {
+  store.setState({
+    unifiedTabsByWorktree: Object.fromEntries(
+      Object.entries(tabs).map(([worktreeId, ids]) => [
+        worktreeId,
+        ids.map((id) => chatTab(worktreeId, id))
+      ])
+    )
+  })
+}
+
+const workspaces = (...ids: string[]): AppState['worktreesByRepo'] => ({
+  r: ids.map((id) => ({ ...makeCreatedAgentWorktree(), id }))
+})
+
+const show = (entry: WorkspaceScreenEntry, landed = false): void =>
+  store.getState().recordScreenVisit(entry, landed)
+
+const steps = (): (string | null)[] =>
+  store
+    .getState()
+    .worktreeNavHistory.map((entry) =>
+      typeof entry === 'string'
+        ? entry
+        : entry.kind === 'workspace-screen'
+          ? `${entry.worktreeId}/${entry.tab?.id ?? '-'}`
+          : entry.kind
+    )
+
+beforeEach(() => {
+  store = createUIStore()
+  store.setState({
+    folderWorkspaces: [],
+    worktreesByRepo: workspaces('A', 'B')
+  })
+  openTabs({ A: ['1', '2', '3'], B: ['9'] })
+  setWorktreeNavActivator(() => true)
+  setWorktreeNavViewActivator(() => {})
+  setWorktreeNavScreenHooks({ capture: () => {}, restore: restored })
+})
+
+afterEach(() => {
+  restored.mockReset()
+  setWorktreeNavActivator(null)
+  setWorktreeNavViewActivator(null)
+  setWorktreeNavScreenHooks(null)
+})
+
+describe('workspace screens in Back/Forward history', () => {
+  it('goes back to the tab, panel and item as they were left, then forward again', () => {
+    store.getState().recordWorktreeVisit('A')
+    show(screen('A', '1'))
+    show(screen('A', '1', { botItem: 'item-84' }))
+    show(screen('A', '2'))
+    store.getState().recordWorktreeVisit('B')
+    show(screen('B', '9', { rightSidebarOpen: false }))
+    expect(steps()).toEqual(['A/1', 'A/2', 'B/9'])
+
+    store.getState().goBackWorktree()
+    store.getState().goBackWorktree()
+    expect(restored.mock.lastCall?.[0]).toEqual(screen('A', '1', { botItem: 'item-84' }))
+    store.getState().goForwardWorktree()
+    store.getState().goForwardWorktree()
+    expect(restored.mock.lastCall?.[0]).toEqual(screen('B', '9', { rightSidebarOpen: false }))
+  })
+
+  it('drops Forward when a new screen follows Back, but not when the layout changes', () => {
+    show(screen('A', '1'))
+    show(screen('A', '2'))
+    store.getState().goBackWorktree()
+    show(screen('A', '1', { sidebarOpen: false }))
+    expect(steps()).toEqual(['A/1', 'A/2'])
+    show(screen('A', '3'))
+    expect(steps()).toEqual(['A/1', 'A/3'])
+  })
+
+  it('skips closed tabs and deleted workspaces, and never stops on the screen already shown', () => {
+    show(screen('A', '1'))
+    show(screen('A', '2'))
+    show(screen('B', '9'))
+    show(screen('A', '1'))
+    openTabs({ A: ['1', '3'], B: ['9'] })
+    store.setState({ worktreesByRepo: workspaces('A') })
+    store.getState().goBackWorktree()
+    expect(restored).not.toHaveBeenCalled()
+    expect(store.getState().worktreeNavHistoryIndex).toBe(3)
+  })
+
+  it('keeps a screen whose tabs a paired server has not sent yet', () => {
+    show(screen('B', '9'))
+    show(screen('A', '1'))
+    openTabs({ A: ['1'] })
+    store.getState().goBackWorktree()
+    expect(restored.mock.lastCall?.[0]).toEqual(screen('B', '9'))
+  })
+
+  it('finds a chat whose tab got a new id', () => {
+    show(screen('A', '1'))
+    show(screen('B', '9'))
+    store.setState({ unifiedTabsByWorktree: { A: [chatTab('A', 'new', 'chat-1')] } })
+    store.getState().goBackWorktree()
+    expect(restored).toHaveBeenCalledOnce()
+  })
+
+  it('treats the neighbour shown after closing a tab as the same step', () => {
+    show(screen('A', '1'))
+    show(screen('A', '2'))
+    openTabs({ A: ['1', '3'], B: ['9'] })
+    show(screen('A', '3'))
+    expect(steps()).toEqual(['A/1', 'A/3'])
+  })
+
+  it('ignores focus moving between visible splits', () => {
+    const second = { id: '2', contentType: 'agent-session', entityId: 'chat-2' } as const
+    const first = { id: '1', contentType: 'agent-session', entityId: 'chat-1' } as const
+    show(screen('A', '1', { otherTabs: [second] }))
+    show(screen('A', '2', { otherTabs: [first] }))
+    expect(steps()).toEqual(['A/2'])
+  })
+
+  it('keeps Forward when Back lands on a split that was closed meanwhile', () => {
+    const second = { id: '2', contentType: 'agent-session', entityId: 'chat-2' } as const
+    show(screen('A', '1', { otherTabs: [second] }))
+    show(screen('A', '3'))
+    store.getState().goBackWorktree()
+    show(screen('A', '1'), true)
+    expect(steps()).toEqual(['A/1', 'A/3'])
+    store.getState().goForwardWorktree()
+    expect(restored.mock.lastCall?.[0]).toEqual(screen('A', '3'))
+  })
+
+  it('steps back when a page over the workspace closes, keeping it ahead', () => {
+    show(screen('A', '1'))
+    store.getState().recordViewVisit({ kind: 'page', view: 'mobile', pluginPage: null })
+    show(screen('A', '1'))
+    expect(steps()).toEqual(['A/1', 'page'])
+    expect(store.getState().worktreeNavHistoryIndex).toBe(0)
+  })
+
+  it('keeps the open item while the bot list is still loading after a restart', () => {
+    show(screen('A', '1', { botItem: 'item-84' }))
+    show(screen('A', '1', { botPanel: null, sidebarOpen: false }))
+    expect(store.getState().worktreeNavHistory).toEqual([
+      screen('A', '1', { botItem: 'item-84', sidebarOpen: false })
+    ])
+  })
+
+  it('replaces the empty screen a workspace shows before its first tab', () => {
+    show(screen('A', null))
+    show(screen('A', '1'))
+    expect(steps()).toEqual(['A/1'])
+  })
+
+  it('brings the saved history back only into a session that has none of its own', () => {
+    const saved = { worktreeNavHistory: [screen('A', '1'), 'B'], worktreeNavHistoryIndex: 1 }
+    store.getState().hydrateNavHistory(saved)
+    expect(steps()).toEqual(['A/1', 'B'])
+    store.getState().hydrateNavHistory({ worktreeNavHistory: ['A'], worktreeNavHistoryIndex: 0 })
+    expect(steps()).toEqual(['A/1', 'B'])
+  })
+
+  it('stays limited to 50 steps', () => {
+    for (let visit = 0; visit < 60; visit++) {
+      show(screen('A', visit % 2 ? '1' : '2'))
+    }
+    expect(steps()).toHaveLength(50)
+  })
+})

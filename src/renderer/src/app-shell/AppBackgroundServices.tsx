@@ -21,6 +21,11 @@ const WorkspacePortScanner = lazy(() =>
     default: module.WorkspacePortScanner
   }))
 )
+const WorkspaceScreenRecorderGate = lazy(() =>
+  import('../lib/workspace/screen-history/WorkspaceScreenRecorderGate').then((module) => ({
+    default: module.WorkspaceScreenRecorderGate
+  }))
+)
 // Linux and Windows never load the macOS permission prompts.
 const MacosTccPromptNoticeHost = lazy(() =>
   import('../hooks/MacosTccPromptNoticeHost').then((module) => ({
@@ -95,6 +100,11 @@ export function AppBackgroundServices(): React.JSX.Element {
       {workspaceSessionReady ? (
         <LazyBackgroundService boundaryId="app.background.workspace-port-scanner">
           <WorkspacePortScanner />
+        </LazyBackgroundService>
+      ) : null}
+      {workspaceSessionReady ? (
+        <LazyBackgroundService boundaryId="app.background.workspace-screen-recorder">
+          <WorkspaceScreenRecorderGate />
         </LazyBackgroundService>
       ) : null}
       <ActiveWorkspaceSyncGate />
