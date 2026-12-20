@@ -27,6 +27,7 @@ Upstream states are as of 2026-12-20.
 | Cmd+\` shows or hides Orca from any app. Cmd+[ and Cmd+] step back and forward through the screens you viewed, each with its tab, splits, sidebars and open bot item, also on paired servers and after a restart. All three can be changed or turned off in **Settings > Shortcuts** ([details](#shortcuts-to-get-back-to-a-screen)). | Mac app | [0014](patches/0014-feat-navigation-show-or-hide-Orca-from-any-app-and-s.patch) | [#35](https://github.com/michalchmura/orca/pull/35) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PRs [#7203](https://github.com/stablyai/orca/pull/7203), [#58599](https://github.com/stablyai/orca/pull/58599) and [#10002](https://github.com/stablyai/orca/pull/10002) by others, open |
 | `orca repo list --icons --json` adds each project's icon, ready for a web page: a picture, an emoji, one of Orca's drawings as SVG with its color, or letters. It also works for paired servers that run official Orca ([details](#project-icons-for-pages)). | Both | [0015](patches/0015-feat-cli-list-each-project-s-icon-ready-to-draw-with.patch) | [#36](https://github.com/michalchmura/orca/pull/36) | None; issue [#49255](https://github.com/stablyai/orca/issues/49255), open, asks to set icons |
 | A plugin can show a number on its own icon in the left app rail, and on the Dock icon, where it is added to Orca's own unread count. It goes away at zero and when the plugin stops ([details](#plugin-badges)). | Mac app; the rail also on Linux and Windows | [0016](patches/0016-feat-plugins-let-a-plugin-show-a-count-on-its-rail-i.patch) | [#37](https://github.com/michalchmura/orca/pull/37) | Issues [#45812](https://github.com/stablyai/orca/issues/45812) (the same call), [#49269](https://github.com/stablyai/orca/issues/49269), [#47354](https://github.com/stablyai/orca/issues/47354) and [#72211](https://github.com/stablyai/orca/issues/72211), open |
+| Cmd+[ and Cmd+] also step through what you opened inside a view: a bot's items, panel tabs and settings, Settings sections, and the tabs of Tasks, Skills and Plugins. A plugin page or panel can add its own steps ([details](#steps-inside-a-plugin-page)). | Mac app | [0017](patches/0017-feat-navigation-Back-and-Forward-step-through-what-w.patch) | [#38](https://github.com/michalchmura/orca/pull/38) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PR [#58599](https://github.com/stablyai/orca/pull/58599) by others, open, covers Settings sections |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -500,11 +501,13 @@ Back/Forward keep upstream's keys.
 focus, both sidebars, the right panel's tab and the open item of a bot. Settings, Mobile, plugin pages
 and the other pages are steps too.
 
-**What makes a step:** staying on another tab, workspace or page for 0.4 seconds. Sidebar, panel and
-item changes update the current step. Closed tabs and deleted workspaces are skipped.
+**What makes a step:** staying for 0.4 seconds on another tab, workspace or page, or on something else
+opened inside one (patch 0017): a bot's item, panel tab, settings page or connector, a Settings section,
+a tab of Tasks, Skills or Plugins, a skill, an artifact or a plugin's details. Typing, scrolling, folding
+and opening or closing a sidebar are not steps. Closed tabs and deleted workspaces are skipped.
 
-**What it does not bring back:** a split you closed or resized since, the section open in Settings, and
-an older scroll position of the same chat or file. Each tab keeps only its latest one, as before.
+**What it does not bring back:** a split you closed or resized since, a project or saved view opened
+inside Linear's tasks, and an older scroll position of the same chat or file. Each tab keeps only its latest one, as before.
 
 **Where it is stored:** the last 50 steps, in the `orca.screenHistory` entry of the app's localStorage
 on this computer. It holds ids, no titles or chat text.
@@ -552,6 +555,36 @@ the server is too old to send it. A headless server cannot shrink pictures, so t
 **Mixed versions.** Only the CLI needs the patch. An Orca CLI without it refuses `--icons` with
 `invalid_argument`; run the command without the flag then. It is a flag because pictures make the
 output much larger and may be downloaded first, and agents run the plain command often.
+
+### Steps inside a plugin page
+
+Orca cannot see what is open inside a plugin's page, so the page says so (patch 0017, host API 1.13). This
+works for HTML pages and sidebar panels, also when a paired server supplies them. Panels built from
+components do not have it.
+
+```js
+const canStep = orca.host.has('history.push') // false in official Orca: do nothing
+
+// The person opened a card:
+orca.host.call('history.push', { state: { item: 84 }, title: 'Item 84' }).catch(() => {})
+// A filter of the same view changed, so change the current step instead of adding one:
+orca.host.call('history.replace', { state: { item: 84, tab: 'log' }, title: 'Item 84' }).catch(() => {})
+
+// Back or Forward reached one of this page's steps; null is the page's first view.
+orca.on('history.restore', ({ step }) => show(step ? step.state : null))
+// Once at start: the step to show when Back, Forward or a restart opened the page, else null.
+orca.host.call('history.read').then(({ step }) => step && show(step.state))
+```
+
+- `state` is any JSON up to 2048 bytes, `title` up to 120 characters. Orca saves both in plain text on the
+  computer, so use ids, never secrets or message text.
+- Do not push while showing a restored step: that would drop Forward.
+- More than 10 pushes in 10 seconds fail with `rate_limited`, and calls from a hidden page with
+  `unavailable`. Ignore both; the page goes on.
+- A page reads and changes only its own steps. Back after its first step leaves the page.
+
+The sample plugin `examples/plugins/hello-page` in the patched source has a working
+example.
 
 ## Server plugin panels on the desktop
 
