@@ -1,4 +1,4 @@
-From cb3aa73d03b725efe7a3411243ae6d0df067b1d6 Mon Sep 17 00:00:00 2001
+From 3daa98c29d2da88841259653628312aa9e19936f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 13:47:44 +0000
 Subject: [PATCH] feat(orchestration): send files with a new chat, and to a
@@ -44,9 +44,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../messaging/bot-request-send.ts             |  11 +-
  .../messaging/bot-request-sender-notice.ts    |  11 +-
  .../messaging/peer-mail-files.ts              |  75 +++--
+ .../messaging/peer-mail-local-caller.ts       |   7 +
  .../messaging/peer-mail-no-reply.ts           |  57 ++++
  .../messaging/peer-mail-reply.ts              |   8 +
- .../orchestration/messaging/peer-mail-send.ts |  34 +-
+ .../orchestration/messaging/peer-mail-send.ts |  15 +-
  .../orchestration/messaging/send-params.ts    |   4 +-
  .../structured-agent-session-attachments.ts   |  12 +
  .../agent-session-attachments.ts              |  10 +-
@@ -56,7 +57,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../orchestration-runtime-capabilities.ts     |   5 +
  .../orchestration-peer-mail-params.ts         |  10 +-
  .../agent-session-attachment-params.ts        |   3 +-
- 37 files changed, 743 insertions(+), 131 deletions(-)
+ 38 files changed, 745 insertions(+), 117 deletions(-)
  create mode 100644 src/main/bots/bot-request-payload.ts
  create mode 100644 src/main/bots/team-share/mail-files-new-chat.test.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts
@@ -90,7 +91,7 @@ index bb4b8f4b190..845201338db 100644
        subject: getRequiredStringFlag(flags, 'subject'),
        body,
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 4845c4c89d7..9bcd11287bd 100644
+index fcfaa91eb02..b2aaf6afb49 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -5196,6 +5196,11 @@ const ORCHESTRATION_MESSAGING_AND_GATES_REFERENCE_MARKDOWN = [
@@ -1301,6 +1302,32 @@ index 260f64d9e9b..532c65f40c6 100644
 +  }
 +  return shown.data.item.chat.id
 +}
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-local-caller.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-local-caller.ts
+index ab9e2a7312f..36320a21a8a 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-local-caller.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-local-caller.ts
+@@ -2,6 +2,7 @@ import type { OrcaRuntimeService } from '../../../../orca-runtime'
+ import type { OrchestrationEntryCaller } from '../../../../orchestration/addressing/orchestration-caller-identity'
+ import type { OrchestrationCompatibilityCallerAuthority } from '../../../../orchestration/terminal-authority/orchestration-compatibility-authority'
+ import { OrchestrationError } from '../../../../orchestration/orchestration-error'
++import { noReplySender } from './peer-mail-no-reply'
+ 
+ const NOTHING_SENT = { effectsApplied: false } as const
+ 
+@@ -11,7 +12,13 @@ export function peerMailLocalCaller(args: {
+   from: string | undefined
+   orchestrationCaller: OrchestrationEntryCaller | undefined
+   attestedCaller: OrchestrationCompatibilityCallerAuthority | undefined
++  params?: { to?: string; type?: string; noReply?: boolean }
+ }): { address: string; paneKey: string | null } {
++  if (args.params?.noReply) {
++    const { to = '', type = 'status' } = args.params
++    const fromAgent = args.orchestrationCaller !== undefined
++    return noReplySender(args.runtime, { from: args.from, to, type }, fromAgent)
++  }
+   if (args.orchestrationCaller) {
+     return { address: args.orchestrationCaller.address, paneKey: null }
+   }
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts
 new file mode 100644
 index 00000000000..505ae094593
@@ -1391,7 +1418,7 @@ index 6db1c935684..ee25f32f036 100644
    const id = peerMailMessageId(args.orchestrationMutation)
    const subject = replySubject(original.subject)
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
-index ba56212dadd..0f64fb1ac8b 100644
+index ba56212dadd..eb5b2aac5cc 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
 @@ -27,7 +27,8 @@ import {
@@ -1400,22 +1427,11 @@ index ba56212dadd..0f64fb1ac8b 100644
  import type { SendRecipientWarning } from './recipient-routing'
 -import { uploadPeerMailFiles } from './peer-mail-files'
 +import { requirePeerMailFilesTaken, uploadPeerMailFiles } from './peer-mail-files'
-+import { assertNoReplyGoesOn, noReplySender, requireNoReplyTaken } from './peer-mail-no-reply'
++import { assertNoReplyGoesOn, requireNoReplyTaken } from './peer-mail-no-reply'
  import { PeerMailMessageType } from '../../../../../../shared/rpc-contract/orchestration/orchestration-peer-mail-params'
  import {
    forgetPeerQuestionOut,
-@@ -70,7 +71,9 @@ export async function sendPeerMail(args: {
-       NOTHING_SENT
-     )
-   }
--  const caller = peerMailLocalCaller({ ...args, from: params.from })
-+  const caller = params.noReply
-+    ? noReplySender(runtime, { ...params, to, type }, args.orchestrationCaller !== undefined)
-+    : peerMailLocalCaller({ ...args, from: params.from })
-   const bindGroupPeerMail = prepareGroupPeerMailBinding(
-     runtime,
-     sessionCallerOf(args.orchestrationCaller)?.sessionId
-@@ -78,6 +81,10 @@ export async function sendPeerMail(args: {
+@@ -78,6 +79,10 @@ export async function sendPeerMail(args: {
    const toBot =
      parseBotAddress(to) !== null || params.chat !== undefined || params.item !== undefined
    const server = await requirePeerMailServer(runtime, params.on, toBot, type)
@@ -1426,29 +1442,7 @@ index ba56212dadd..0f64fb1ac8b 100644
    const askers = await peerMailSendingAskers(runtime, args.orchestrationCaller, caller, {
      ...params,
      to
-@@ -89,19 +96,8 @@ export async function sendPeerMail(args: {
-     localPaneKey: caller.paneKey
-   })
-   const id = peerMailMessageId(args.orchestrationMutation)
--  // An Orca from before files keeps the words and drops the files, so they go only where they're taken.
--  const files = server.takesFiles ? params.files : undefined
--  const attachments = await uploadPeerMailFiles(runtime, server, { ...params, files })
--  const warnings: SendRecipientWarning[] =
--    params.files?.length && !server.takesFiles
--      ? [
--          {
--            code: 'files_not_sent',
--            recipient: to,
--            message: `${server.name}'s Orca needs an update to receive files, so the message went without them.`
--          }
--        ]
--      : []
-+  const attachments = await uploadPeerMailFiles(runtime, server, params)
-+  const warnings: SendRecipientWarning[] = []
-   const db = runtime.getOrchestrationDb()
-   await bindGroupPeerMail(id)
-   if (type === 'question') {
-@@ -130,7 +126,8 @@ export async function sendPeerMail(args: {
+@@ -130,7 +135,8 @@ export async function sendPeerMail(args: {
        item: params.item,
        attachments,
        sender: peerMailSender(runtime, caller.address),
@@ -1458,7 +1452,7 @@ index ba56212dadd..0f64fb1ac8b 100644
      })
      warnings.push(...held)
    } catch (error) {
-@@ -144,7 +141,9 @@ export async function sendPeerMail(args: {
+@@ -144,7 +150,9 @@ export async function sendPeerMail(args: {
      {
        message: { id, to },
        server: server.name,
@@ -1469,7 +1463,7 @@ index ba56212dadd..0f64fb1ac8b 100644
        ...(warnings.length > 0 ? { warnings } : {})
      },
      () => runtime.ensureOrchestrationPeerMailRelay(server.environmentId),
-@@ -161,6 +160,7 @@ export function withPeerMailSend<R>(
+@@ -161,6 +169,7 @@ export function withPeerMailSend<R>(
  ): (params: SendInput, ctx: RpcContext) => Promise<unknown> {
    return async (params, ctx) => {
      const { on, onClient } = params
