@@ -10,7 +10,8 @@ import {
   createPluginFrameEnvelopeHandler,
   createPluginFrameMessageHandler,
   type PluginFrameDeclarativeChannel,
-  type PluginFrameEditorChannel
+  type PluginFrameEditorChannel,
+  type PluginFrameHostOptions
 } from './plugin-frame-host'
 import {
   pluginFrameWindowOf,
@@ -33,6 +34,8 @@ export function usePluginFrameHost(options: {
   consumeHostActivation?: () => boolean
   /** Must be stable: counts the panel's host calls in flight. */
   trackHostCall?: () => () => void
+  /** Must be stable: answers the page's `history.*` calls. */
+  callHistory?: PluginFrameHostOptions['callHistory']
   onUnresponsive: () => void
   /** The guest's WebContents went away under an unchanged document (closed, crashed). */
   onGuestGone?: () => void
@@ -48,6 +51,7 @@ export function usePluginFrameHost(options: {
     declarative,
     consumeHostActivation,
     trackHostCall,
+    callHistory,
     visible = true
   } = options
   const [loadedFrameKey, setLoadedFrameKey] = useState<string | null>(null)
@@ -92,7 +96,8 @@ export function usePluginFrameHost(options: {
       editor,
       declarative,
       consumeHostActivation,
-      trackHostCall
+      trackHostCall,
+      callHistory
     }
     if (element instanceof HTMLIFrameElement) {
       const handler = createPluginFrameMessageHandler(hostOptions)
@@ -136,6 +141,7 @@ export function usePluginFrameHost(options: {
       element.removeEventListener('render-process-gone', onGone)
     }
   }, [
+    callHistory,
     consumeHostActivation,
     declarative,
     editor,

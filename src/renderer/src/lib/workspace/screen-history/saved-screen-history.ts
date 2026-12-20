@@ -20,20 +20,36 @@ const tabRef = z.object({
   entityId: z.string()
 })
 
+const savedHostId = z
+  .string()
+  .nullable()
+  .transform((id) => normalizeExecutionHostId(id))
+
+// Absent in histories saved before steps inside a view were recorded.
+const savedPlaces = z.record(z.string(), z.string().nullable()).default({})
+
 const savedEntry = z.union([
   z.string().min(1),
   z.object({
     kind: z.literal('page'),
-    view: z.enum(['settings', 'activity', 'space', 'plugins', 'mobile']),
-    pluginPage: z.string().nullable()
+    view: z.enum([
+      'settings',
+      'activity',
+      'space',
+      'plugins',
+      'mobile',
+      'tasks',
+      'skills',
+      'artifacts'
+    ]),
+    pluginPage: z.string().nullable(),
+    workspace: z.object({ id: z.string().min(1), hostId: savedHostId }).optional(),
+    places: savedPlaces
   }),
   z.object({
     kind: z.literal('workspace-screen'),
     worktreeId: z.string().min(1),
-    hostId: z
-      .string()
-      .nullable()
-      .transform((id) => normalizeExecutionHostId(id)),
+    hostId: savedHostId,
     tab: tabRef.nullable(),
     otherTabs: z.array(tabRef),
     sidebarOpen: z.boolean(),
@@ -41,7 +57,8 @@ const savedEntry = z.union([
     rightSidebarOpen: z.boolean(),
     rightSidebarTab: z.string().transform((tab) => normalizeRightSidebarRoute(tab).rightSidebarTab),
     botPanel: z.string().nullable(),
-    botItem: z.string().nullable()
+    botItem: z.string().nullable(),
+    places: savedPlaces
   })
 ])
 

@@ -13,12 +13,17 @@ const chat: WorktreeNavHistoryEntry = {
   rightSidebarOpen: true,
   rightSidebarTab: 'bot-activity',
   botPanel: 'runtime:spark/bot',
-  botItem: 'item-84'
+  botItem: 'item-84',
+  places: { 'terminal:bot-settings': null }
 }
 
 it('brings screens back after a restart', () => {
   const history = {
-    worktreeNavHistory: ['repo::/a', chat, { kind: 'page', view: 'settings', pluginPage: null }],
+    worktreeNavHistory: [
+      'repo::/a',
+      chat,
+      { kind: 'page', view: 'settings', pluginPage: null, places: {} }
+    ],
     worktreeNavHistoryIndex: 1
   } satisfies Parameters<typeof serializeScreenHistory>[0]
   expect(parseScreenHistory(serializeScreenHistory(history))).toEqual(history)
@@ -57,4 +62,11 @@ it('drops damaged entries and keeps the cursor on the entry it named', () => {
   })
   expect(parseScreenHistory('{"entries":')).toBeNull()
   expect(parseScreenHistory(null)).toBeNull()
+})
+
+it('reads a history saved before steps inside a view existed', () => {
+  const raw = '{"entries":[{"kind":"page","view":"mobile","pluginPage":null}],"index":0}'
+  expect(parseScreenHistory(raw)?.worktreeNavHistory).toEqual([
+    { kind: 'page', view: 'mobile', pluginPage: null, places: {} }
+  ])
 })

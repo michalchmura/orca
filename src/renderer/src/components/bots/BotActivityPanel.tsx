@@ -36,6 +36,7 @@ import { BotUpcomingSection } from './automations/BotUpcomingSection'
 import { useBotForWorkspace, useBotGroupForWorkspace } from './workspaces/bot-workspace'
 import { BotGroupItemsPanel } from './BotGroupItemsPanel'
 import { setBotSettingsPlace, useBotSettingsPlace } from './settings-view/bot-settings-place'
+import { useBotSettingsHistory } from './settings-view/use-bot-settings-history'
 import { BotSettingsView } from './settings-view/BotSettingsView'
 import {
   BOT_ITEM_GROUP_IDS,
@@ -113,6 +114,7 @@ function BotActivityForBot({ bot }: { bot: Bot }): React.JSX.Element {
 
 function BotActivityOrSettings({ bot }: { bot: Bot }): React.JSX.Element {
   const settings = useBotSettingsPlace('panel', bot.id)
+  useBotSettingsHistory('panel', bot.id, settings)
   const panel = React.useRef<HTMLDivElement | null>(null)
   if (!settings) {
     return (

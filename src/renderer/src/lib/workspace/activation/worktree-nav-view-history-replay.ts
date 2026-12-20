@@ -1,7 +1,29 @@
+import { showViewPlaces } from '@/store/navigation/view-places'
+import { pairedServerOf } from '@/components/plugins/frames/use-paired-frame'
+import {
+  isLiveEntry,
+  type WorktreeNavHistoryPageEntry
+} from '@/store/slices/ui/workspace-navigation-history'
 import { setPluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 import { useAppStore } from '@/store/index'
 import { nextGitHubItemOpenAct } from '@/lib/work-items/github/github-item-open-act'
 import type { WorktreeNavHistoryViewEntry } from '@/store/slices/ui/workspace-navigation-history'
+
+/** A paired server's copy of a page shows only while one of that server's workspaces is behind it;
+ *  false while that server has not listed the workspace. */
+export function selectPageWorkspace(workspace: WorktreeNavHistoryPageEntry['workspace']): boolean {
+  const state = useAppStore.getState()
+  if (!workspace || state.activeWorktreeId === workspace.id) {
+    return true
+  }
+  if (!isLiveEntry(workspace.id, state)) {
+    return false
+  }
+  if (pairedServerOf(state, workspace.id) !== pairedServerOf(state, state.activeWorktreeId)) {
+    state.setActiveWorktree(workspace.id, workspace.hostId ?? undefined)
+  }
+  return true
+}
 
 // Replay via setActiveView: open*Page would mutate previousViewBefore* or duplicate history (navigateToIndex).
 export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): void {
@@ -16,8 +38,14 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
   if (typeof entry === 'object' && entry.kind === 'page') {
     if (entry.view === 'plugins') {
       setPluginPageRoute(entry.pluginPage)
+      selectPageWorkspace(entry.workspace)
     }
-    useAppStore.getState().setActiveView(entry.view)
+    if (entry.view === 'tasks') {
+      applyWorktreeNavViewEntry('tasks')
+    } else {
+      useAppStore.getState().setActiveView(entry.view)
+    }
+    showViewPlaces(entry.places)
     return
   }
   if (typeof entry === 'object' && entry.kind === 'automations-page') {

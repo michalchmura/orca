@@ -107,6 +107,12 @@ declare module 'orca' {
     "shell.openExternal": { params: { url: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" } }
     /** Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only. */
     "files.saveAs": { params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }; result: { status: "saved" | "cancelled" } }
+    /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. */
+    "history.push": { params: { state: JsonValue; title: string }; result: { ok: true } }
+    /** Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. */
+    "history.replace": { params: { state: JsonValue; title: string }; result: { ok: true } }
+    /** The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page. */
+    "history.read": { params: Record<string, never> | undefined; result: { step: { state: JsonValue; title: string } | null } }
     /** Asks the plugin's own worker to run the handler it registered with `orca.panels.handle(name)`, starting the worker if needed; resolves with what the handler returned. `unknown_method` when no handler has that name. */
     "plugin.request": { params: { name: string; input?: JsonValue; timeoutMs?: number }; result: { output: JsonValue } }
     /** The agents in the focused workspace, or in the one `workspaceId` names (rejected when no workspace has it): their terminal, title, agent kind, status, session and dispatched task. `agent.status.changed` reports each change after. `blocked` and `waiting` both mean the agent needs a person; which one appears depends on the agent. */

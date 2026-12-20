@@ -2,6 +2,7 @@ import { EDITOR_METHODS, FRAME_EVENTS, type PluginFrameTheme } from './plugin-fr
 import { PLUGIN_ERROR_CODES, PLUGIN_PROTOCOL_VERSION } from './plugin-protocol'
 import { PLUGIN_DECLARATIVE_POST_GLOBAL, PLUGIN_FRAME_TRANSPORT_GLOBAL } from './plugin-frame-guest'
 import { PLUGIN_HOST_API_MAJOR } from '../workers/plugin-host-api-major'
+import { withoutPluginHistory } from '../workers/plugin-host-api-history'
 import { PLUGIN_FRAME_FACADES_SCRIPT } from './plugin-panel-shell-facades'
 import { PLUGIN_FRAME_DOCUMENT_SCRIPT } from './plugin-panel-shell-document'
 import { CUSTOM_EDITOR_VIEW_STATE_MAX_CHARS } from './plugin-custom-editor-bridge'
@@ -44,7 +45,8 @@ type FrameTransport = 'parent' | 'guest' | 'declarative-guest'
  *  The envelope underneath is internal. `api` and `has` start from this host's table, so they work
  *  synchronously; `hello` confirms them and carries the theme. */
 function frameApiScript(surface: PluginFrameSurface, transport: FrameTransport): string {
-  const methods = pluginFrameMethodsFor(surface, transport !== 'parent')
+  const offered = pluginFrameMethodsFor(surface, transport !== 'parent')
+  const methods = transport === 'declarative-guest' ? withoutPluginHistory(offered) : offered
   const config = JSON.stringify({
     protocol: PLUGIN_PROTOCOL_VERSION,
     surface,

@@ -16,6 +16,7 @@ import {
   pluginHostApiMinorFor
 } from '../../../../../shared/plugins/workers/plugin-host-api'
 import { PLUGIN_HOST_API_MAJOR } from '../../../../../shared/plugins/workers/plugin-host-api-major'
+import { withoutPluginHistory } from '../../../../../shared/plugins/workers/plugin-host-api-history'
 import { getIntlLocale } from '@/i18n/i18n'
 import { currentPluginFrameTheme } from './plugin-panel-design-token-css'
 
@@ -69,9 +70,11 @@ export function pluginWebviewFrameWindow(webview: PluginFrameWebview): PluginFra
 
 export function pluginFrameHello(
   surface: 'panel' | 'editor',
-  transport: PluginFrameTransport = 'iframe'
+  transport: PluginFrameTransport = 'iframe',
+  components = false
 ): PluginFrameHello {
-  const methods = pluginFrameMethodsFor(surface, transport === 'guest')
+  const offered = pluginFrameMethodsFor(surface, transport === 'guest')
+  const methods = components ? withoutPluginHistory(offered) : offered
   return {
     protocol: PLUGIN_PROTOCOL_VERSION,
     surface,

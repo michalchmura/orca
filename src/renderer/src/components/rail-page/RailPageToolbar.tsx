@@ -1,4 +1,5 @@
 import React from 'react'
+import { useViewPlace } from '@/lib/workspace/screen-history/use-view-place'
 import { ListFilter } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -151,6 +152,13 @@ export function RailPageViews<T extends string>({
   hideCountsWhenNarrow?: boolean
 }): React.JSX.Element {
   const showCounts = items.length > 0 && items.every((item) => typeof item.count === 'number')
+  // Named by its views, so two lists on one page keep apart.
+  useViewPlace(`views:${items.map((item) => item.value).join()}`, value, (place) => {
+    const item = items.find(({ value: option }) => option === place)
+    if (item) {
+      onValueChange(item.value)
+    }
+  })
   return (
     <ToggleGroup
       type="single"

@@ -9,6 +9,7 @@ import {
 } from '../../plugins/frames/plugin-frame-element'
 import { PluginDeclarativePanel } from './declarative/PluginDeclarativePanel'
 import { usePluginFrameHost } from '../../plugins/frames/use-plugin-frame-host'
+import { usePluginFrameHistory } from '../../plugins/frames/use-plugin-frame-history'
 import { useFocusedPairedFrameTarget } from '../../plugins/frames/use-paired-frame'
 import { PluginPairedFrameNotice } from '../../plugins/frames/PluginPairedFrameNotice'
 import { usePluginFrameEntry } from '../../plugins/frames/use-plugin-frame-entry'
@@ -77,6 +78,11 @@ function PluginPanel({
     !visible && (declarative || panelFrameKey === null || panelFrameKey !== shownFrameKey)
   // Why evict rather than remount: a hidden guest must stay the document the person last saw.
   const onGuestGone = visible ? remountGone : onEvict
+  const callHistory = usePluginFrameHistory({
+    tabKey,
+    visible: visible && entry.status === 'ready' && !declarative,
+    frameRef
+  })
   const { onFrameLoad } = usePluginFrameHost({
     surface: 'panel',
     frameRef,
@@ -86,6 +92,7 @@ function PluginPanel({
     sessionToken: entry.status === 'ready' ? entry.sessionToken : null,
     onUnresponsive: markUnresponsive,
     onGuestGone,
+    callHistory,
     visible
   })
 
