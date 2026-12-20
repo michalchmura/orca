@@ -46,7 +46,7 @@ export const ROOT_HELP_TEXT_SECONDARY = [
   '  orca project setup-create --project <id> --host <host> [--setup-id <id>] [--path <path>] [--kind git|folder] [--display-name <name>] [--worktree-base-path <path>] [--git-username <name>] [--state ready|not-set-up|setting-up|error|unsupported] [--method imported-existing-folder|cloned|provisioned] [--json]',
   '  orca project setup-update --setup <setup-id> [--host <host>] [--display-name <name>] [--path <path>] [--worktree-base-path <path>] [--git-username <name>] [--kind git|folder] [--state ready|not-set-up|setting-up|error|unsupported] [--method legacy-repo|imported-existing-folder|cloned|provisioned] [--json]',
   '  orca project setup-delete --setup <setup-id> [--host <host>] [--force] [--json]',
-  '  orca repo list [--json]',
+  '  orca repo list [--icons] [--json]',
   '  orca repo add --path <path> [--kind git|folder] [--json]',
   '  orca repo show --repo <selector> [--json]',
   '  orca repo set --repo <selector> [--upstream none] [--external-worktree-visibility show|hide|inherit] [--browser-profile <id>|inherit] [--json]',

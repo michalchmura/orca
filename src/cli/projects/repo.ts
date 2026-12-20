@@ -10,6 +10,7 @@ import {
   getOptionalStringFlagAllowingEmpty,
   getRequiredStringFlag
 } from '../arguments/flags'
+import { withRepoListIcons } from './repo-list-icons'
 import { resolveRepoPathArgument } from './repo-path-arguments'
 import { withWslProjectHostNextStep } from './wsl-project-host-next-step'
 import { RuntimeClientError, RuntimeRpcFailureError } from '../runtime/connection/types'
@@ -67,13 +68,18 @@ async function describeUnusableFolder(
 }
 
 export const REPO_HANDLERS: Record<string, CommandHandler> = {
-  'repo list': async ({ client, json }) => {
+  'repo list': async ({ flags, client, json }) => {
     const response =
       await client.call<Extract<RpcResultByMethod['repo.list'], { repos: unknown }>>('repo.list')
-    const result = json
-      ? { ...response.result, repos: response.result.repos.map(withoutEmbeddedIconData) }
+    if (!json) {
+      printResult(response, json, formatRepoList)
+      return
+    }
+    const listed = flags.has('icons')
+      ? await withRepoListIcons(client, response.result)
       : response.result
-    printResult({ ...response, result }, json, formatRepoList)
+    const result = { ...listed, repos: listed.repos.map(withoutEmbeddedIconData) }
+    printResult({ ...response, result }, json, () => '')
   },
   'repo add': async ({ flags, client, cwd, json }) => {
     const repoPath = getRequiredStringFlag(flags, 'path')
