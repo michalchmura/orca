@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { useViewPlace } from '@/lib/workspace/screen-history/use-view-place'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { useTranslate } from '@/i18n/use-translate'
 import { useOrcaTeamFeatureBlocked } from '@/lib/orca-team-policy'
@@ -86,7 +87,9 @@ export default function ArtifactsPage(): React.JSX.Element {
       ? null
       : (artifacts.find(({ artifact }) => artifact.slug === selectedSlug) ?? null)
 
-  if (selectedSlug !== null && selectedArtifact === null) {
+  useViewPlace('artifact', selectedSlug, setSelectedSlug)
+  // Back/Forward can name one before the list has loaded.
+  if (selectedSlug !== null && selectedArtifact === null && hasLoadedCurrentPage) {
     // Drop a vanished selection during render so a later reload cannot reopen it.
     setSelectedSlug(null)
   }

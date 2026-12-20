@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { useViewPlace } from '@/lib/workspace/screen-history/use-view-place'
 import { toast } from 'sonner'
 import { useTranslate } from '@/i18n/use-translate'
 import { getShortcutPlatform } from '@/lib/keyboard/shortcut-platform'
@@ -67,6 +68,9 @@ export function SkillsList({
   // Anchor ranges by stable skill ID so filtering cannot silently move the anchor to another row.
   const anchorIdRef = useRef<string | null>(null)
   const [detailSkill, setDetailSkill] = useState<DiscoveredSkill | null>(null)
+  useViewPlace('skill', detailSkill?.id ?? null, (place) =>
+    setDetailSkill(allSkills.find((skill) => skill.id === place) ?? null)
+  )
   const [focusedId, setFocusedId] = useState<string | null>(null)
 
   const revealSkill = async (skill: DiscoveredSkill): Promise<void> => {

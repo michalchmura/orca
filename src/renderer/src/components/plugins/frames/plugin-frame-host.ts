@@ -23,6 +23,7 @@ import {
   structuredCloneMessageBytes,
   type PanelMessageBudget
 } from '../../../../../shared/plugins/frames/plugin-panel-message-budget'
+import { isPluginHistoryMethod } from '../../../../../shared/plugins/workers/plugin-host-api-history'
 import { translate } from '@/i18n/i18n'
 import type { PluginLinkClick } from '../../../../../shared/plugins/view/plugin-view-protocol'
 import { errorMessage } from '../../../../../shared/errors/error-message'
@@ -89,6 +90,8 @@ export type PluginFrameHostOptions = {
   consumeHostActivation?: () => boolean
   /** Called as a host call (`plugin.request` included) starts; the result runs when it settles. */
   trackHostCall?: () => () => void
+  /** The page's Back/Forward steps: `history.*`, answered in this window. */
+  callHistory?: (method: string, params: unknown) => PluginHostCallOutcome
   now?: () => number
 }
 
@@ -226,7 +229,14 @@ export function createPluginFrameEnvelopeHandler(
       case 'evt':
         if (message.event === FRAME_EVENTS.ready) {
           post(
-            pluginEvent(FRAME_EVENTS.hello, pluginFrameHello(options.surface, context.transport))
+            pluginEvent(
+              FRAME_EVENTS.hello,
+              pluginFrameHello(
+                options.surface,
+                context.transport,
+                options.declarative !== undefined
+              )
+            )
           )
           options.editor?.onReady()
         } else if (message.event === PLUGIN_DECLARATIVE_MESSAGES.render) {
@@ -276,6 +286,12 @@ export function createPluginFrameEnvelopeHandler(
           request.id,
           pluginError('not_permitted', `${request.method} needs a click or key press in the frame`)
         )
+      )
+      return
+    }
+    if (options.callHistory && isPluginHistoryMethod(request.method)) {
+      respond(
+        pluginOutcomeResponse(request.id, options.callHistory(request.method, request.params))
       )
       return
     }

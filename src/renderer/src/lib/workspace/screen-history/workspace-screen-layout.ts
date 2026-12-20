@@ -8,9 +8,14 @@ import { readOpenBotItem, showBotItem } from '@/components/bots/items/use-bot-it
 import { useAppStore } from '@/store/index'
 import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 import { selectActiveTabForWorktree } from '@/store/slices/tabs/active-tab-selection'
-import type { WorktreeNavHistoryPageEntry } from '@/store/slices/ui/workspace-navigation-history'
+import type {
+  WorktreeNavHistoryEntry,
+  WorktreeNavHistoryPageEntry
+} from '@/store/slices/ui/workspace-navigation-history'
+import { readViewPlaces, showViewPlaces } from '@/store/navigation/view-places'
 import {
   findScreenTab,
+  isScreenEntry,
   type ScreenTabRef,
   type WorkspaceScreenEntry
 } from '@/store/slices/ui/workspace-screen-entry'
@@ -30,7 +35,34 @@ function botPanelKey(worktreeId: string): string | null {
 
 const tabRef = ({ id, contentType, entityId }: Tab): ScreenTabRef => ({ id, contentType, entityId })
 
-/** The screen shown now; null where history records nothing of its own or the page records itself. */
+const currentEntry = (state: AppState): WorktreeNavHistoryEntry | undefined =>
+  state.worktreeNavHistory[state.worktreeNavHistoryIndex]
+
+const isTaskDetail = (entry: WorktreeNavHistoryEntry | undefined): boolean =>
+  typeof entry === 'object' && entry.kind === 'task-detail'
+
+function describePage(
+  state: AppState,
+  view: WorktreeNavHistoryPageEntry['view']
+): WorktreeNavHistoryPageEntry {
+  const pluginPage = view === 'plugins' ? usePluginPageRoute.getState().tabKey : null
+  return {
+    kind: 'page',
+    view,
+    pluginPage,
+    ...(pluginPage && state.activeWorktreeId
+      ? {
+          workspace: {
+            id: state.activeWorktreeId,
+            hostId: state.activeWorkspaceExecutionHostId
+          }
+        }
+      : {}),
+    places: readViewPlaces(view)
+  }
+}
+
+/** The screen shown now; null where history records nothing or the page records itself. */
 export function describeShownScreen(
   state: AppState
 ): WorkspaceScreenEntry | WorktreeNavHistoryPageEntry | null {
@@ -38,21 +70,19 @@ export function describeShownScreen(
     return null
   }
   switch (state.activeView) {
-    case 'tasks':
     case 'automations':
+      return null
+    case 'tasks':
+      // An open task is its own entry, recorded as it opens.
+      return isTaskDetail(currentEntry(state)) ? null : describePage(state, 'tasks')
     case 'artifacts':
     case 'skills':
-      return null
     case 'settings':
     case 'activity':
     case 'space':
     case 'mobile':
     case 'plugins':
-      return {
-        kind: 'page',
-        view: state.activeView,
-        pluginPage: state.activeView === 'plugins' ? usePluginPageRoute.getState().tabKey : null
-      }
+      return describePage(state, state.activeView)
     case 'terminal':
       break
   }
@@ -63,6 +93,7 @@ export function describeShownScreen(
   const focused = selectActiveTabForWorktree(state, worktreeId)
   const shownIds = new Set((state.groupsByWorktree[worktreeId] ?? []).map((g) => g.activeTabId))
   const botPanel = botPanelKey(worktreeId)
+  const current = currentEntry(state)
   return {
     kind: 'workspace-screen',
     worktreeId,
@@ -75,9 +106,15 @@ export function describeShownScreen(
     sidebarBody: state.sidebarBody ?? 'workspaces',
     rightSidebarOpen: state.rightSidebarOpen,
     // The panel on screen: a page without the stored tab shows another one.
-    rightSidebarTab: state.rightSidebarEffectiveTab ?? state.rightSidebarTab,
+    rightSidebarTab:
+      state.rightSidebarEffectiveTab ??
+      // Not mounted yet, so not a change of panel either.
+      (isScreenEntry(current) && current.worktreeId === worktreeId
+        ? current.rightSidebarTab
+        : state.rightSidebarTab),
     botPanel,
-    botItem: botPanel && readOpenBotItem(botPanel)
+    botItem: botPanel && readOpenBotItem(botPanel),
+    places: state.rightSidebarOpen ? readViewPlaces('terminal') : {}
   }
 }
 
@@ -92,6 +129,7 @@ export function restoreScreenPanels(entry: WorkspaceScreenEntry): void {
   if (entry.botPanel) {
     showBotItem(entry.botPanel, entry.botItem)
   }
+  showViewPlaces(entry.places)
 }
 
 /** Puts each split back on its tab, then focuses the one that was focused; false while tabs still load. */

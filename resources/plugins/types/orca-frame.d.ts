@@ -6,6 +6,7 @@ declare module 'orca/frame' {
     Disposable,
     HostApi,
     HostApiVersion,
+    HostResult,
     PluginBridgeApi,
     PluginEvents,
     SecretsApi,
@@ -34,6 +35,9 @@ declare module 'orca/frame' {
   export type FrameEvents = PluginEvents & {
     /** The `--orca-*` variables and the `light`/`dark` class on `<html>` already changed. */
     theme: FrameTheme
+    /** HTML pages and panels (host API 1.13): Back or Forward reached one of the steps you added with
+     *  `history.push`; null is your first view. Show it without pushing again. */
+    'history.restore': { step: HostResult<'history.read'>['step'] }
     /** Custom editors: a new document; `orca.document.onDidChange` is the usual way to listen. */
     'editor.document': EditorDocument
     /** Custom editors: post pending edits before a save; Orca waits for a returned promise. */

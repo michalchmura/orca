@@ -2,7 +2,11 @@ import type { AppState } from '../../types'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import type { ActiveRightSidebarTab } from '../../../../../shared/ui-chrome/ui-chrome-types'
-import type { WorktreeNavHistoryEntry } from './workspace-navigation-entry'
+import { sameViewPlaces, type ViewPlaces } from '../../navigation/view-places'
+import type {
+  WorktreeNavHistoryEntry,
+  WorktreeNavHistoryPageEntry
+} from './workspace-navigation-entry'
 
 export type ScreenTabRef = Pick<Tab, 'id' | 'contentType' | 'entityId'>
 
@@ -23,6 +27,8 @@ export type WorkspaceScreenEntry = {
   botPanel: string | null
   /** The item open in it; null is its list. */
   botItem: string | null
+  /** What else was open in the right panel, such as a plugin's own step. */
+  places: ViewPlaces
 }
 
 export type ScreenTabsState = Pick<AppState, 'unifiedTabsByWorktree'>
@@ -34,10 +40,30 @@ export function isScreenEntry(
   return typeof entry === 'object' && entry !== null && entry.kind === 'workspace-screen'
 }
 
+export function sortedPlaces(places: ViewPlaces): [string, string | null][] {
+  return Object.entries(places).sort(([a], [b]) => (a < b ? -1 : 1))
+}
+
 /** Moving focus between visible splits is the same screen, so order and focus are left out. */
-export function screenEntryKey(entry: WorkspaceScreenEntry): string {
+function screenTabsKey(entry: WorkspaceScreenEntry): string {
   const tabs = [...(entry.tab ? [entry.tab] : []), ...entry.otherTabs].map((tab) => tab.id).sort()
-  return `screen:${JSON.stringify([entry.worktreeId, entry.hostId, tabs])}`
+  return JSON.stringify([entry.worktreeId, entry.hostId, tabs])
+}
+
+export function screenEntryKey(entry: WorkspaceScreenEntry): string {
+  const panel = entry.rightSidebarOpen ? entry.rightSidebarTab : null
+  return `screen:${screenTabsKey(entry)}:${JSON.stringify([entry.sidebarBody, panel, entry.botItem, sortedPlaces(entry.places)])}`
+}
+
+/** Opening or closing a sidebar is the same step; showing something else in it is not. */
+function isSameScreenStep(a: WorkspaceScreenEntry, b: WorkspaceScreenEntry): boolean {
+  return (
+    screenTabsKey(a) === screenTabsKey(b) &&
+    a.sidebarBody === b.sidebarBody &&
+    a.botItem === b.botItem &&
+    !(a.rightSidebarOpen && b.rightSidebarOpen && a.rightSidebarTab !== b.rightSidebarTab) &&
+    sameViewPlaces(a.places, b.places)
+  )
 }
 
 /** undefined while the workspace's tabs are still loading, e.g. from a paired server. */
@@ -73,6 +99,19 @@ function replaceAt(history: History, index: number, entry: WorktreeNavHistoryEnt
   const worktreeNavHistory = history.worktreeNavHistory.slice()
   worktreeNavHistory[index] = entry
   return { worktreeNavHistory, worktreeNavHistoryIndex: index }
+}
+
+/** Places of parts that are not mounted now stay as they were, for the next visit. */
+function replaceChanged<T extends WorkspaceScreenEntry | WorktreeNavHistoryPageEntry>(
+  history: History,
+  index: number,
+  current: T,
+  shown: T
+): History {
+  const next = { ...shown, places: { ...current.places, ...shown.places } }
+  return JSON.stringify(current) === JSON.stringify(next)
+    ? history
+    : replaceAt(history, index, next)
 }
 
 function showsSameWorkspace(
@@ -113,12 +152,10 @@ export function recordWorkspaceScreen(
     const continues =
       landed ||
       current.tab === null ||
-      screenEntryKey(current) === screenEntryKey(screen) ||
+      isSameScreenStep(current, screen) ||
       anyScreenTabClosed(current, state)
     if (continues) {
-      return JSON.stringify(current) === JSON.stringify(screen)
-        ? history
-        : replaceAt(history, index, screen)
+      return replaceChanged(history, index, current, screen)
     }
     return append(history, screen)
   }
@@ -127,9 +164,54 @@ export function recordWorkspaceScreen(
     typeof current === 'object' &&
     current.kind === 'page' &&
     showsSameWorkspace(previous, screen) &&
-    (!isScreenEntry(previous) || screenEntryKey(previous) === screenEntryKey(screen))
+    (!isScreenEntry(previous) || screenTabsKey(previous) === screenTabsKey(screen))
   ) {
     return replaceAt(history, index - 1, screen)
   }
   return append(history, screen)
+}
+
+/** The page counterpart of {@link recordWorkspaceScreen}. */
+export function recordPage(
+  history: History,
+  shown: WorktreeNavHistoryPageEntry,
+  append: (history: History, entry: WorktreeNavHistoryEntry) => History,
+  landed = false
+): History {
+  const index = history.worktreeNavHistoryIndex
+  const current = history.worktreeNavHistory[index]
+  // At startup the page shows before the workspace behind it is known.
+  const page =
+    !shown.workspace && isSamePage(current, shown) && current.workspace
+      ? { ...shown, workspace: current.workspace }
+      : shown
+  if (current === page.view) {
+    return replaceAt(history, index, page)
+  }
+  if (isSamePage(current, page) && (landed || sameViewPlaces(current.places, page.places))) {
+    return replaceChanged(history, index, current, page)
+  }
+  const previous = history.worktreeNavHistory[index - 1]
+  if (
+    typeof current === 'object' &&
+    current.kind === 'page' &&
+    !isSamePage(current, page) &&
+    isSamePage(previous, page) &&
+    sameViewPlaces(previous.places, page.places)
+  ) {
+    return replaceChanged(history, index - 1, previous, page)
+  }
+  return append(history, page)
+}
+
+function isSamePage(
+  entry: WorktreeNavHistoryEntry | undefined,
+  page: WorktreeNavHistoryPageEntry
+): entry is WorktreeNavHistoryPageEntry {
+  return (
+    typeof entry === 'object' &&
+    entry.kind === 'page' &&
+    entry.view === page.view &&
+    entry.pluginPage === page.pluginPage
+  )
 }

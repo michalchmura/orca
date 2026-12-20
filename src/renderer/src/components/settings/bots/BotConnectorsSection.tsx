@@ -19,6 +19,7 @@ import {
 import { useWebhooksConnector } from '@/components/bots/webhooks/use-webhooks-connector'
 import { Button } from '@/components/ui/button'
 import { DelayedLoadingStatus } from '@/components/ui/DelayedLoadingStatus'
+import { useViewPlace } from '@/lib/workspace/screen-history/use-view-place'
 import { BotDiscordCard } from '@/components/bots/discord/BotDiscordCard'
 import { BotGitHubCard } from '@/components/bots/github/BotGitHubCard'
 import { BotTelegramCard } from '@/components/bots/telegram/BotTelegramCard'
@@ -201,6 +202,7 @@ export function BotConnectorsSection({
     entries,
     webhooks === null ? [...inventory.unresolved, 'webhooks'] : inventory.unresolved
   )
+  useViewPlace('bot-connector', page, openBotConnectorPage)
   // Keyed by host and bot too, so showing another bot gives each of its rows a fresh mount.
   const rows = entries.map((entry) => (
     <BotConnectorEntryRow key={botConnectorRowKey(bot, entry.key)} bot={bot} entry={entry} />

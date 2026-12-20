@@ -26,6 +26,7 @@ import {
   BotSettingsLeaveGuardContext
 } from './bot-settings-leave-guard'
 import {
+  holdBotSettingsLeaveCheck,
   type BotSettingsHost,
   type BotSettingsPage,
   botSettingsPageTitle,
@@ -172,6 +173,7 @@ export function BotSettingsView({
     [bot]
   )
   const guards = useMemo(() => createBotSettingsLeaveGuards(), [])
+  useEffect(() => holdBotSettingsLeaveCheck(host, guards.ask), [guards, host])
   // The subpage Back left, whose row takes focus on the root, and the root scroll position to restore.
   const cameFrom = useRef<BotSettingsPage | null>(null)
   const screenRef = useRef<HTMLElement | null>(null)
