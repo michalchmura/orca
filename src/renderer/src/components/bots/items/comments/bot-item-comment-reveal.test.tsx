@@ -38,7 +38,8 @@ function Page({ above, eventsRead }: { above: number; eventsRead: boolean }) {
     'e5',
     { ...read, eventsRead, refreshed: eventsRead },
     true,
-    follow.scrollMessageToTop
+    follow.scrollMessageToTop,
+    () => {}
   )
   const layout = (scroller: HTMLDivElement | null): void => {
     follow.scrollRef.current = scroller

@@ -38,7 +38,7 @@ const numberPreviewQuery = (
       ... on PullRequest {
         ${COMMON_FIELDS}
         pullState: state isDraft headRefName baseRefName headRefOid headRepositoryOwner { login }
-        additions deletions changedFiles mergeable mergeStateStatus autoMergeRequest { enabledAt }
+        additions deletions changedFiles mergeable mergeStateStatus reviewDecision autoMergeRequest { enabledAt }
         statusCheckRollup {
           state
           contexts(first: 100) {
@@ -104,6 +104,7 @@ const previewSchema = lazyZodSchema(() =>
       changedFiles: z.number(),
       mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
       mergeStateStatus: z.string().nullable(),
+      reviewDecision: z.string().nullable().optional(),
       autoMergeRequest: z.object({ enabledAt: z.string() }).nullable(),
       statusCheckRollup: z
         .object({

@@ -140,6 +140,21 @@ export function registerMainProcessIpcHandlers(): void {
     const { openBotDeepLink } = await import('../bots/links/bot-deep-link-open')
     return openBotDeepLink(state.store, link, state.core.runtime)
   })
+  // A chat's own `orca://bot` link: where this computer's records say it leads, as from outside.
+  ipcMain.handle('ui:resolveBotLink', async (event, url: unknown) => {
+    // Local chat ids are the main window's to see; other windows fall back to the bot's Home.
+    if (!isFullTrustRendererSender(event.sender)) {
+      return null
+    }
+    const { areHostBotsEnabled } = await import('../bots/access/bot-team-policy')
+    const { parseBotDeepLink } = await import('../../shared/bot-deep-link')
+    const link = typeof url === 'string' ? parseBotDeepLink(url) : null
+    if (!link || !state.store || !areHostBotsEnabled(state.store.getSettings())) {
+      return null
+    }
+    const { openBotDeepLink } = await import('../bots/links/bot-deep-link-open')
+    return openBotDeepLink(state.store, link, state.core.runtime)
+  })
   ipcMain.handle('ui:consumePendingQuitAndStopAllSessions', (event) =>
     consumeQuitAndStopAllSessionsRequest(event.sender.id)
   )

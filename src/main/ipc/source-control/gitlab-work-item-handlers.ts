@@ -100,22 +100,28 @@ export function registerGitLabWorkItemHandlers(store: Store, ipc: IpcHandleRegis
         path: string
         iid: number
         type: 'issue' | 'mr'
+        preview?: boolean
       }
     ) => {
       const repo = assertRegisteredRepo(args, store)
       const projectRef: ProjectRef = { host: args.host, path: args.path }
       const localGitOptions = localGitOptionArgs(store, repo)[0] ?? {}
-      const result = await getWorkItemByProjectRef(
-        repo.path,
-        projectRef,
-        args.iid,
-        args.type,
-        repoConnectionId(repo),
-        localGitOptions,
-        { stripSubfolder: true }
-      )
+      const read = (): ReturnType<typeof getWorkItemByProjectRef> =>
+        getWorkItemByProjectRef(
+          repo.path,
+          projectRef,
+          args.iid,
+          args.type,
+          repoConnectionId(repo),
+          localGitOptions,
+          { stripSubfolder: true }
+        )
+      // A link preview is no user act, so it never boots a stopped distro (E9).
+      const result = await (args.preview
+        ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitOptions.wslDistro })
+        : read())
       // Failed lookups must not add unreadable projects to recents.
-      if (result) {
+      if (result && !args.preview) {
         recordGitLabProjectRecent(
           store,
           result.projectRef?.host ?? args.host,

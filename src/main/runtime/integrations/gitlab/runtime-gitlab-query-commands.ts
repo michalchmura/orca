@@ -241,21 +241,27 @@ export class RuntimeGitLabQueryCommands {
     repoSelector: string,
     projectRef: GitLabProjectRef,
     iid: number,
-    type: 'issue' | 'mr'
+    type: 'issue' | 'mr',
+    preview = false
   ): Promise<Awaited<ReturnType<typeof getWorkItemByProjectRef>>> {
     const repo = await this.deps.resolveRepo(repoSelector)
     const localGitOptions = this.deps.getLocalGitArgs(repo)[0] ?? {}
-    const result = await getWorkItemByProjectRef(
-      repo.path,
-      projectRef,
-      iid,
-      type,
-      getRepoRoutingConnectionId(repo),
-      localGitOptions,
-      { stripSubfolder: true }
-    )
+    const read = (): ReturnType<typeof getWorkItemByProjectRef> =>
+      getWorkItemByProjectRef(
+        repo.path,
+        projectRef,
+        iid,
+        type,
+        getRepoRoutingConnectionId(repo),
+        localGitOptions,
+        { stripSubfolder: true }
+      )
+    // A link preview is no user act, so it never boots a stopped distro (E9).
+    const result = await (preview
+      ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitOptions.wslDistro })
+      : read())
     // Successful pasted-URL lookups must update recents as desktop IPC does.
-    if (result) {
+    if (result && !preview) {
       this.deps.recordProjectRecent(result.projectRef ?? projectRef)
     }
     return result

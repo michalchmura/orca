@@ -16,6 +16,7 @@ import type { Bot } from '#shared/bot-types'
 import type { BotGroup } from '#shared/bots/groups/bot-group'
 import { botOfHomeWorkspace } from '#shared/bots/workspaces/bot-homes'
 import { findBotByWorkspace } from '@/lib/bots/workspaces/bot-workspace'
+import { linkBotItemComment } from '../bot-item-linked-comment'
 import { botItemPanel } from '#shared/bots/items/bot-item-number-panel'
 import { createListenerSet } from '#shared/collections/listener-set'
 import type { ItemChatFollow } from './bot-item-beside-chat-open'
@@ -83,7 +84,13 @@ export async function openBotItemNumber(
   home: BotItemLinkHome,
   number: number,
   openPage: (bot: Bot) => boolean,
-  options: { always?: Bot; signal?: AbortSignal; fromOwnerRouting?: boolean } = {}
+  options: {
+    always?: Bot
+    signal?: AbortSignal
+    fromOwnerRouting?: boolean
+    /** One of its comments, by event id, to show in the open item. */
+    event?: string | null
+  } = {}
 ): Promise<BotItemNumberOpen> {
   if (!options.fromOwnerRouting && !home.group) {
     const homeBot = readHostBots(home.bot.hostId).find((entry) => entry.id === home.bot.id)
@@ -145,6 +152,9 @@ export async function openBotItemNumber(
       return 'missing'
     }
     seedBotItemView({ hostId: home.bot.hostId, id: ownerId }, shown)
+    if (options.event) {
+      linkBotItemComment(shown.item.uid, options.event)
+    }
     openBotItem(target.panel, shown.item.uid, ownerId)
     return 'opened'
   }

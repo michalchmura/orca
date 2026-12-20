@@ -44,7 +44,8 @@ async function sent(written: string, facts: ConnectorItemLinkFacts, known: () =>
   }
   const has = await known()
   return rewriteItemLinks(text, root, (number) =>
-    has?.(number) ? { keep: true } : { words: true }
+    // Always the item itself: a cloud signs no link to one of its comments.
+    has?.(number) ? { url: `item:${number}` } : { words: true }
   )
 }
 

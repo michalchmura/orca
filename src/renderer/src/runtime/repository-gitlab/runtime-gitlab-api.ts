@@ -3,6 +3,7 @@ import type { PreloadApi } from '../../../../preload/api-types'
 import {
   GITLAB_ISSUE_SEARCH_RUNTIME_CAPABILITY,
   GITLAB_ISSUE_SEARCH_UPDATE_REQUIRED_MESSAGE,
+  GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY,
   GITLAB_MARK_MR_DRAFT_RUNTIME_CAPABILITY,
   GITLAB_MARK_MR_DRAFT_UPDATE_REQUIRED_MESSAGE,
   GITLAB_MR_INVOLVEMENT_RUNTIME_CAPABILITY,
@@ -139,6 +140,20 @@ export function createRuntimeGitLabApi(transport: RuntimeGitLabTransport): GitLa
     resolveMRDiscussion: (args) => route(GITLAB_WEB_RPC_METHODS.resolveMRDiscussion, args),
     jobTrace: (args) => route(GITLAB_WEB_RPC_METHODS.jobTrace, args),
     retryJob: (args) => route(GITLAB_WEB_RPC_METHODS.retryJob, args),
-    workItemByPath: (args) => route(GITLAB_WEB_RPC_METHODS.workItemByPath, args)
+    workItemByPath: async (args) => {
+      if (!args.preview) {
+        return route(GITLAB_WEB_RPC_METHODS.workItemByPath, args)
+      }
+      try {
+        return await transport.call(GITLAB_WEB_RPC_METHODS.workItemByPath, mapRepoPathArg(args), {
+          requiredCapability: GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY
+        })
+      } catch (error) {
+        if (error instanceof RuntimeCapabilityMissingError) {
+          return null
+        }
+        throw error
+      }
+    }
   } satisfies GitLabApi
 }
