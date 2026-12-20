@@ -28,6 +28,7 @@ Upstream states are as of 2026-12-20.
 | `orca repo list --icons --json` adds each project's icon, ready for a web page: a picture, an emoji, one of Orca's drawings as SVG with its color, or letters. It also works for paired servers that run official Orca ([details](#project-icons-for-pages)). | Both | [0015](patches/0015-feat-cli-list-each-project-s-icon-ready-to-draw-with.patch) | [#36](https://github.com/michalchmura/orca/pull/36) | None; issue [#49255](https://github.com/stablyai/orca/issues/49255), open, asks to set icons |
 | A plugin can show a number on its own icon in the left app rail, and on the Dock icon, where it is added to Orca's own unread count. It goes away at zero and when the plugin stops ([details](#plugin-badges)). | Mac app; the rail also on Linux and Windows | [0016](patches/0016-feat-plugins-let-a-plugin-show-a-count-on-its-rail-i.patch) | [#37](https://github.com/michalchmura/orca/pull/37) | Issues [#45812](https://github.com/stablyai/orca/issues/45812) (the same call), [#49269](https://github.com/stablyai/orca/issues/49269), [#47354](https://github.com/stablyai/orca/issues/47354) and [#72211](https://github.com/stablyai/orca/issues/72211), open |
 | Cmd+[ and Cmd+] also step through what you opened inside a view: a bot's items, panel tabs and settings, Settings sections, and the tabs of Tasks, Skills and Plugins. A plugin page or panel can add its own steps ([details](#steps-inside-a-plugin-page)). | Mac app | [0017](patches/0017-feat-navigation-Back-and-Forward-step-through-what-w.patch) | [#38](https://github.com/michalchmura/orca/pull/38) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PR [#58599](https://github.com/stablyai/orca/pull/58599) by others, open, covers Settings sections |
+| Links in a chat to GitHub and GitLab issues, pull and merge requests, and to Orca agents, bots and bot items show as pills with their state. Hover or focus shows more, a click opens the same thing as before. Agents can also link to one comment on an item or one message in a chat ([details](#links-in-a-chat)). | Mac app; a paired server adds the pipeline of merge requests and the review state of pull requests | [0018](patches/0018-feat-native-chat-show-chat-links-to-issues-agents-bo.patch) | [#39](https://github.com/michalchmura/orca/pull/39) | Issues [#47036](https://github.com/stablyai/orca/issues/47036) and [#41211](https://github.com/stablyai/orca/issues/41211), open; PRs by others, open: [#41212](https://github.com/stablyai/orca/pull/41212) covers GitHub and GitLab, [#72557](https://github.com/stablyai/orca/pull/72557) chat links |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -585,6 +586,37 @@ orca.host.call('history.read').then(({ step }) => step && show(step.state))
 
 The sample plugin `examples/plugins/hello-page` in the patched source has a working
 example.
+
+## Links in a chat
+
+Patch 0018. No plugin can change how a chat message looks, so this is a patch.
+
+| Link | Example | Its icon | Its state |
+| --- | --- | --- | --- |
+| GitHub issue or pull request | any web address, or `#123` | GitHub | open, draft, merged, closed |
+| GitLab issue or merge request | any web address | GitLab | the same |
+| Agent or chat | `orca_session_id:<id>`, `dispatch:ctx_<id>` | the bot's picture, else the agent's icon | working, done, needs you, and the rest the sidebar shows |
+| Bot | `orca://bot/<bot id>` | its picture | the same |
+| Bot item | `[words](item:100)`, `orca://bot/<bot id>?botItem=100` | the bot's picture | planned, in progress, waiting, needs you, done, canceled |
+| One comment on an item | `[words](item:100#e1503)` | the bot's picture | the item's |
+| One message in a chat | `[words](chat:<session uuid>#<message id>)`; without `#…`, the chat | the chat's | none |
+
+- A link keeps the words it was given. A bare address shows as a short reference such as `orca#12`, or as the
+  agent's name. Copying a message still gives the address.
+- `orca bot item show 100` prints the event ids, and `orca agent read <id> --messages --json` the message
+  ids. A message id is used exactly as written: do not decode a `%3A` in it.
+- Links mean the computer the chat runs on.
+- Code, and links to hosts Orca does not know, stay as they are.
+
+**What it asks for.** Only links on screen, two at a time for all chats, through the `gh` and `glab` sign-in
+of the chat's computer, and only for a host that one of its projects uses. An answer is kept for a minute.
+A link that cannot be read (signed out, offline, private, deleted) shows a dash for its state, still opens,
+and is asked again after five minutes or on hover. Agents and bots cost no request.
+
+**Mixed versions.** A paired server without the patch works. It then leaves out the pipeline and the review
+state, and adds the GitLab projects it looked up to its recent projects. Official Orca shows `item:100#e1503`
+and `chat:` links as plain words. The phone app is not changed. A comment link in a message that goes out to
+Slack or another app becomes a link to its item; other Orca links go out as they were written.
 
 ## Server plugin panels on the desktop
 
