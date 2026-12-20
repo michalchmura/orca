@@ -3,19 +3,21 @@ import { useSyncExternalStore } from 'react'
 import { translate } from '@/i18n/i18n'
 
 /** One drill-in of the view; the root has none. */
-export type BotSettingsPage =
-  | 'agent'
-  | 'permissions'
-  | 'computer'
-  | 'look-around'
-  | 'tidy-up'
-  | 'soul'
-  | 'memory'
-  | 'connectors'
-  | 'who-can-ask'
-  | 'tools'
-  | 'skills'
-  | 'sharing'
+export const BOT_SETTINGS_PAGES = [
+  'agent',
+  'permissions',
+  'computer',
+  'look-around',
+  'tidy-up',
+  'soul',
+  'memory',
+  'connectors',
+  'who-can-ask',
+  'tools',
+  'skills',
+  'sharing'
+] as const
+export type BotSettingsPage = (typeof BOT_SETTINGS_PAGES)[number]
 
 export type BotSettingsHost = 'panel' | 'page'
 
@@ -42,6 +44,25 @@ export function setBotSettingsPlace(host: BotSettingsHost, place: BotSettingsPla
 
 export function readBotSettingsPlace(host: BotSettingsHost): BotSettingsPlace | null {
   return places[host]
+}
+
+const leaveChecks = new Map<BotSettingsHost, () => Promise<boolean>>()
+
+/** The open view's unsaved-changes question, for navigation from outside it. */
+export function holdBotSettingsLeaveCheck(
+  host: BotSettingsHost,
+  ask: () => Promise<boolean>
+): () => void {
+  leaveChecks.set(host, ask)
+  return () => {
+    if (leaveChecks.get(host) === ask) {
+      leaveChecks.delete(host)
+    }
+  }
+}
+
+export function mayLeaveBotSettings(host: BotSettingsHost): Promise<boolean> {
+  return leaveChecks.get(host)?.() ?? Promise.resolve(true)
 }
 
 /** The place `host` shows for this bot; null when it shows another bot or none. */

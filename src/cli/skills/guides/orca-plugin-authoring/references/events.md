@@ -20,6 +20,7 @@ List each in `contributes.events` (`{ "on": "<event>" }`), with `main`, the `tru
 ## Frame events (`orca.on(event, handler)` in HTML panels and custom editors)
 
 - `theme: FrameTheme`: The `--orca-*` variables and the `light`/`dark` class on `<html>` already changed.
+- `'history.restore': { step: HostResult<'history.read'>['step'] }`: HTML pages and panels (host API 1.13): Back or Forward reached one of the steps you added with `history.push`; null is your first view. Show it without pushing again.
 - `'editor.document': EditorDocument`: Custom editors: a new document; `orca.document.onDidChange` is the usual way to listen.
 - `'editor.flush': undefined`: Custom editors: post pending edits before a save; Orca waits for a returned promise.
 
