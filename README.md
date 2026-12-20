@@ -31,8 +31,10 @@ Upstream states are as of 2026-12-20.
 | Links in a chat, in item text and comments to GitHub and GitLab issues, pull and merge requests, and to Orca agents, bots, items and workspaces show as one-line pills with their state in GitHub's and GitLab's own icons and colors, kept fresh while in view. Hover or focus shows more, a click opens the same thing as before ([details](#links-in-a-chat)). | Mac app; a paired server adds the pipeline of merge requests and the review state of pull requests | [0018](patches/0018-feat-native-chat-show-chat-links-to-issues-agents-bo.patch) | [#39](https://github.com/michalchmura/orca/pull/39) | Issues [#47036](https://github.com/stablyai/orca/issues/47036) and [#41211](https://github.com/stablyai/orca/issues/41211), open; PR [#75344](https://github.com/stablyai/orca/pull/75344), open, without links to comments and messages; PRs by others, open: [#41212](https://github.com/stablyai/orca/pull/41212) covers GitHub and GitLab, [#72557](https://github.com/stablyai/orca/pull/72557) chat links |
 | An agent's permission prompt, plan or question in a chat is answered from a person's window: Orca's own, a paired desktop or phone, or the browser page. Calls from programs get a message, and the prompt stays open. A paired app without this patch answers as before ([details](#who-answers-a-prompt)). | Both | [0019](patches/0019-feat-native-chat-answering-a-prompt-requires-a-perso.patch) | [#41](https://github.com/michalchmura/orca/pull/41) | None |
 | `orca agent read --json` shows what an open prompt in a chat asks: its message, the command or plan, the questions and the choices ([details](#what-an-open-prompt-asks)). It cannot answer. | Both | [0020](patches/0020-feat-agent-show-an-open-prompt-s-text-and-choices-in.patch) | [#42](https://github.com/michalchmura/orca/pull/42) | None |
+| When a plugin updates, its running worker first finishes the requests, hooks and events it already took, for at most five minutes. Before, an update cut them off. A plugin that is turned off or loses its approval still stops at once. | Both | [0023](patches/0023-fix-plugins-let-a-worker-finish-its-requests-before-.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | Issue [#75403](https://github.com/stablyai/orca/issues/75403); PR [#75404](https://github.com/stablyai/orca/pull/75404), open |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
+| When the [updater](#install-update-go-back) has downloaded a new version, Orca offers to restart for it: **Restart when safe** (chosen by itself after a 10-second countdown), **Restart now** or **Dismiss**. It also asks about plugin updates that want more access ([details](#updates-reach-every-computer)). | Mac app | [mac/0003](patches/mac/0003-nq-offer-to-restart-for-a-downloaded-nq-build-and-as.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | None, fork only |
 
 The fork also adds these, which are not patches:
 
@@ -177,10 +179,14 @@ curl -fsSL https://raw.githubusercontent.com/michalchmura/orca/nq/automation/scr
 ~/.orca-nq/orca-nq official       # go back to the newest official Orca and stop nq updates
 ```
 
-After `install`, a LaunchAgent checks every 30 minutes. It downloads a new release, shows a
+After `install`, a LaunchAgent checks every 5 minutes. It downloads a new release, shows a
 notification, and replaces the app the next time Orca is closed. While it waits for that, it keeps
-checking, and a newer release replaces the download. You get one notification per release. It never
-quits Orca. If the app in `/Applications` is the official one, it does nothing.
+checking, and a newer release replaces the download. You get one notification per release. The script
+never quits Orca itself: Orca offers to restart ([details](#updates-reach-every-computer)). If the app
+in `/Applications` is the official one, it does nothing.
+
+The same run updates the plugins of this Mac and of every paired server while Orca is open
+([details](#updates-reach-every-computer)).
 
 Only one run works at a time. `install`, `update` and `official` stop a background run that is still
 waiting and do the work themselves. If another of these commands is already running, they stop with a
@@ -260,6 +266,48 @@ so wait for the `updater` job before you merge a change to that script.
 The build sets none of upstream's telemetry, diagnostics or release variables, so the app sends no
 telemetry. The server it deploys to SSH hosts covers Linux x64 and arm64 (glibc 2.28 or newer) and
 the Mac's own architecture. Alpine, older Linux and Windows hosts need the official app.
+
+## Updates reach every computer
+
+A new release of this fork, of Bot Fleet (`michalchmura/orca-bot-inbox`) or of Ensemble
+(`michalchmura/orca-ensemble`) reaches every computer within about 5 minutes, and each installs it at
+the first moment that interrupts no work.
+
+**How they hear about it.** Every computer asks GitHub itself, every 5 minutes: the servers with the
+[`orca-nq-update`](#servers-follow-new-releases-by-themselves) timer, the Mac with its
+[LaunchAgent](#install-update-go-back). An Orca release costs one request to `github.com` that only
+follows a redirect (no API limit, no login); a plugin costs the `git ls-remote` that
+`orca plugin update` does anyway. Nothing has to reach in: the servers sit behind NAT, so a webhook or
+a notice pushed from GitHub Actions would need a relay that can fail on its own. Polling has no part
+that can be down. The Mac app of a release is attached about 40 minutes after its server files, so
+Macs see it that much later.
+
+| | Orca | Plugins |
+| --- | --- | --- |
+| Server | Installs once no agent is in the middle of a turn, at most 24 hours later ([details](#servers-follow-new-releases-by-themselves)). | Updated at once when the new version asks for nothing new. |
+| Mac | Downloaded at once. Orca shows the notice below, and the app is replaced when Orca quits. | The same, while Orca is open: for the Mac and for each paired server. |
+
+A plugin's running worker finishes the requests it already took before the new version replaces it,
+for at most five minutes (patch 0023). Hosts without that patch restart the worker at once.
+
+**The notice on the Mac** (patch mac/0003). When a new version is downloaded, Orca shows a card with
+three choices:
+
+- **Restart when safe**, chosen by itself after a 10-second countdown. Orca waits until no agent on
+  this Mac is in the middle of a turn, then quits. The updater replaces the app and opens it again.
+- **Restart now**: the same, without waiting.
+- **Dismiss**: no restart for this version. Orca asks again for the next one, or at the next start.
+
+Quitting keeps terminals running, as Cmd-Q does. If you quit Orca yourself, the new version is
+installed then, as before.
+
+**New access is never approved by itself.** A plugin update that asks for more access (new
+capabilities, a higher execution level, new commands, shortcuts or panels) or comes from another
+repository stays uninstalled; the running version keeps running. On the Mac, Orca shows a card for
+it: "Bot Fleet 0.17.0 asks for more access", where it is installed, what it adds, and
+**Approve & update** or **Not now**. Approving updates it on that computer or server with exactly the
+fingerprint shown. **Not now** asks again at the next start. On a server, `status` lists it with the
+command to approve it there.
 
 ## Server plugin panels in the window
 
@@ -841,18 +889,22 @@ echo "<sha256>  /tmp/orca-nq-server.sh" | sha256sum -c && bash /tmp/orca-nq-serv
 ```
 
 `install` adds a user service and timer, `orca-nq-update`, and turns `orca-update.timer` off, which
-would put the official release back. It does not touch the server itself. Every hour, with a random
-delay of up to 30 minutes, the service:
+would put the official release back. It does not touch the server itself. Every 5 minutes, with a
+random delay of up to a minute, the service:
 
-1. Takes GitHub's latest release of this fork. It stops if that is not newer than the installed one.
-2. Downloads it and compares its checksum and the version it reports. It refuses when the disk has
+1. Updates the server's plugins that ask for nothing new (`orca-ide plugin update --all`). The others
+   stay as they are and are listed in `status` with their approve command
+   ([details](#updates-reach-every-computer)).
+2. Takes GitHub's latest release of this fork. It stops if that is not newer than the installed one.
+3. Downloads it and compares its checksum and the version it reports. It refuses when the disk has
    less free space than the Orca data folder plus 1 GB.
-3. Waits until every agent that `orca-ide agent list` shows is `done`, then goes ahead. An agent with
-   an open question or approval counts as busy, and so does an answer it cannot read. After 24 hours
-   it updates anyway: terminals and agents survive a server restart.
-4. Stops the server, copies the data folder to `data-backup-<time>`, switches and starts the server.
+4. Waits until every agent that `orca-ide agent list` shows is `done`, then goes ahead. An agent with
+   an open question or approval counts as busy, and so does an answer it cannot read. While it waits,
+   it updates plugins and looks for a newer release every 5 minutes. After 24 hours it updates
+   anyway: terminals and agents survive a server restart.
+5. Stops the server, copies the data folder to `data-backup-<time>`, switches and starts the server.
    The release counts as good when the server answers three times with the right version.
-5. If not, it goes back to the old release and puts back the same state files as Orca's own rollback,
+6. If not, it goes back to the old release and puts back the same state files as Orca's own rollback,
    because a new release can convert them. It skips the failed release and takes the next one. A
    failed backup skips the release too.
 

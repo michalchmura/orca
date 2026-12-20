@@ -61,6 +61,7 @@ case "$1 \${2:-}" in
   "--version ") cat "$root/VERSION" ;;
   "status --json") echo "{\\"result\\":{\\"runtime\\":{\\"reachable\\":true,\\"appVersion\\":\\"$(cat "$root/VERSION")\\"}}}" ;;
   "agent list") cat "$FAKE/agents.json" ;;
+  "plugin update") echo "$*" >>"$FAKE/plugin-log"; cat "$FAKE/plugins.json" 2>/dev/null; [ ! -e "$FAKE/plugins.json" ] ;;
 esac
 `
 
@@ -264,6 +265,39 @@ test('busy agent: waits, and updates when the turn ends', async () => {
   a.agents('done', 'done')
   ok(await done)
   assert.equal(a.running(), '1.4.316-nq.1')
+})
+
+test('plugins: update with no new access at once, also while waiting, and list the rest', async () => {
+  const a = await account()
+  publish('1.4.316-nq.1')
+  a.agents('working')
+  write(
+    path.join(a.fake, 'plugins.json'),
+    JSON.stringify({
+      ok: false,
+      error: {
+        code: 'approval_required',
+        data: {
+          updates: [{ status: 'updated', pluginKey: 'michalchmura.ensemble', version: '0.5.29' }],
+          failed: [],
+          approvals: [
+            { pluginKey: 'michalchmura.bot-fleet', version: '0.17.0', approveFlag: '--approve sha256-x' }
+          ]
+        }
+      }
+    })
+  )
+  const { child, done } = a.start('update')
+  await until(() => fs.existsSync(path.join(a.state, 'last')))
+  const calls = () => fs.readFileSync(path.join(a.fake, 'plugin-log'), 'utf8').trim().split('\n')
+  assert.deepEqual(calls(), ['plugin update --all --json'])
+  // Waits look for plugins again every 5 minutes: ten 30-second checks.
+  await until(() => calls().length === 2)
+  const { out } = await a.run('status')
+  assert.match(out, /Plugins waiting: +michalchmura\.bot-fleet 0\.17\.0 asks for more access: orca-ide plugin update michalchmura\.bot-fleet --approve sha256-x/)
+  child.kill('SIGTERM')
+  ok(await done)
+  assert.equal(a.stops(), 0)
 })
 
 test('busy agent: a newer release during the wait replaces the first one', async () => {

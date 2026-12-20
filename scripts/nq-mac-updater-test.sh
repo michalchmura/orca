@@ -186,6 +186,23 @@ check "the background run ends" within 60 gone "$background"
 expect "the newest release is installed" "$(installed)" 1.4.315+nq.3
 for n in 2 3; do expect "notifications about nq.$n" "$(grep -c "nq.$n is ready" "$work/background.log" || true)" 1; done
 
+echo "== Orca restarts for the build from its own notice"
+new_mac notice
+(orca_nq background.log background) &
+background=$!
+pids+=("$background")
+check "the background run has nq.2 ready" within 60 ready 2
+offered() { grep -qs '"version":"1.4.315+nq.2","pid":'"$background"'}' "$home/.orca-nq/ready.json"; }
+check "Orca can read which build is ready, from which run" within 20 offered
+# What Orca's Restart now and Restart when safe do: say why, then quit.
+echo 1.4.315+nq.2 >"$home/.orca-nq/relaunch"
+quit_app
+check "the background run ends" within 60 gone "$background"
+expect "the build is installed" "$(installed)" 1.4.315+nq.2
+check "it cleared the restart request" test ! -e "$home/.orca-nq/relaunch"
+check "nothing is offered any more" test ! -e "$home/.orca-nq/ready.json"
+expect "notifications after the install" "$(grep -c 'Orca updated to' "$work/background.log" || true)" 0
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"
   for log in "$work"/*.log; do echo "-- $(basename "$log")"; cat "$log"; done
