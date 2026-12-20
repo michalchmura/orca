@@ -9,7 +9,10 @@ import { openPluginPage, pluginPageName } from '@/components/plugins/pages/plugi
 import { ContextMenuTrigger } from '@/components/ui/context-menu'
 import { cn } from '@/lib/class-names'
 import type { ActivePluginPanel } from '@/store/plugins/catalog/plugin-contribution-catalog'
+import { useTranslate } from '@/i18n/use-translate'
+import { railCountLabel } from './app-rail-count-label'
 import { APP_RAIL_ICON_SIZE, AppRailButton, RailItem } from './AppRailButton'
+import { AppRailCountBadge } from './AppRailCountBadge'
 
 // Every part is conditional: an always-present pseudo-element would take up room in the button.
 const RAIL_LINE_CLASSES =
@@ -19,12 +22,15 @@ const RAIL_LINE_CLASSES =
 export function PluginPageRailIcon({
   page,
   layout,
+  count,
   tabStop
 }: {
   page: ActivePluginPanel
   layout: PluginPageLayout
+  count: number
   tabStop: boolean
 }): React.JSX.Element {
+  const t = useTranslate()
   const name = pluginPageName(page)
   return (
     <PluginPageMenu tabKey={page.tabKey} layout={layout} vertical>
@@ -34,7 +40,7 @@ export function PluginPageRailIcon({
             itemId={page.tabKey}
             data-plugin-page={page.tabKey}
             aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-            label={name}
+            label={railCountLabel(name, count, t)}
             active={layout.open === page.tabKey}
             tabStop={tabStop}
             className={cn('relative', PLUGIN_PAGE_DRAG_CLASSES, RAIL_LINE_CLASSES)}
@@ -42,6 +48,7 @@ export function PluginPageRailIcon({
               <>
                 <PluginPageIcon page={page} size={APP_RAIL_ICON_SIZE} />
                 <PluginPageFailedDot tabKey={page.tabKey} />
+                <AppRailCountBadge count={count} />
               </>
             }
             onClick={() => void openPluginPage(page.tabKey)}

@@ -269,6 +269,7 @@ export function registerBackendNativeIpc(options: RegisterBackendNativeIpcOption
           contentPacksChanged: true,
           requiredPluginFailuresChanged: true
         })
+        broadcastToAllWindows('plugins:badgesChanged', {})
       }
       hadConnection = true
     }

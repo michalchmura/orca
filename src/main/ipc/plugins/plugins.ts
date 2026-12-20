@@ -9,6 +9,7 @@ import type { PluginService } from '../../plugins/plugin-service'
 import { pairedFrameRoute } from '../../plugins/panels/paired-frames/plugin-paired-frame-registry'
 import { rendererPanelOwner } from './plugin-panel-owner-key'
 import { registerPluginPanelPushHandlers } from './plugin-panel-push-ipc'
+import { registerPluginBadgeHandlers } from './plugin-badge-ipc'
 import { registerPluginStatusBarHandlers } from './plugin-status-bar-ipc'
 import { isQualifiedPluginKey } from '../../../shared/plugins/frames/plugin-tab-key'
 import { pluginConsentRequestSchema } from '../../../shared/plugins/approval/plugin-consent-request'
@@ -171,6 +172,7 @@ export function registerPluginHandlers(
   })
   registerPluginPanelPushHandlers(pluginService, ipc)
   registerPluginStatusBarHandlers(pluginService, ipc)
+  registerPluginBadgeHandlers(pluginService, ipc)
 
   registerLazyIpcGroup(ipc, PLUGIN_EDITOR_SAVE_HOOK_IPC_CHANNELS, async (hookIpc) => {
     const { registerPluginEditorSaveHookHandler } = await import('./plugin-editor-save-hook-ipc')

@@ -72,6 +72,7 @@ import {
   usePluginPages
 } from '@/components/plugins/pages/plugin-pages'
 import { usePluginPageRailFocusOwner } from '@/components/plugins/pages/use-plugin-page-rail-focus-owner'
+import { usePluginPageBadges } from '@/components/plugins/pages/use-plugin-page-badges'
 import { PluginPageRailIcon } from './PluginPageRailIcon'
 import { getTitlebarSidebarToggle } from './titlebar-sidebar-toggle-ref'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
@@ -99,6 +100,7 @@ export function AppRail({
   const railDestination = useAppStore(selectCurrentRailDestination)
   const openPageKey = useOpenPluginPage()?.tabKey ?? null
   const { shown: pluginPages, hidden: hiddenPages } = usePluginPages()
+  const pageBadge = usePluginPageBadges(pluginPages)
   const listRegionPresent = useWorkspaceListRegionPresent()
   const setupProgress = useSetupGuideProgressSnapshot()
   // The account menu's Milestones row and ring read the app-wide setup reading; the rail runs no setup checks itself.
@@ -450,6 +452,7 @@ export function AppRail({
               key={page.tabKey}
               page={page}
               layout={pageLayout}
+              count={pageBadge(page)}
               tabStop={tabStopItem === page.tabKey}
             />
           ))}
@@ -472,6 +475,7 @@ export function AppRail({
                   label: pageLabel(page),
                   icon: <PluginPageIcon page={page} size={14} />,
                   current: false,
+                  count: pageBadge(page),
                   ownsFocusOnOpen: true,
                   onSelect: () => void openPluginPage(page.tabKey),
                   wrap: (row: React.ReactElement, closeMore: () => void) => (

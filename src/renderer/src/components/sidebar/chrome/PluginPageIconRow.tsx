@@ -1,4 +1,8 @@
 import React, { useState } from 'react'
+import { AppRailCountBadge } from '@/components/app-rail/AppRailCountBadge'
+import { pluginBadgeText } from '#shared/plugins/contributions/plugin-badge-counts'
+import { railCountLabel } from '@/components/app-rail/app-rail-count-label'
+import { usePluginPageBadges } from '@/components/plugins/pages/use-plugin-page-badges'
 import { Ellipsis } from 'lucide-react'
 import {
   APP_RAIL_DESTINATION_IDS,
@@ -58,6 +62,7 @@ const ROVING_KEYS: Record<string, string> = {
 export function PluginPageIconRow(): React.JSX.Element | null {
   const t = useTranslate()
   const { shown, hidden } = usePluginPages()
+  const badge = usePluginPageBadges(shown)
   const sidebarWidth = useAppStoreKey('sidebarWidth')
   const openTabKey = useOpenPluginPage()?.tabKey ?? null
   const highlighted = useHighlightedNavPage() === 'plugins'
@@ -84,6 +89,9 @@ export function PluginPageIconRow(): React.JSX.Element | null {
     new Set<string>(fitted.visibleItems.map((item) => item.id)),
     open
   )
+  const moreCount = shown
+    .filter((page) => layout.more.includes(page.tabKey))
+    .reduce((sum, page) => sum + badge(page), 0)
   const hasMore = layout.more.length > 0 || hidden.length > 0
   const tabStop =
     focused !== null && (layout.visible.includes(focused) || (focused === 'more' && hasMore))
@@ -135,7 +143,7 @@ export function PluginPageIconRow(): React.JSX.Element | null {
                       data-plugin-page={page.tabKey}
                       data-workspace-board-dismiss=""
                       tabIndex={tabStop === page.tabKey ? 0 : -1}
-                      aria-label={pluginPageName(page)}
+                      aria-label={railCountLabel(pluginPageName(page), badge(page), t)}
                       aria-current={current ? 'page' : undefined}
                       aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
                       onClick={() => void openPluginPage(page.tabKey)}
@@ -152,6 +160,7 @@ export function PluginPageIconRow(): React.JSX.Element | null {
                       <PluginPageIcon page={page} size={16} />
                       {named ? <span className="min-w-0 truncate">{label(page)}</span> : null}
                       <PluginPageFailedDot tabKey={page.tabKey} />
+                      <AppRailCountBadge count={badge(page)} />
                     </button>
                   </ContextMenuTrigger>
                 </TooltipTrigger>
@@ -167,13 +176,14 @@ export function PluginPageIconRow(): React.JSX.Element | null {
               type="button"
               data-plugin-pages-more=""
               tabIndex={tabStop === 'more' ? 0 : -1}
-              aria-label={moreLabel}
+              aria-label={railCountLabel(moreLabel, moreCount, t)}
               className={cn(
-                'flex size-7 shrink-0 items-center justify-center rounded-md text-worktree-sidebar-foreground/60 outline-none transition-colors hover:bg-worktree-sidebar-foreground/8 focus-visible:ring-2 focus-visible:ring-muted-foreground data-[state=open]:bg-worktree-sidebar-foreground/8',
+                'relative flex size-7 shrink-0 items-center justify-center rounded-md text-worktree-sidebar-foreground/60 outline-none transition-colors hover:bg-worktree-sidebar-foreground/8 focus-visible:ring-2 focus-visible:ring-muted-foreground data-[state=open]:bg-worktree-sidebar-foreground/8',
                 PLUGIN_PAGE_MORE_DROP_CLASSES
               )}
             >
               <Ellipsis className="size-4" aria-hidden />
+              <AppRailCountBadge count={moreCount} />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent
@@ -202,6 +212,11 @@ export function PluginPageIconRow(): React.JSX.Element | null {
                   <DropdownMenuItem onSelect={() => void openPluginPage(page.tabKey)}>
                     <PluginPageIcon page={page} size={14} />
                     {label(page)}
+                    {badge(page) > 0 ? (
+                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                        {pluginBadgeText(badge(page))}
+                      </span>
+                    ) : null}
                   </DropdownMenuItem>
                 </PluginPageMoreRow>
               ))}

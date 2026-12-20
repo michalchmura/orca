@@ -1,4 +1,5 @@
 import { app, nativeTheme, net } from 'electron'
+import { bindPluginDockBadge } from '../../dock/plugin-dock-badge'
 import { pluginHostVersion } from '#shared/plugins/installation/plugin-host-version'
 import { bundledPluginRootForApp } from '../../plugins/bootstrap/plugin-bundled-bootstrap'
 import {
@@ -59,5 +60,8 @@ export const pluginStartupHost: PluginStartupHost = {
       mainProcessState.isServeMode ? null : createDesktopPluginWslHosts(app.getPath('userData'))
     )
   },
-  bindHostNotices: bindDesktopPluginNotices
+  bindHostNotices: (plugins, store) => {
+    bindDesktopPluginNotices(plugins, store)
+    bindPluginDockBadge(plugins)
+  }
 }
