@@ -30,6 +30,8 @@ export async function checkPluginPage({ page, cli, targets, connect, waitFor, mu
 
   await waitFor('the app rail', 60_000, () => count('[data-app-rail-item="workspaces"]'))
   const builtIn = await page.evaluate(`[...document.querySelectorAll('[data-app-rail-item]')].map((item) => item.dataset.appRailItem).join(' ')`)
+  // The packaged command line ships only some of the app's modules, so it can miss one it imports.
+  must(/orca-plugin\.json: ok/.test(cli(['plugin', 'validate', sample])), 'orca plugin validate reads the sample')
   const fingerprint = JSON.parse(cli(['plugin', 'install', sample, '--json'])).error?.data?.approvalFingerprint
   must(/^ap1-/.test(fingerprint), 'the sample plugin asks for approval')
   must(JSON.parse(cli(['plugin', 'install', sample, '--approve', fingerprint, '--json'])).ok === true, 'the sample plugin installs')

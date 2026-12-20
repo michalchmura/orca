@@ -1,4 +1,4 @@
-From b366c924db9c1d00631d8f0d3d34adeece479761 Mon Sep 17 00:00:00 2001
+From cb19b8ee63cd30b815bd10b9aeba585f6d36f71f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
 Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
@@ -25,10 +25,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  examples/plugins/hello-page/orca-pages.json   |  11 ++
  examples/plugins/hello-page/orca-plugin.json  |  14 ++
- examples/plugins/hello-page/page.html         |  97 +++++++++++++
- examples/plugins/hello-page/panel.html        |  18 +++
+ examples/plugins/hello-page/page.html         |  99 +++++++++++++
+ examples/plugins/hello-page/panel.html        |  23 +++
  .../authoring/plugin-folder-validation.ts     |   2 +
  src/cli/plugins/view/plugin-open-reply.ts     |   2 +-
+ .../artifacts/plugin-artifact-validation.ts   |   3 +
  .../plugins/discovery/plugin-discovery.ts     |   6 +-
  .../discovery/plugin-list-projection.ts       |   4 +-
  .../installation/plugin-install-staging.ts    |   4 +-
@@ -44,12 +45,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../page/PluginContributionActionPanel.tsx    |  11 +-
  .../plugins/rail-pages/PluginPageHost.tsx     |  42 ++++++
  .../plugins/rail-pages/PluginPageSurface.tsx  |  61 ++++++++
- .../plugins/rail-pages/PluginRailPages.tsx    |  74 ++++++++++
+ .../plugins/rail-pages/PluginRailPages.tsx    |  71 +++++++++
  .../rail-pages/plugin-page-navigation.ts      |  34 +++++
  .../rail-pages/plugin-page-presence.ts        |  33 +++++
  .../rail-pages/plugin-page-quick-actions.ts   |  41 ++++++
- .../rail-pages/plugin-page-view-request.ts    |  47 ++++++
+ .../rail-pages/plugin-page-view-request.ts    |  43 ++++++
  .../view/plugin-view-request-handler.ts       |   5 +
+ .../declarative/PluginDeclarativePanel.tsx    |   5 +-
  .../plugin-panel-activity-items.ts            |   3 +-
  ...e-worktree-jump-palette-project-targets.ts |   4 +-
  .../open-app-view-in-main-window.ts           |   5 +
@@ -58,7 +60,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/plugins/pages/plugin-pages.ts      |  75 ++++++++++
  src/shared/plugins/plugin-list-entry.ts       |   2 +
  .../main-window-view-request.ts               |   8 +-
- 35 files changed, 966 insertions(+), 17 deletions(-)
+ 37 files changed, 973 insertions(+), 18 deletions(-)
  create mode 100644 examples/plugins/hello-page/orca-pages.json
  create mode 100644 examples/plugins/hello-page/orca-plugin.json
  create mode 100644 examples/plugins/hello-page/page.html
@@ -115,10 +117,10 @@ index 00000000000..16afaade6e0
 +}
 diff --git a/examples/plugins/hello-page/page.html b/examples/plugins/hello-page/page.html
 new file mode 100644
-index 00000000000..e862fea23e1
+index 00000000000..3df6eb0ab29
 --- /dev/null
 +++ b/examples/plugins/hello-page/page.html
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,99 @@
 +<!doctype html>
 +<html>
 +  <head>
@@ -131,7 +133,9 @@ index 00000000000..e862fea23e1
 +      body {
 +        margin: 0;
 +        padding: 24px;
-+        font: 13px/1.5 system-ui, sans-serif;
++        font:
++          13px/1.5 system-ui,
++          sans-serif;
 +        color: var(--orca-foreground, #ddd);
 +        background: var(--orca-background, transparent);
 +      }
@@ -218,10 +222,10 @@ index 00000000000..e862fea23e1
 +</html>
 diff --git a/examples/plugins/hello-page/panel.html b/examples/plugins/hello-page/panel.html
 new file mode 100644
-index 00000000000..499186ac795
+index 00000000000..5283e7a373e
 --- /dev/null
 +++ b/examples/plugins/hello-page/panel.html
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,23 @@
 +<!doctype html>
 +<html>
 +  <head>
@@ -230,28 +234,33 @@ index 00000000000..499186ac795
 +      body {
 +        margin: 0;
 +        padding: 12px;
-+        font: 13px system-ui, sans-serif;
++        font:
++          13px system-ui,
++          sans-serif;
 +        color: var(--orca-foreground, #ddd);
 +        background: var(--orca-background, transparent);
 +      }
 +    </style>
 +  </head>
 +  <body>
-+    <p>An ordinary sidebar panel. The same plugin also has a page: open it from its icon in the app rail.</p>
++    <p>
++      An ordinary sidebar panel. The same plugin also has a page: open it from its icon in the app
++      rail.
++    </p>
 +  </body>
 +</html>
 diff --git a/src/cli/plugins/authoring/plugin-folder-validation.ts b/src/cli/plugins/authoring/plugin-folder-validation.ts
-index 99bb49c921e..9893b59227d 100644
+index 99bb49c921e..4a4e0118360 100644
 --- a/src/cli/plugins/authoring/plugin-folder-validation.ts
 +++ b/src/cli/plugins/authoring/plugin-folder-validation.ts
-@@ -6,6 +6,7 @@ import {
+@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
+ import { basename, dirname, join, resolve, sep } from 'node:path'
+ import { hashPluginTree } from '../../../main/plugins/artifacts/plugin-content-hash'
+ import {
++  readPluginPages,
    validateDeclaredPluginArtifacts,
    validatePluginInstallContent
  } from '../../../main/plugins/artifacts/plugin-artifact-validation'
-+import { readPluginPages } from '../../../main/plugins/pages/plugin-pages-file'
- import { validatePluginHostCalls } from '../../../main/plugins/artifacts/plugin-host-call-validation'
- import { PLUGIN_CATALOG_FILENAME } from '../../../shared/plugins/catalog/plugin-catalog'
- import {
 @@ -124,6 +125,7 @@ export async function validatePluginTarget(target: string): Promise<PluginValida
    const warnings = [
      ...strictPluginArtifactWarnings(manifest, manifestTextReader(root)),
@@ -273,6 +282,20 @@ index 63c5da7d868..57d7316db16 100644
    }
    if (result.kind === 'editor') {
      return `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`
+diff --git a/src/main/plugins/artifacts/plugin-artifact-validation.ts b/src/main/plugins/artifacts/plugin-artifact-validation.ts
+index 44062d145d1..e4f39a72d6e 100644
+--- a/src/main/plugins/artifacts/plugin-artifact-validation.ts
++++ b/src/main/plugins/artifacts/plugin-artifact-validation.ts
+@@ -19,6 +19,9 @@ import {
+   resolvePathFromRealRoot
+ } from './plugin-contained-artifact'
+ 
++// From here, because the packaged CLI ships this module and not every one it might import.
++export { readPluginPages } from '../pages/plugin-pages-file'
++
+ export type PluginArtifactValidationResult = { ok: true } | { ok: false; error: string }
+ 
+ const PLUGIN_ICON_MAX_BYTES = 2 * 1024 * 1024
 diff --git a/src/main/plugins/discovery/plugin-discovery.ts b/src/main/plugins/discovery/plugin-discovery.ts
 index 9cb7a2baeb4..fb323377a04 100644
 --- a/src/main/plugins/discovery/plugin-discovery.ts
@@ -699,7 +722,7 @@ index 00000000000..1d16e1f2924
 +  expect(useAppStore.getState().activeView).toBe('terminal')
 +}, 60_000)
 diff --git a/src/renderer/src/components/app-rail/AppRail.tsx b/src/renderer/src/components/app-rail/AppRail.tsx
-index 7020980cdd6..9cf3e7daa80 100644
+index 7020980cdd6..4cd5ebed570 100644
 --- a/src/renderer/src/components/app-rail/AppRail.tsx
 +++ b/src/renderer/src/components/app-rail/AppRail.tsx
 @@ -44,6 +44,7 @@ import { AppRailAccountMenu } from './AppRailAccountMenu'
@@ -715,7 +738,7 @@ index 7020980cdd6..9cf3e7daa80 100644
    const autoHide = useAppStore(selectAppRailAutoHide)
    const shownDestinationsKey = useAppStore(selectShownRailDestinationsKey)
 -  const currentDestination = useAppStore(selectCurrentRailDestination)
-+  const { currentDestination, ...pluginRail } = usePluginRail(selectCurrentRailDestination)
++  const { currentDestination, ...pages } = usePluginRail(useAppStore(selectCurrentRailDestination))
    const listRegionPresent = useWorkspaceListRegionPresent()
    const setupProgress = useSetupGuideProgressSnapshot()
    // The account menu's Milestones row and ring read the app-wide setup reading; the rail runs no setup checks itself.
@@ -724,7 +747,7 @@ index 7020980cdd6..9cf3e7daa80 100644
      (activityInbox ? 1 : 0) + (revealCurrentShown ? 1 : 0) + (workspaceBoardShown ? 1 : 0)
    const partition = partitionAppRail(
 -    shownDestinations.length,
-+    shownDestinations.length + pluginRail.pageCount,
++    shownDestinations.length + pages.count,
      Math.max(0, capacity - fixedExtraSlots)
    )
    const railDestinations = shownDestinations.slice(0, partition.shownDestinations)
@@ -732,10 +755,10 @@ index 7020980cdd6..9cf3e7daa80 100644
                />
              </RailItem>
            ))}
-+          {pluginRail.buttons(partition, shownDestinations)}
++          {pages.buttons(partition, shownDestinations)}
            {partition.more ? (
              <AppRailMoreMenu
-+              pluginPages={pluginRail.folded(partition, shownDestinations)}
++              pluginPages={pages.folded(partition, shownDestinations)}
                tabStop={tabStopItem === 'more'}
                customizeRows={customizeRows}
                destinations={foldedDestinations.map((id) => ({
@@ -969,10 +992,10 @@ index 00000000000..8743268bd15
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx b/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx
 new file mode 100644
-index 00000000000..f1fbc74746f
+index 00000000000..ab762eebe42
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,71 @@
 +import { useMemo } from 'react'
 +import { APP_RAIL_ICON_SIZE, AppRailButton, RailItem } from '@/components/app-rail/AppRailButton'
 +import type { AppRailMoreDestination } from '@/components/app-rail/AppRailMoreMenuContent'
@@ -983,8 +1006,6 @@ index 00000000000..f1fbc74746f
 +} from '@/components/right-sidebar/plugin-panels/plugin-panel-activity-items'
 +import { usePluginPanels } from '@/store/plugins/catalog/plugin-contribution-catalog'
 +import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
-+import { useAppStore } from '@/store/index'
-+import type { AppState } from '@/store/types'
 +import { useAppStoreKey } from '@/store/use-app-store-keys'
 +import { openPluginPage } from './plugin-page-navigation'
 +
@@ -992,7 +1013,7 @@ index 00000000000..f1fbc74746f
 +  /** Orca's own current page; null while the Plugins view shows a plugin's page instead. */
 +  currentDestination: Id | null
 +  /** Counted after Orca's own pages, so a short rail folds plugin pages first. */
-+  pageCount: number
++  count: number
 +  buttons: (partition: AppRailPartition, builtIns: readonly unknown[]) => React.ReactNode
 +  /** The pages that did not fit, as rows of the rail's More menu. */
 +  folded: (partition: AppRailPartition, builtIns: readonly unknown[]) => AppRailMoreDestination[]
@@ -1002,8 +1023,7 @@ index 00000000000..f1fbc74746f
 +  Math.max(0, partition.shownDestinations - builtIns.length)
 +
 +/** The enabled plugins' pages for the app rail, in install order below Orca's own. */
-+export function usePluginRail<Id>(selectBuiltIn: (state: AppState) => Id | null): PluginRail<Id> {
-+  const builtIn = useAppStore(selectBuiltIn)
++export function usePluginRail<Id>(builtIn: Id | null): PluginRail<Id> {
 +  const pluginSystemEnabled = useAppStoreKey(
 +    'settings',
 +    (settings) => settings?.pluginSystemEnabled === true
@@ -1021,7 +1041,7 @@ index 00000000000..f1fbc74746f
 +        current: panel.tabKey === shown
 +      }))
 +    return {
-+      pageCount: pages.length,
++      count: pages.length,
 +      buttons: (partition: AppRailPartition, builtIns: readonly unknown[]) =>
 +        pages.slice(0, pagesShown(partition, builtIns)).map(({ tabKey, label, Icon, current }) => (
 +          <RailItem key={tabKey} tooltip={label}>
@@ -1175,10 +1195,10 @@ index 00000000000..b921bcf0203
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts
 new file mode 100644
-index 00000000000..e837639ebb4
+index 00000000000..84f96587b25
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,43 @@
 +import {
 +  PLUGIN_VIEW_NOT_SHOWN_CODE,
 +  type PluginViewCapture,
@@ -1211,13 +1231,9 @@ index 00000000000..e837639ebb4
 +    const shown =
 +      useAppStore.getState().activeView === 'plugins' &&
 +      usePluginPageRoute.getState().tabKey === tabKey
-+    if (!shown) {
-+      return Promise.resolve({
-+        requestId,
-+        ok: false,
-+        code: PLUGIN_VIEW_NOT_SHOWN_CODE,
-+        message: 'Orca is not showing this page'
-+      })
++    const message = shown ? null : 'Orca is not showing this page'
++    if (message) {
++      return Promise.resolve({ requestId, ok: false, code: PLUGIN_VIEW_NOT_SHOWN_CODE, message })
 +    }
 +  } else {
 +    showPluginPage(tabKey)
@@ -1249,6 +1265,36 @@ index 975bdd2b4e5..4fdb2760254 100644
    if (capture?.ifShown) {
      // Never open or switch: the person may have moved on to another tab.
      const away = pluginPanelNotShownReason(useAppStore.getState(), tabKey)
+diff --git a/src/renderer/src/components/right-sidebar/plugin-panels/declarative/PluginDeclarativePanel.tsx b/src/renderer/src/components/right-sidebar/plugin-panels/declarative/PluginDeclarativePanel.tsx
+index 284e579ad0c..43680ac5dcf 100644
+--- a/src/renderer/src/components/right-sidebar/plugin-panels/declarative/PluginDeclarativePanel.tsx
++++ b/src/renderer/src/components/right-sidebar/plugin-panels/declarative/PluginDeclarativePanel.tsx
+@@ -19,6 +19,7 @@ import { useReportDeclarativePanelDraw } from '../health/use-plugin-panel-draw-r
+ import { usePluginDeclarativeImages } from './use-plugin-declarative-images'
+ import { usePluginPanelActDriver } from '../health/plugin-panel-act-driver'
+ import { useAppStoreKey } from '@/store/use-app-store-keys'
++import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
+ import {
+   PluginDeclarativeIssueNotice,
+   PluginDeclarativeReloadedNotice
+@@ -65,6 +66,8 @@ export function PluginDeclarativePanel({
+     pluginFrameWindowOf(frameRef.current)?.postMessage(pluginEvent(event, payload), '*')
+   }, [])
+   const sidebarOpen = useAppStoreKey('rightSidebarOpen')
++  // A page shows without the sidebar, and is mounted only while it shows.
++  const isPage = usePluginPageRoute((route) => route.tabKey === tabKey)
+   const windowVisible = useSyncExternalStore(
+     subscribeDocumentVisibility,
+     () => document.visibilityState !== 'hidden'
+@@ -72,7 +75,7 @@ export function PluginDeclarativePanel({
+   const state = usePluginDeclarativeState({
+     panelId,
+     sessionToken,
+-    visible: sidebarOpen && windowVisible,
++    visible: (sidebarOpen || isPage) && windowVisible,
+     sendToGuest,
+     hotReload
+   })
 diff --git a/src/renderer/src/components/right-sidebar/plugin-panels/plugin-panel-activity-items.ts b/src/renderer/src/components/right-sidebar/plugin-panels/plugin-panel-activity-items.ts
 index 1b175c618ac..5f1e9c6777e 100644
 --- a/src/renderer/src/components/right-sidebar/plugin-panels/plugin-panel-activity-items.ts
