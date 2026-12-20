@@ -106,7 +106,8 @@ export async function deliverPeerMailToBot(
               ''),
           botName: agentMessageSenderName(params.sender?.bot?.name),
           // `send --on` leaves the asking chat no card, unlike `send --on-client`, whose ask is pulled.
-          ...(pulled ? {} : { cardless: true })
+          ...(pulled ? {} : { cardless: true }),
+          ...(params.noReply ? { noReply: true } : {})
         },
         // Its reply and any notice go back over this conversation, linked before the bot is woken.
         onAdmitted: link

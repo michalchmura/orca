@@ -11,7 +11,8 @@ import {
 } from '../../../../../bots/bot-held-chat-request'
 import { admitInNewChat, sessionAddress } from './bot-request-conversation'
 import { ownerChatCard } from './bot-request-owner-card'
-import { botRequestPayload, type BotRequestRecord } from '../../../../../bots/bot-request-view'
+import type { BotRequestRecord } from '../../../../../bots/bot-request-view'
+import { botRequestPayload } from '../../../../../bots/bot-request-payload'
 import { requestAskersOf } from '../../../../../bots/bot-request-askers-of'
 import type { BotRequestAdmission } from '../../../../orchestration/db/bot-requests/bot-request-store'
 import {
@@ -43,7 +44,7 @@ import { sessionCallerOf } from '../../../../orchestration/addressing/orchestrat
 import { handoffMailbox } from '../../../../orchestration/dock/worker-dock-delegations'
 import { statusNoteInstead } from './bot-status-note'
 import { groupRequestChat } from './bot-group-request-chat'
-import type { SendBotRequestArgs, SendParamsInput } from './bot-request-send-args'
+import type { RoutedMail, SendBotRequestArgs, SendParamsInput } from './bot-request-send-args'
 
 /** Mail that reaches a bot, by any address, is held to who the sending turn is for; null for other mail. */
 export async function sendToBot(
@@ -59,10 +60,7 @@ export async function sendToBot(
     messageId?: string
     /** The recipient isn't woken until the caller runs `nudge`: an item it names is made first. */
     holdNudge?: boolean
-  } & Pick<
-      SendBotRequestArgs,
-      'senderSnapshot' | 'pairedSender' | 'images' | 'onAdmitted' | 'chatPicked' | 'homeOnceClosed'
-    >
+  } & RoutedMail
 ): Promise<{ receipt: unknown; nudge: () => void } | null> {
   const { runtime } = context
   const db = runtime.getOrchestrationDb()
@@ -295,6 +293,7 @@ async function admitBotRequestMail(
       return Promise.resolve(blockedReceipt(reservation).receipt)
     }
     return admitInNewChat(runtime, target, record, args.from, params.subject, teammate, {
+      claimFiles: args.claimFiles,
       admit: (address) => admit(address, true),
       release: () => db.releaseBotRequest(messageId)
     })

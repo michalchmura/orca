@@ -50,6 +50,7 @@ export const CLI_BOOLEAN_FLAGS = new Set([
   'mobile-pairing',
   'new-window',
   'no-pairing',
+  'no-reply',
   'no-screenshot',
   'screen',
   'parent-current',

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import {
   ORCHESTRATION_PEER_BOT_MAIL_RUNTIME_CAPABILITY,
   ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY,
+  ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY,
   ORCHESTRATION_PEER_MAIL_RUNTIME_CAPABILITY,
   ORCHESTRATION_PEER_MAIL_TYPES_RUNTIME_CAPABILITY,
   ORCHESTRATION_TEAMMATE_PEER_MAIL_RUNTIME_CAPABILITY
@@ -106,7 +107,7 @@ export async function requirePeerMailServer(
   selector: string,
   toBot = false,
   type?: z.infer<typeof PeerMailMessageType>
-): Promise<OrchestrationWorkerServer & { takesFiles: boolean }> {
+): Promise<OrchestrationWorkerServer & { takesFiles: boolean; takesNewChatFiles: boolean }> {
   const server = await runtime.resolveOrchestrationWorkerServer(selector)
   const status = RuntimeStatusCapabilities.safeParse(
     await runtime.callOrchestrationWorkerServer(
@@ -161,9 +162,13 @@ export async function requirePeerMailServer(
       { ...NOTHING_SENT, server: server.name }
     )
   }
-  const takesFiles =
-    status.data.capabilities?.includes(ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY) === true
-  return { ...server, takesFiles }
+  const has = (capability: string): boolean =>
+    status.data.capabilities?.includes(capability) === true
+  return {
+    ...server,
+    takesFiles: has(ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY),
+    takesNewChatFiles: has(ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY)
+  }
 }
 
 /** The pairing credential the server knows this Orca by; a re-pair starts new conversations under it. */
@@ -193,6 +198,7 @@ export async function deliverPeerMail(
     attachments?: readonly string[]
     sender: PeerMailSender
     askers?: readonly BotRequestAsker[]
+    noReply?: true
   }
 ): Promise<z.infer<typeof PeerMailDeliveryHeld>[]> {
   const result = await runtime.callOrchestrationWorkerServer(
@@ -214,7 +220,8 @@ export async function deliverPeerMail(
       ...(message.item ? { item: message.item } : {}),
       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
       sender: message.sender,
-      ...(message.askers ? { askers: message.askers } : {})
+      ...(message.askers ? { askers: message.askers } : {}),
+      ...(message.noReply ? { noReply: true } : {})
     },
     DELIVER_TIMEOUT_MS,
     undefined,

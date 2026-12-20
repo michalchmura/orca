@@ -2,6 +2,7 @@ import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import type { OrchestrationEntryCaller } from '../../../../orchestration/addressing/orchestration-caller-identity'
 import type { OrchestrationCompatibilityCallerAuthority } from '../../../../orchestration/terminal-authority/orchestration-compatibility-authority'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
+import { noReplySender } from './peer-mail-no-reply'
 
 const NOTHING_SENT = { effectsApplied: false } as const
 
@@ -11,7 +12,13 @@ export function peerMailLocalCaller(args: {
   from: string | undefined
   orchestrationCaller: OrchestrationEntryCaller | undefined
   attestedCaller: OrchestrationCompatibilityCallerAuthority | undefined
+  params?: { to?: string; type?: string; noReply?: boolean }
 }): { address: string; paneKey: string | null } {
+  if (args.params?.noReply) {
+    const { to = '', type = 'status' } = args.params
+    const fromAgent = args.orchestrationCaller !== undefined
+    return noReplySender(args.runtime, { from: args.from, to, type }, fromAgent)
+  }
   if (args.orchestrationCaller) {
     return { address: args.orchestrationCaller.address, paneKey: null }
   }
