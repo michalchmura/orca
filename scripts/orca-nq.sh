@@ -18,7 +18,13 @@ DATA="$HOME/Library/Application Support/orca"
 LABEL=com.michalchmura.orca-nq
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/orca-nq.log"
-CHECK_SECONDS="${ORCA_NQ_CHECK_SECONDS:-1800}"
+CHECK_SECONDS="${ORCA_NQ_CHECK_SECONDS:-300}"
+# Read by Orca's own notice (patches/mac/0003): the build that waits for a quit, and the plugin
+# updates that wait for approval. Orca writes RELAUNCH and the answers.
+READY="$NQ_HOME/ready.json"
+RELAUNCH="$NQ_HOME/relaunch"
+DECISIONS="$NQ_HOME/plugin-decisions.json"
+ANSWERS="$NQ_HOME/plugin-answers"
 WORK=""
 
 usage() {
@@ -34,7 +40,11 @@ USAGE
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'orca-nq: %s\n' "$*" >&2; exit 1; }
-cleanup() { if [ -n "$WORK" ]; then rm -rf "$WORK"; fi; }
+cleanup() {
+  if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+  # Only the run that waits for a quit writes it, with its own pid.
+  if grep -qs "\"pid\":$$}" "$READY"; then rm -f "$READY"; fi
+}
 
 notify() {
   say "$1"
@@ -196,6 +206,94 @@ back_up_data() {
   say "Settings backed up to $dir"
 }
 
+# The app's own Node runs the helper; ps does not count a run on a .js file as the app.
+app_node() { ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Orca" "$@"; }
+orca_cli() { "$APP/Contents/Resources/bin/orca" "$@"; }
+
+# Reads `orca plugin update --all --json` of each host and writes the updates that wait for approval.
+plugin_helper() {
+  cat >"$WORK/plugins.js" <<'JS'
+const fs = require('fs')
+const crypto = require('crypto')
+const [mode, ...args] = process.argv.slice(2)
+const read = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null } }
+if (mode === 'environments') {
+  for (const env of read(args[0])?.result?.environments ?? []) {
+    if (typeof env.id === 'string' && /^[\w.:-]+$/.test(env.id)) console.log(`${env.id}\t${String(env.name ?? env.id).replace(/\s+/g, ' ')}`)
+  }
+} else if (mode === 'decisions') {
+  const [out, ...hosts] = args
+  const decisions = []
+  for (const host of hosts) {
+    const [env, label, file] = host.split('\t')
+    const reply = read(file)
+    const result = reply?.ok ? reply.result : reply?.error?.data
+    for (const update of result?.updates ?? []) {
+      if (update.status === 'updated') console.log(`${label}: updated ${update.pluginKey} to ${update.version}`)
+    }
+    for (const failed of result?.failed ?? []) console.log(`${label}: ${failed.pluginKey} did not update: ${failed.message}`)
+    for (const request of result?.approvals ?? []) {
+      const growth = request.update?.growth
+      const describe = (kind) => request.grants?.capabilities?.find((c) => c.kind === kind)?.description ?? kind
+      const adds = [
+        ...(request.update?.repositoryMoved ? [`it now comes from ${request.update.repositoryMoved.to}`] : []),
+        ...(growth?.execution ? [request.grants?.executionDescription ?? growth.execution] : []),
+        ...(growth?.capabilities ?? []).map(describe),
+        ...(growth?.contributions ?? []).map((point) => `new ${point}`)
+      ]
+      const id = crypto.createHash('sha256').update(`${env}\n${request.pluginKey}\n${request.approvalFingerprint}`).digest('hex').slice(0, 16)
+      decisions.push({ id, pluginKey: request.pluginKey, name: request.name, version: request.version, host: label, environment: env, fingerprint: request.approvalFingerprint, adds })
+      console.log(`${label}: ${request.pluginKey} ${request.version} waits for approval`)
+    }
+  }
+  fs.writeFileSync(`${out}.new`, JSON.stringify(decisions, null, 1))
+  fs.renameSync(`${out}.new`, out)
+} else if (mode === 'approved') {
+  const [decisionsFile, answers] = args
+  for (const decision of read(decisionsFile) ?? []) {
+    if (fs.existsSync(`${answers}/${decision.id}`)) console.log([decision.environment, decision.pluginKey, decision.fingerprint].join('\t'))
+  }
+}
+JS
+}
+
+# Updates plugins on this Mac and its paired servers, when they ask for nothing new. Orca must be
+# open: the CLI talks to it. A server updates its own plugins too, also while this Mac is off.
+plugin_updates() {
+  local env label hosts=() n=0
+  app_running && [ -x "$APP/Contents/Resources/bin/orca" ] || return 0
+  plugin_helper
+  hosts+=("local	This Mac	$WORK/plugins-0.json")
+  orca_cli plugin update --all --json >"$WORK/plugins-0.json" 2>/dev/null || true
+  orca_cli environment list --json >"$WORK/environments.json" 2>/dev/null || true
+  while IFS='	' read -r env label; do
+    n=$((n + 1))
+    orca_cli plugin update --all --json --environment "$env" >"$WORK/plugins-$n.json" 2>/dev/null || true
+    hosts+=("$env	$label	$WORK/plugins-$n.json")
+  done < <(app_node "$WORK/plugins.js" environments "$WORK/environments.json" 2>/dev/null || true)
+  app_node "$WORK/plugins.js" decisions "$DECISIONS" "${hosts[@]}" || true
+}
+
+# Approvals given in Orca's notice; each runs once, with the fingerprint shown there.
+plugin_answers() {
+  local env key fingerprint where
+  [ -d "$ANSWERS" ] && [ -f "$DECISIONS" ] && app_running || return 0
+  [ -n "$(ls -A "$ANSWERS" 2>/dev/null)" ] || return 0
+  plugin_helper
+  while IFS='	' read -r env key fingerprint; do
+    where=()
+    if [ "$env" != local ]; then where=(--environment "$env"); fi
+    if orca_cli plugin update "$key" --approve "$fingerprint" ${where[@]+"${where[@]}"} >/dev/null 2>&1; then
+      say "$(date '+%Y-%m-%d %H:%M:%S') approved and updated $key on $env"
+    else
+      notify "Orca could not update $key. Run: orca plugin update $key --approve $fingerprint${where[*]:+ ${where[*]}}"
+    fi
+  done < <(app_node "$WORK/plugins.js" approved "$DECISIONS" "$ANSWERS" 2>/dev/null || true)
+  # Also answers to decisions that are gone by now.
+  rm -f "$ANSWERS"/*
+  plugin_updates
+}
+
 refresh_script() {
   local next="$WORK/orca-nq"
   mkdir -p "$NQ_HOME"
@@ -287,9 +385,11 @@ cmd_update() {
   open_app
 }
 
-# The LaunchAgent's run: download in the background, replace the app only while it is closed.
+# The LaunchAgent's run, every few minutes: plugins first, then the app. A new app is downloaded in
+# the background and replaces the app only while it is closed; Orca offers to restart for it.
 cmd_background() {
   local current tag version next checked result=0
+  plugin_updates
   current=$(installed_version)
   # The owner went back to the official app, or removed it: leave it alone.
   is_nq "$current" || return 0
@@ -300,31 +400,45 @@ cmd_background() {
   download_nq "$tag"
   checked=$(date +%s)
   while app_running; do
+    printf '{"version":"%s","pid":%s}\n' "$version" "$$" >"$READY.new" && mv "$READY.new" "$READY"
     if [ "$(cat "$NQ_HOME/notified" 2>/dev/null || true)" != "$version" ]; then
-      notify "Orca $version is ready. It installs the next time you quit Orca."
+      notify "Orca $version is ready. Restart Orca to install it, or choose when in Orca."
       printf '%s' "$version" >"$NQ_HOME/notified"
     fi
     sleep 5
+    plugin_answers
     if [ "$(($(date +%s) - checked))" -lt "$CHECK_SECONDS" ]; then continue; fi
     # One request, unless there is a newer release. This can go on for days: the touch keeps other
     # runs from clearing the download away as a leftover.
     checked=$(date +%s)
     touch "$WORK"
+    plugin_updates
     next=$(latest_tag "$tag") || continue
     if [ "$next" = "$tag" ]; then continue; fi
     download_nq "$next"
     tag=$next
     version=$(tag_version "$tag")
   done
+  rm -f "$READY"
   # The app may have been replaced by hand meanwhile.
   if [ "$(installed_version)" != "$current" ]; then return 0; fi
   (swap_in "$version") || result=$?
-  if [ "$result" = 3 ]; then return 0; fi
+  if [ "$result" = 3 ]; then
+    if [ -f "$RELAUNCH" ]; then rm -f "$RELAUNCH"; open_app; fi
+    return 0
+  fi
   if [ "$result" != 0 ]; then
+    rm -f "$RELAUNCH"
     notify "Orca $version could not be installed. Run ~/.orca-nq/orca-nq update in Terminal."
     return 1
   fi
   refresh_script
+  # Orca quit for this, from its notice.
+  if [ -f "$RELAUNCH" ]; then
+    rm -f "$RELAUNCH"
+    open_app
+    return 0
+  fi
   notify "Orca updated to $version. When you open it, choose Always Allow in the keychain prompt."
 }
 

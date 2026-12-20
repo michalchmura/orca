@@ -29,9 +29,10 @@ OLD=""
 usage() {
   cat <<'USAGE'
 Usage: orca-nq-server <command>
-  install        set up the hourly background update and turn off the official one; safe to run again
+  install        set up the background update every 5 minutes and turn off the official one; safe to run again
   status         show the installed and newest release, the last result and the next run
-  update         move to the newest release once no agent is in the middle of a turn (at most 24 hours)
+  update         update plugins that ask for nothing new, and move to the newest release once no agent
+                 is in the middle of a turn (at most 24 hours)
   auto on|off    turn the background update on or off
   check <tag>    download and verify one release, change nothing
   switch <tag>   move to one release now, without waiting for agents
@@ -115,6 +116,12 @@ json() {
   local node=("$BASE"/current/runtimes/node-*/bin/node)
   "${node[0]}" -e "const r = JSON.parse(require('fs').readFileSync(0, 'utf8')).result; $1" 2>/dev/null
 }
+# Plugin updates can wait minutes for a plugin's requests to finish.
+orca_slow() {
+  env -u ORCA_ENVIRONMENT -u ORCA_PAIRING_CODE ORCA_USER_DATA_PATH="$DATA" \
+    timeout 1800 "$BASE/current/bin/orca-ide" "$@" 2>/dev/null
+}
+
 running_version() { orca status --json | json 'if (!r.runtime.reachable) process.exit(1); console.log(r.runtime.appVersion)'; }
 
 # How many agents are not finished. "done" is the only state with no turn running for certain: Orca
@@ -123,6 +130,25 @@ busy_agents() {
   orca agent list --json | json '
     if (r.truncated || !Array.isArray(r.agents)) process.exit(1)
     console.log(r.agents.filter((agent) => agent.state !== "done").length)' || printf 'unknown'
+}
+
+# Updates every plugin whose new version asks for nothing new; the host lets a plugin finish its
+# requests first. One that asks for more access stays as it is, and waits for its owner in Orca on
+# the Mac (orca-nq.sh) or for: orca-ide plugin update <key> --approve <fingerprint>
+update_plugins() {
+  local node=("$BASE"/current/runtimes/node-*/bin/node) out
+  answers || return 0
+  out=$(orca_slow plugin update --all --json) || true
+  [ -n "$out" ] || return 0
+  # shellcheck disable=SC2016 # JavaScript, not shell
+  "${node[0]}" -e '
+    const reply = JSON.parse(require("fs").readFileSync(0, "utf8"))
+    const result = reply.ok ? reply.result : reply.error?.data
+    for (const u of result?.updates ?? []) if (u.status === "updated") console.error(`updated plugin ${u.pluginKey} to ${u.version}`)
+    for (const f of result?.failed ?? []) console.error(`plugin ${f.pluginKey} did not update: ${f.message}`)
+    for (const a of result?.approvals ?? []) console.log(`${a.pluginKey} ${a.version} asks for more access: orca-ide plugin update ${a.pluginKey} ${a.approveFlag}`)
+  ' <<<"$out" 2>&1 >"$STATE/plugin-decisions.new" | while IFS= read -r line; do say "$line"; done || true
+  mv "$STATE/plugin-decisions.new" "$STATE/plugin-decisions"
 }
 
 room() {
@@ -380,12 +406,13 @@ take_over() {
   OLD=$(installed)
 }
 
-# 0: nobody is in the middle of a turn, or the time is up. 1: an hour passed; look for a newer release.
+# 0: nobody is in the middle of a turn, or the time is up. 1: five minutes passed; look for newer
+# plugins and a newer release.
 wait_for_agents() {
   local new=$1 since busy what logged=""
   if [ ! -f "$STATE/waiting-since" ]; then date +%s >"$STATE/waiting-since"; fi
   since=$(cat "$STATE/waiting-since")
-  for _ in {1..120}; do
+  for _ in {1..10}; do
     busy=$(busy_agents)
     if [ "$busy" = 0 ]; then return 0; fi
     if [ $(($(date +%s) - since)) -ge "$WAIT_SECONDS" ]; then
@@ -411,6 +438,7 @@ cmd_update() {
   facts
   recover
   while :; do
+    update_plugins
     tag=$(latest_nq) || die "could not read the newest release of $REPO from GitHub"
     new=${tag#v}
     OLD=$(installed)
@@ -517,11 +545,11 @@ UNIT
   cat >"$UNITS/$AUTO.timer" <<UNIT
 # Written by ~/.orca-nq/orca-nq-server; its install command writes it again.
 [Unit]
-Description=Look for a new $REPO release every hour
+Description=Look for a new $REPO release and new plugins every 5 minutes
 
 [Timer]
-OnCalendar=hourly
-RandomizedDelaySec=30min
+OnCalendar=*:0/5
+RandomizedDelaySec=1min
 Persistent=true
 
 [Install]
@@ -577,6 +605,9 @@ cmd_status() {
   if [ -f "$STATE/previous" ]; then say "Previous release:   $(cat "$STATE/previous"), until $(date -r "$STATE/previous" '+%F %T %Z')"; fi
   say "Newest release:     ${newest#v}"
   if skipped "${newest#v}"; then say "Skipped release:    $(grep -F "${newest#v} " "$STATE/skipped")"; fi
+  if [ -s "$STATE/plugin-decisions" ]; then
+    say "Plugins waiting:    $(sed '2,$s/^/                    /' "$STATE/plugin-decisions")"
+  fi
   say "Last result:        $(cat "$STATE/last" 2>/dev/null || echo 'none yet')"
   if [ -f "$STATE/switching" ]; then say "Switching now, or interrupted: the next run finishes it"; fi
   say "Background updates: $auto"
