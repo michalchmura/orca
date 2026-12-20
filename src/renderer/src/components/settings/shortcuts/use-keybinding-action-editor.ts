@@ -27,6 +27,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useEditableRunnablePluginCommands } from '@/lib/plugins/commands/plugin-command-board-alias'
 import { EMPTY_DISABLED_TUI_AGENTS } from './shortcut-groups'
 import { buildShortcutDefinitionCatalog } from './shortcut-definition-catalog'
+import { useUnregisteredSystemBindings } from './use-unregistered-system-bindings'
 import { useMacCapturedDigitChords } from './use-mac-captured-digit-chords'
 import { keybindingValidationErrorText } from './keybinding-diagnostic-text'
 import {
@@ -66,6 +67,7 @@ export function useKeybindingActionEditor() {
   const mountedRef = useMountedRef()
   const [errors, setErrors] = useState<KeybindingActionErrors>({})
   const macCapturedDigitChords = useMacCapturedDigitChords({ enabled: isMac })
+  const unregisteredSystemBindings = useUnregisteredSystemBindings(keybindingSnapshot)
   const missionControlConflictMessage = t(
     'auto.components.settings.shortcutDefinitionCatalog.missionControlConflict',
     'Blocked by Mission Control. Remap here or change it in System Settings.'
@@ -82,7 +84,8 @@ export function useKeybindingActionEditor() {
           macCapturedDigitChords,
           missionControlConflictMessage,
           floatingWorkspaceShortcutsActive,
-          workspaceBoardAvailable
+          workspaceBoardAvailable,
+          unregisteredSystemBindings
         },
         t
       ),
@@ -95,7 +98,8 @@ export function useKeybindingActionEditor() {
       missionControlConflictMessage,
       platform,
       pluginCommands,
-      t
+      t,
+      unregisteredSystemBindings
     ]
   )
   const { definitions, definitionsByAction, ignoredConflictActionIds } = catalog

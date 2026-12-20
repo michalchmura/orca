@@ -1,4 +1,4 @@
-import { isViewEntry } from '@/store/slices/ui/workspace-navigation-history'
+import { historyEntryWorkspaceId } from '@/store/slices/ui/workspace-navigation-history'
 import { useAppStore } from '@/store'
 import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
 import { runtimeEnvironmentIdForWorkspaceOwner } from '@/lib/workspace/ownership/resolve-owner'
@@ -7,8 +7,7 @@ export function reopenClosedWorkspaceTab(activeWorktreeId: string | null): void 
   const state = useAppStore.getState()
   // Closing the last tab lands on welcome without discarding the workspace navigation entry.
   const previous = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
-  const worktreeId =
-    activeWorktreeId ?? (typeof previous === 'string' && !isViewEntry(previous) ? previous : null)
+  const worktreeId = activeWorktreeId ?? historyEntryWorkspaceId(previous)
   if (!worktreeId) {
     return
   }

@@ -12,6 +12,8 @@ export const keybindingsApi = {
   }): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:setAction', args),
   reload: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:reload'),
   openFile: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:openFile'),
+  getUnregisteredSystemBindings: (): Promise<string[]> =>
+    ipcRenderer.invoke('keybindings:getUnregisteredSystemBindings'),
   revealFile: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:revealFile'),
   onChanged: (callback: (snapshot: KeybindingFileSnapshot) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: KeybindingFileSnapshot): void =>
