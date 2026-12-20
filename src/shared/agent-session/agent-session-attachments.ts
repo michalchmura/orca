@@ -148,9 +148,17 @@ export function botItemAttachmentTarget(uid: string): string {
   return `item:${uid}`
 }
 
+/** Files for a chat a bot has yet to open (`send --chat new`), by that bot's name or id. */
+export function botNewChatAttachmentTarget(bot: string): string {
+  return `new-chat-of:${bot}`
+}
+
 export function agentSessionAttachmentUploadDestination(
   target: string
-): { item: string } | { sessionId: string } {
+): { item: string } | { newChatOf: string } | { sessionId: string } {
+  if (target.startsWith('new-chat-of:')) {
+    return { newChatOf: target.slice('new-chat-of:'.length) }
+  }
   return target.startsWith('item:') ? { item: target.slice('item:'.length) } : { sessionId: target }
 }
 

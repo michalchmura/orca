@@ -27,6 +27,9 @@ import { ownerActor } from '../../bots/items/owner-person'
 import { resolveItem } from '../../bots/items/write-support'
 import type { RpcResultByMethod } from '#shared/rpc-contract/rpc-result-by-method'
 import { MEMBER_OWN, MEMBER_SCOPED } from '../../../callers/rpc-method-callers'
+import { botOfAddress } from '../../../../../../shared/bot-roster'
+import { botNotFound } from '../../../../../bots/requests/bot-request-policy'
+import { refuse } from '../../orchestration/messaging/bot-recipient'
 
 async function requireStore(
   ctx: RpcContext
@@ -71,6 +74,15 @@ export const STRUCTURED_AGENT_SESSION_ATTACHMENT_METHODS = [
         const item = await resolveItem(runtime.parts.bots.botItems.store(), params.item)
         if (!runtime.parts.bots.records.list().some((bot) => bot.id === item.ownerBotId)) {
           throw new Error('The bot that owns this item is gone')
+        }
+        const { store, callerKey } = await requireStore(ctx)
+        return store.stageUpload({ callerKey, name: params.name, byteLength: params.byteLength })
+      }
+      if ('newChatOf' in params) {
+        ownerActor(ctx)
+        const bots = ctx.runtime.parts.bots.records.list()
+        if (!botOfAddress(bots, params.newChatOf)) {
+          refuse(botNotFound(params.newChatOf, bots))
         }
         const { store, callerKey } = await requireStore(ctx)
         return store.stageUpload({ callerKey, name: params.name, byteLength: params.byteLength })

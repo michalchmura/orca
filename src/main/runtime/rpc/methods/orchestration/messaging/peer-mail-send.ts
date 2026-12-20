@@ -28,7 +28,8 @@ import {
 } from '../../../../../bots/requests/bot-request-pending-view'
 import type { OrchestrationSendResult } from '#shared/orchestration/mailbox/orchestration-send-result'
 import type { SendRecipientWarning } from './recipient-routing'
-import { uploadPeerMailFiles } from './peer-mail-files'
+import { requirePeerMailFilesTaken, uploadPeerMailFiles } from './peer-mail-files'
+import { assertNoReplyGoesOn, requireNoReplyTaken } from './peer-mail-no-reply'
 import { PeerMailMessageType } from '../../../../../../shared/rpc-contract/orchestration/orchestration-peer-mail-params'
 import {
   forgetPeerQuestionOut,
@@ -86,7 +87,11 @@ export async function sendPeerMail(args: {
   const toBot =
     parseBotAddress(to) !== null || params.chat !== undefined || params.item !== undefined
   const server = await requirePeerMailServer(runtime, params.on, toBot, type)
-  const { sendingFor, recordAsk, onCard } = await peerMailSendingAskers(
+  requirePeerMailFilesTaken(server, params)
+  if (params.noReply) {
+    requireNoReplyTaken(server)
+  }
+  const { sendingFor, recordAsk, ...asked } = await peerMailSendingAskers(
     runtime,
     args.orchestrationCaller,
     caller,
@@ -95,6 +100,8 @@ export async function sendPeerMail(args: {
       to
     }
   )
+  // No answer comes back to a card.
+  const onCard = asked.onCard && !params.noReply
   const conversation = runtime.parts.orchestration
     .getOrchestrationDb()
     .peerMail.openHomePeerMailConversation({
@@ -150,7 +157,8 @@ export async function sendPeerMail(args: {
       attachments,
       sender: peerMailSender(runtime, caller.address),
       ...sendingFor,
-      ...(onCard ? { card: true as const } : {})
+      ...(onCard ? { card: true as const } : {}),
+      ...(params.noReply ? { noReply: true } : {})
     })
     warnings.push(...held)
   } catch (error) {
@@ -181,7 +189,9 @@ export async function sendPeerMail(args: {
     {
       message: { id, to },
       server: server.name,
-      ...(toBot && sentRequestAwaitsWord(type) ? { next: BOT_REQUEST_UNREAD_NOTE_PAIRED } : {}),
+      ...(toBot && !params.noReply && sentRequestAwaitsWord(type)
+        ? { next: BOT_REQUEST_UNREAD_NOTE_PAIRED }
+        : {}),
       ...(warnings.length > 0 ? { warnings } : {})
     },
     () => runtime.parts.mail.ensureOrchestrationPeerMailRelay(server.environmentId),
@@ -205,6 +215,7 @@ export function withPeerMailSend<R>(
       return notice
     }
     const { on, onClient } = params
+    assertNoReplyGoesOn(params)
     if ((on === undefined && onClient === undefined) || ctx.replayedMutationReceipt !== undefined) {
       return await send(params, ctx)
     }

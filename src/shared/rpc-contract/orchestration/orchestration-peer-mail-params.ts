@@ -46,7 +46,7 @@ export const PeerMailDeliverParams = lazyZodSchema(() =>
     homeOnceClosed: z.literal(true).optional(),
     /** With a `bot:` address: an item number of that bot's. */
     item: OptionalString,
-    /** With `item`: files the sender uploaded to this Orca's attachment store for the item's chat. */
+    /** With `item`, or `chat: 'new'`: files the sender uploaded to this Orca's attachment store for that chat. */
     attachments: z.array(z.string().min(1).max(4096)).max(30).optional(),
     sender: PeerMailSender.optional(),
     /** Whom the sending turn acts for, read by the receiver one by one so it drops a kind it doesn't
@@ -55,7 +55,10 @@ export const PeerMailDeliverParams = lazyZodSchema(() =>
     /** Whom the sending turn is for, of `askers`, read the same way; an older Orca omits it. */
     isFor: z.array(z.unknown()).max(100).optional(),
     /** The asking chat shows this request and its answer on a card; an older Orca leaves none. */
-    card: z.literal(true).optional()
+    card: z.literal(true).optional(),
+    /** The sender is a plugin or script that reads no replies: its bot is offered none, and none is
+     *  queued. Sent only to an Orca that advertises it. */
+    noReply: z.literal(true).optional()
   })
 )
 
@@ -177,7 +180,8 @@ export const ClientAskPayload = lazyZodSchema(() =>
   PeerMailDeliverParams.omit({
     conversationId: true,
     messageId: true,
-    attachments: true
+    attachments: true,
+    noReply: true
   }).extend({
     rootSession: z.string().min(1).max(500)
   })

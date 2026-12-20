@@ -59,6 +59,7 @@ export async function admitInNewChat<Receipt>(
   subject: string,
   teammate: { accountId: string } | undefined,
   reservation: {
+    claimFiles?: (sessionId: string) => Promise<void>
     admit: (address: string) => { sent: boolean; receipt: Receipt }
     release: () => void
   }
@@ -76,6 +77,7 @@ export async function admitInNewChat<Receipt>(
     )
   let admitted: { sent: boolean; receipt: Receipt }
   try {
+    await reservation.claimFiles?.(sessionId)
     admitted = reservation.admit(sessionAddress(sessionId))
   } catch (error) {
     reservation.release()

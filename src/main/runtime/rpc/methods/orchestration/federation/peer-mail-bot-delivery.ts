@@ -142,7 +142,8 @@ export async function deliverPeerMailToBot(
               ''),
           botName: agentMessageSenderName(params.sender?.bot?.name),
           // `send --on` says whether its chat shows a card (an older Orca's shows none); a pulled ask has one.
-          ...(pulled || params.card ? {} : { cardless: true })
+          ...(pulled || params.card ? {} : { cardless: true }),
+          ...(params.noReply ? { noReply: true } : {})
         },
         // Its reply and any notice go back over this conversation, linked before the bot is woken.
         onAdmitted: link

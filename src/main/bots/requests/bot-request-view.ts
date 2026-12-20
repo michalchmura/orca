@@ -44,6 +44,8 @@ export type BotRequestRecord = BotRequestCommandOrigin & {
   /** The asking chat has no card for it (a paired computer's `send --on` leaves none), so its
    *  sender passes the answer on. */
   cardless?: true
+  /** Its sender is a plugin or script that reads no replies, so nothing goes back to it. */
+  noReply?: true
   toBotId: string
   toBotName: string
   purpose: BotRequestPurpose
@@ -221,6 +223,9 @@ export function botRequestView(
       ? 'handoff: the job is yours now'
       : 'question: answer it; the job stays theirs'
   const base = { ...origin, kind }
+  if (record.noReply) {
+    return { ...base, answer: `none: ${sender} reads no replies, so finish the job in this chat` }
+  }
   if (!offersReplyHint(from, record.purpose)) {
     return base
   }
@@ -365,30 +370,4 @@ export function botRequestUnansweredText(
   return record.fromWorker
     ? `${what}, so do it yourself or tell ${record.fromBotName} that ${bot} couldn't take it.`
     : `${what}, so do it yourself or tell ${askersOf(record)} that ${bot} couldn't take it.`
-}
-
-/** A bot request's mail payload: its view, and any store images claimed for the receiving chat
- *  (`send --item --file`), delivered as that chat's image blocks. The sender's own `--payload` is
- *  nested, so neither Orca nor the receiving bot reads its fields as Orca's. */
-export function botRequestPayload(
-  record: BotRequestRecord,
-  messageId: string,
-  from: string,
-  images: readonly string[] = [],
-  questionLinked = false,
-  senderPayload?: string
-): string {
-  return JSON.stringify({
-    botRequest: botRequestView(record, messageId, from, questionLinked),
-    ...(images.length > 0 ? { images } : {}),
-    ...(senderPayload === undefined ? {} : { senderPayload: parsedOrRaw(senderPayload) })
-  })
-}
-
-function parsedOrRaw(payload: string): unknown {
-  try {
-    return JSON.parse(payload)
-  } catch {
-    return payload
-  }
 }

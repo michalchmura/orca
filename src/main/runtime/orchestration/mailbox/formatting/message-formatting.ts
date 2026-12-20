@@ -21,6 +21,7 @@ import {
   formatBotItemReportHint,
   type BotItemReportFact
 } from '../../../../../shared/bots/items/bot-item-report-hint'
+import { declinesReply } from '../../../../../shared/orchestration/mailbox/declined-reply'
 
 // The fields of this host's own bot-request record that name a paired sender, in every shape it
 // has saved them.
@@ -190,7 +191,11 @@ export function formatMessageBannerWithContent(
 
   if (followUp) {
     lines.push(`[${formatReportFollowUpLine(followUp, options.cliCommand ?? 'orca')}]`)
-  } else if (authority === 'current' && offersReplyHint(msg.from_handle, msg.type)) {
+  } else if (
+    authority === 'current' &&
+    offersReplyHint(msg.from_handle, msg.type) &&
+    !declinesReply(msg.payload)
+  ) {
     const explicitFrom =
       msg.to_handle.startsWith('run:') || msg.to_handle.startsWith('dispatch:')
         ? ''
