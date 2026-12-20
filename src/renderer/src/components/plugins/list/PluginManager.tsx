@@ -4,6 +4,7 @@ import { translate } from '@/i18n/i18n'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { Button } from '../../ui/button'
 import { PluginCatalogLayout, type PluginCatalogFilter } from './PluginCatalogLayout'
+import { usePluginCatalogHistory } from './use-plugin-catalog-history'
 import { PluginListGroup } from './PluginListGroup'
 import { isCatalogInstall, matchesPluginSearch, type PluginListEntry } from './plugin-list-entries'
 import { usePluginManagerEntries } from './use-plugin-manager-entries'
@@ -96,6 +97,7 @@ export function PluginManager({
   const [chosenTab, setTab] = useState<PluginCatalogFilter>('all')
   const [listFilter, setListFilter] = useState<PluginListFilter>(NO_PLUGIN_LIST_FILTER)
   const { openKey, open, back } = page
+  usePluginCatalogHistory({ page, tab: chosenTab, setTab })
   usePluginBrowseRequest({ page, setTab, setSearch, setListFilter })
   const catalog = usePluginCatalog({ onRefreshInstalled, onOpenRequested: open })
   // Why: an install counts as from a link only while the page that link opened is showing.

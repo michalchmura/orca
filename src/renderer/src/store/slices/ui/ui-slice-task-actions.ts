@@ -3,7 +3,7 @@ import { taskPageShownSource } from '@/lib/work-items/task-page-shown-source'
 import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
 import type { UISlice, UISliceGet, UISliceSet } from './ui-slice-contract'
-import { findPrevLiveNonTaskStackHistoryIndex } from './workspace-navigation-history'
+import { findPrevLiveNonTaskStackHistoryIndex, isEntryOfView } from './workspace-navigation-history'
 import { hasFeatureInteraction } from '../../../../../shared/feature-education/interactions/feature-interactions'
 import {
   CROSS_REPO_DISPLAY_LIMIT,
@@ -154,7 +154,7 @@ export function createUiTaskActions(set: UISliceSet, get: UISliceGet): Partial<U
               : null
       const currentEntry = get().worktreeNavHistory[get().worktreeNavHistoryIndex]
       const currentIsTaskStack =
-        currentEntry === 'tasks' ||
+        isEntryOfView(currentEntry, 'tasks') ||
         (typeof currentEntry === 'object' && currentEntry.kind === 'task-detail')
       if (!detailEntry || !currentIsTaskStack) {
         get().recordViewVisit('tasks')
@@ -247,13 +247,16 @@ export function createUiTaskActions(set: UISliceSet, get: UISliceGet): Partial<U
         const currentEntry = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
         let nextHistoryIndex = state.worktreeNavHistoryIndex
         if (
-          currentEntry === 'tasks' ||
+          isEntryOfView(currentEntry, 'tasks') ||
           (typeof currentEntry === 'object' && currentEntry.kind === 'task-detail')
         ) {
           const prev = findPrevLiveNonTaskStackHistoryIndex(state)
           if (prev !== null) {
             nextHistoryIndex = prev
-          } else if (typeof currentEntry === 'object' && state.worktreeNavHistory[0] === 'tasks') {
+          } else if (
+            typeof currentEntry === 'object' &&
+            isEntryOfView(state.worktreeNavHistory[0], 'tasks')
+          ) {
             nextHistoryIndex = 0
           }
         }

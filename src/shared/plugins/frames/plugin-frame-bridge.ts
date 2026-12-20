@@ -32,7 +32,9 @@ export const FRAME_EVENTS = {
   /** frame → host, once: its document session merges outside changes into unsaved work. */
   editorMerges: 'editor.merges',
   /** host → frame, payload `PluginPanelPush`: a worker post, an event or a data change. */
-  push: 'plugin.push'
+  push: 'plugin.push',
+  /** host → frame, payload `{ step }`: Back or Forward reached one of the page's steps. */
+  historyRestore: 'history.restore'
 } as const
 
 /** Frame-local methods a custom editor handles or calls on the same envelope. */
