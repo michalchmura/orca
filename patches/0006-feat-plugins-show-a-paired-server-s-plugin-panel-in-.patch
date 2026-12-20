@@ -1,0 +1,2367 @@
+From 25bcb884dbd7b8df1b3971a9b3f08d97cb8cd791 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 09:56:04 +0000
+Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
+ desktop window
+
+While a workspace or bot of a paired server has the focus, a plugin panel that
+opts in shows that server's own copy, in the same isolated guest local panels
+use. Its messages ride the paired connection; nothing listens on loopback.
+
+- Opt-in: <meta name="orca-paired-server" content="1"> in the page, because
+  manifests refuse fields an older Orca does not know. Custom editors of files
+  on that server opt in the same way.
+- Server: plugins.pairedFrame.open streams the page and the worker's posts,
+  .call runs a host call in a server-held panel session, .focus says which of
+  the server's workspaces the desktop shows. Only the device that opened a
+  frame can use it.
+- Desktop: a partition per server and plugin, served from memory. Main routes
+  by session token, so a server's frame never reaches the plugin host here.
+  editor.open and terminal.focus show the server's file or tab, checked against
+  the server's grant.
+- A dropped connection keeps the page and resumes. A missing, disabled or older
+  plugin, or an older server, shows this computer's copy under a plain reason.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../ipc/plugins/plugin-frame-entry-ipc.ts     |  44 ++-
+ src/main/ipc/plugins/plugin-panel-push-ipc.ts |  17 +-
+ src/main/ipc/plugins/plugins.ts               |   9 +
+ .../plugin-frame-guest-sessions.ts            |  55 +++-
+ .../panels/lazy-plugin-panel-bridge.ts        |   4 +
+ .../panels/lazy-plugin-panel-controller.ts    |   3 +
+ .../plugin-paired-frame-documents.ts          |  77 +++++
+ .../plugin-paired-frame-entry.ts              |  70 ++++
+ .../plugin-paired-frame-registry.ts           |  33 ++
+ .../plugin-paired-frame-sessions.ts           | 304 ++++++++++++++++++
+ .../plugin-paired-frame-stream.ts             | 132 ++++++++
+ .../plugins/panels/plugin-frame-viewers.ts    |  72 +++++
+ .../plugins/panels/plugin-panel-bridge.ts     |  24 +-
+ .../plugins/panels/plugin-panel-controller.ts |  27 +-
+ .../runtime/plugin-service-host-call.ts       |   3 +-
+ .../rpc/dispatch/rpc-params-type-parity.ts    |   9 +-
+ .../rpc/methods/lazy-rpc-method-groups.ts     |   5 +
+ .../plugin-paired-frame-methods.test.ts       | 162 ++++++++++
+ .../plugins/plugin-paired-frame-methods.ts    | 206 ++++++++++++
+ .../rpc/methods/rpc-method-registry.ts        |   2 +
+ src/preload/api/plugins/plugin-host-api.ts    |   3 +
+ src/preload/api/plugins/plugins-bridge.ts     |   3 +
+ .../editor/panel/EditorEditFileSurface.tsx    |   1 +
+ .../PluginCustomEditorFrame.tsx               |  18 +-
+ .../frames/PluginPairedFrameNotice.tsx        |  67 ++++
+ .../plugins/frames/use-paired-frame.ts        | 118 +++++++
+ .../plugins/frames/use-plugin-frame-entry.ts  |  74 ++++-
+ .../plugin-panels/PluginPanel.tsx             |  32 +-
+ .../plugins/frames/plugin-frame-bridge.ts     |   3 +
+ .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
+ .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
+ 31 files changed, 1643 insertions(+), 52 deletions(-)
+ create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
+ create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
+ create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
+ create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-sessions.ts
+ create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-stream.ts
+ create mode 100644 src/main/plugins/panels/plugin-frame-viewers.ts
+ create mode 100644 src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
+ create mode 100644 src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts
+ create mode 100644 src/renderer/src/components/plugins/frames/PluginPairedFrameNotice.tsx
+ create mode 100644 src/renderer/src/components/plugins/frames/use-paired-frame.ts
+ create mode 100644 src/shared/plugins/frames/plugin-paired-frame.ts
+
+diff --git a/src/main/ipc/plugins/plugin-frame-entry-ipc.ts b/src/main/ipc/plugins/plugin-frame-entry-ipc.ts
+index 3592a425b74..ef7680cf7f3 100644
+--- a/src/main/ipc/plugins/plugin-frame-entry-ipc.ts
++++ b/src/main/ipc/plugins/plugin-frame-entry-ipc.ts
+@@ -3,6 +3,8 @@ import { z } from 'zod'
+ import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
+ import type { PluginFrameEntry } from '../../../shared/plugins/frames/plugin-frame-bridge'
+ import type { Store } from '../../persistence/loading-store/store'
++import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plugin-paired-frame'
++import { openPluginFrameFromServer } from '../../plugins/panels/paired-frames/plugin-paired-frame-entry'
+ import type { PluginService } from '../../plugins/plugin-service'
+ import { bindPluginPanelOwnerLifecycle } from '../../plugins/panels/panel-lifetime/plugin-panel-owner-lifecycle'
+ import { preparePluginFrameGuest } from '../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'
+@@ -14,11 +16,16 @@ import {
+ import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
+ import { rendererPanelOwner } from './plugin-panel-owner-key'
+ 
++const pairedTargetSchema = lazyZodSchema(() =>
++  z.object({ environmentId: z.string().min(1), workspaceId: z.string().min(1).optional() })
++)
++
+ const readPanelEntryArgsSchema = lazyZodSchema(() =>
+   z.object({
+     pluginKey: z.string().min(1),
+     panelId: z.string().min(1),
+-    theme: pluginFrameThemeSchema.optional()
++    theme: pluginFrameThemeSchema.optional(),
++    server: pairedTargetSchema.optional()
+   })
+ )
+ 
+@@ -26,13 +33,19 @@ const readCustomEditorEntryArgsSchema = lazyZodSchema(() =>
+   z.object({
+     pluginKey: z.string().min(1),
+     editorId: z.string().min(1),
+-    theme: pluginFrameThemeSchema.optional()
++    theme: pluginFrameThemeSchema.optional(),
++    server: pairedTargetSchema.optional()
+   })
+ )
+ 
+ export { rendererPanelOwner }
+ 
+-type FrameRequest = { pluginKey: string; surface: 'panel' | 'editor'; id: string }
++type FrameRequest = {
++  pluginKey: string
++  surface: 'panel' | 'editor'
++  id: string
++  server?: PluginPairedFrameTarget
++}
+ 
+ /** Desktop frame entries: an isolated guest, or (kill switch off) the srcdoc iframe document. */
+ export function registerPluginFrameEntryHandlers(
+@@ -40,7 +53,7 @@ export function registerPluginFrameEntryHandlers(
+   pluginService: PluginService,
+   ipc: IpcHandleRegistrar = ipcMain
+ ): void {
+-  const openFrameEntry = async (
++  const openLocalEntry = async (
+     sender: IpcMainInvokeEvent['sender'],
+     frame: FrameRequest
+   ): Promise<PluginFrameEntry | null> => {
+@@ -70,6 +83,23 @@ export function registerPluginFrameEntryHandlers(
+     }
+     return { ...entry, guest }
+   }
++  const openFrameEntry = async (
++    sender: IpcMainInvokeEvent['sender'],
++    frame: FrameRequest
++  ): Promise<PluginFrameEntry | null> => {
++    const { server, ...local } = frame
++    // Guests only: a server's page never runs in the srcdoc fallback, inside Orca's own page.
++    if (!server || !isPluginFrameIsolationEnabled(store.getSettings())) {
++      return openLocalEntry(sender, local)
++    }
++    await pluginService.whenReady()
++    const served = await openPluginFrameFromServer(pluginService, sender, { ...local, server })
++    if (served && 'entry' in served) {
++      return served.entry
++    }
++    const entry = await openLocalEntry(sender, local)
++    return entry && served ? { ...entry, paired: served.paired } : entry
++  }
+ 
+   ipc.handle('plugins:readPanelEntry', (event, args: unknown) => {
+     const parsed = readPanelEntryArgsSchema.parse(args)
+@@ -77,7 +107,8 @@ export function registerPluginFrameEntryHandlers(
+     return openFrameEntry(event.sender, {
+       pluginKey: parsed.pluginKey,
+       surface: 'panel',
+-      id: parsed.panelId
++      id: parsed.panelId,
++      server: parsed.server
+     })
+   })
+ 
+@@ -87,7 +118,8 @@ export function registerPluginFrameEntryHandlers(
+     return openFrameEntry(event.sender, {
+       pluginKey: parsed.pluginKey,
+       surface: 'editor',
+-      id: parsed.editorId
++      id: parsed.editorId,
++      server: parsed.server
+     })
+   })
+ }
+diff --git a/src/main/ipc/plugins/plugin-panel-push-ipc.ts b/src/main/ipc/plugins/plugin-panel-push-ipc.ts
+index f8568807922..4d4e8f37862 100644
+--- a/src/main/ipc/plugins/plugin-panel-push-ipc.ts
++++ b/src/main/ipc/plugins/plugin-panel-push-ipc.ts
+@@ -5,6 +5,7 @@ import { panelSessionTokenSchema } from '../../../shared/plugins/frames/plugin-f
+ import type { PluginService } from '../../plugins/plugin-service'
+ import { addFanoutListener } from '../../runtime/events/event-listener-fanout'
+ import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
++import { pairedFrameRoute } from '../../plugins/panels/paired-frames/plugin-paired-frame-registry'
+ import { rendererPanelOwner } from './plugin-panel-owner-key'
+ 
+ const panelPushArgsSchema = lazyZodSchema(() =>
+@@ -26,9 +27,20 @@ export function registerPluginPanelPushHandlers(
+   const pushes = new Map<string, { stop: () => void; releaseDestroyed: () => void }>()
+   const openGenerations = new Map<string, number>()
+   ipc.handle('plugins:openPanelPush', async (event, args: unknown): Promise<boolean> => {
+-    await pluginService.whenReady()
+-    const parsed = panelPushArgsSchema.safeParse(args)
+     const { sender } = event
++    const parsed = panelPushArgsSchema.safeParse(args)
++    const paired = parsed.success
++      ? pairedFrameRoute(rendererPanelOwner(sender.id), parsed.data)
++      : null
++    if (parsed.success && paired) {
++      paired.openPush((push) => {
++        if (!sender.isDestroyed()) {
++          sender.send(PLUGIN_PANEL_PUSH_CHANNEL, { sessionToken: parsed.data.sessionToken, push })
++        }
++      })
++      return true
++    }
++    await pluginService.whenReady()
+     const session = parsed.success
+       ? pluginService.panels.sessionCaller(rendererPanelOwner(sender.id), parsed.data.sessionToken)
+       : null
+@@ -68,6 +80,7 @@ export function registerPluginPanelPushHandlers(
+   ipc.handle('plugins:closePanelPush', (event, args: unknown): void => {
+     const parsed = panelPushArgsSchema.safeParse(args)
+     if (parsed.success) {
++      pairedFrameRoute(rendererPanelOwner(event.sender.id), parsed.data)?.closePush()
+       const key = `${event.sender.id}\0${parsed.data.sessionToken}`
+       openGenerations.delete(key)
+       const push = pushes.get(key)
+diff --git a/src/main/ipc/plugins/plugins.ts b/src/main/ipc/plugins/plugins.ts
+index 78494df01e8..af271039726 100644
+--- a/src/main/ipc/plugins/plugins.ts
++++ b/src/main/ipc/plugins/plugins.ts
+@@ -2,10 +2,12 @@ import { ipcMain } from 'electron'
+ import { z } from 'zod'
+ import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
+ import type { Store } from '../../persistence/loading-store/store'
++import { panelActionCallSchema } from '../../../shared/plugins/frames/plugin-frame-bridge'
+ import type { PluginHostCallOutcome } from '../../../shared/plugins/frames/plugin-protocol'
+ import { getPluginsDataDir } from '../../plugins/discovery/plugin-discovery'
+ import { takeRequiredPluginFailures } from '../../plugins/catalog/required-plugin-failures'
+ import type { PluginService } from '../../plugins/plugin-service'
++import { pairedFrameRoute } from '../../plugins/panels/paired-frames/plugin-paired-frame-registry'
+ import { rendererPanelOwner } from './plugin-panel-owner-key'
+ import { registerPluginPanelPushHandlers } from './plugin-panel-push-ipc'
+ import { registerPluginStatusBarHandlers } from './plugin-status-bar-ipc'
+@@ -201,6 +203,13 @@ export function registerPluginHandlers(
+   ipc.handle(
+     'plugins:panelAction',
+     async (event, args: unknown): Promise<PluginHostCallOutcome> => {
++      const paired = pairedFrameRoute(rendererPanelOwner(event.sender.id), args)
++      if (paired) {
++        const call = panelActionCallSchema.safeParse(args)
++        return call.success
++          ? paired.call(call.data.action, call.data.params)
++          : { ok: false, code: 'invalid_request', error: 'malformed panel action call' }
++      }
+       await pluginService.whenReady()
+       return pluginService.panels.execute(rendererPanelOwner(event.sender.id), args, {
+         desktop: true,
+diff --git a/src/main/plugins/panels/guest-isolation/plugin-frame-guest-sessions.ts b/src/main/plugins/panels/guest-isolation/plugin-frame-guest-sessions.ts
+index fb7052ea428..5cc40343385 100644
+--- a/src/main/plugins/panels/guest-isolation/plugin-frame-guest-sessions.ts
++++ b/src/main/plugins/panels/guest-isolation/plugin-frame-guest-sessions.ts
+@@ -15,6 +15,12 @@ import type { ValidDiscoveredPlugin } from '../../discovery/plugin-discovery'
+ import { pluginFrameContentRevision } from '../../development/plugin-dev-revision'
+ import type { KeybindingOverrides } from '../../../../shared/keybindings/types'
+ import { createPluginFrameRequestHandler } from '../plugin-frame-protocol'
++import {
++  createPairedFrameRequestHandler,
++  isPairedFrameKey,
++  publishPairedFrame,
++  type PluginPairedFrameSource
++} from '../paired-frames/plugin-paired-frame-documents'
+ import { pluginFrameAttachKey } from './plugin-frame-request-policy'
+ import { applyPluginFrameSessionPolicies } from './plugin-frame-session-policies'
+ import {
+@@ -114,15 +120,17 @@ async function configureSession(frameKey: string): Promise<Session> {
+   if (!sess.protocol.isProtocolHandled(PLUGIN_FRAME_SCHEME)) {
+     sess.protocol.handle(
+       PLUGIN_FRAME_SCHEME,
+-      createPluginFrameRequestHandler(
+-        {
+-          findApprovedPluginByFrameKey,
+-          currentTheme: currentPluginFrameThemeSnapshot,
+-          log: (pluginKey, line) => console.warn(`[plugins] ${pluginKey}: ${line}`),
+-          readDeclarativeRuntime
+-        },
+-        frameKey
+-      )
++      isPairedFrameKey(frameKey)
++        ? createPairedFrameRequestHandler(frameKey, currentPluginFrameThemeSnapshot)
++        : createPluginFrameRequestHandler(
++            {
++              findApprovedPluginByFrameKey,
++              currentTheme: currentPluginFrameThemeSnapshot,
++              log: (pluginKey, line) => console.warn(`[plugins] ${pluginKey}: ${line}`),
++              readDeclarativeRuntime
++            },
++            frameKey
++          )
+     )
+   }
+   applyPluginFrameSessionPolicies(sess, frameKey)
+@@ -215,13 +223,36 @@ export async function preparePluginFrameGuest(
+   })
+ }
+ 
++/** A paired server's page, in a partition of its own (paired-frames/). */
++export async function preparePairedFrameGuest(
++  source: PluginPairedFrameSource
++): Promise<PluginFrameGuest | null> {
++  const { frameKey, url } = publishPairedFrame(source)
++  try {
++    const firstUse = !sessionsByKey.has(frameKey)
++    const sess = await ensureSession(frameKey)
++    if (firstUse) {
++      // No uninstall here ever clears it, so what it stored lasts one run of the app.
++      await sess.clearStorageData()
++    }
++    readyKeys.add(frameKey)
++  } catch (error) {
++    console.warn(`[plugins] frame session for ${source.pluginKey} on a server failed:`, error)
++    return null
++  }
++  return { partition: pluginFramePartition(frameKey), url }
++}
++
++const isServedFrameKey = (frameKey: string): boolean =>
++  isPairedFrameKey(frameKey) || findApprovedPluginByFrameKey(frameKey) !== null
++
+ function admitAttach(partition: string, src: string): boolean {
+   const frameKey = pluginFrameAttachKey(readPluginFramePartitionKey(partition), src)
+   return (
+     frameKey !== null &&
+     !dirtyFrameKeys.has(frameKey) &&
+     readyKeys.has(frameKey) &&
+-    findApprovedPluginByFrameKey(frameKey) !== null
++    isServedFrameKey(frameKey)
+   )
+ }
+ 
+@@ -317,13 +348,13 @@ export async function clearPluginFrameStorage(pluginKey: string): Promise<void>
+  *  and a kill-listed one loses its storage too. */
+ export async function revokeUnapprovedPluginFrames(): Promise<void> {
+   for (const [frameKey, pending] of sessionsByKey) {
+-    if (findApprovedPluginByFrameKey(frameKey)) {
++    if (isServedFrameKey(frameKey)) {
+       continue
+     }
+     const sess = await pending.catch(() => null)
+     // Why re-check: an approval (e.g. a reinstall) can land while the session resolves, and its
+     // fresh guest must survive this stale verdict.
+-    if (sess && !findApprovedPluginByFrameKey(frameKey)) {
++    if (sess && !isServedFrameKey(frameKey)) {
+       closePluginFrameGuests(sess)
+     }
+   }
+diff --git a/src/main/plugins/panels/lazy-plugin-panel-bridge.ts b/src/main/plugins/panels/lazy-plugin-panel-bridge.ts
+index 67527239566..c5fbcf16ff6 100644
+--- a/src/main/plugins/panels/lazy-plugin-panel-bridge.ts
++++ b/src/main/plugins/panels/lazy-plugin-panel-bridge.ts
+@@ -80,6 +80,10 @@ export class LazyPluginPanelBridge {
+     }
+   }
+ 
++  replayWorkspace(panelId: string): void {
++    this.bridge?.replayWorkspace(panelId)
++  }
++
+   hasSubscribers(event: PluginEventName): boolean {
+     return this.bridge?.hasSubscribers(event) ?? false
+   }
+diff --git a/src/main/plugins/panels/lazy-plugin-panel-controller.ts b/src/main/plugins/panels/lazy-plugin-panel-controller.ts
+index 7eeae1aa98f..48662a51e38 100644
+--- a/src/main/plugins/panels/lazy-plugin-panel-controller.ts
++++ b/src/main/plugins/panels/lazy-plugin-panel-controller.ts
+@@ -47,6 +47,9 @@ export class LazyPluginPanelController implements PluginPanelControllerSurface {
+   readEntry: PluginPanelController['readEntry'] = async (...args) =>
+     (await this.load()).readEntry(...args)
+ 
++  readSource: PluginPanelController['readSource'] = async (...args) =>
++    (await this.load()).readSource(...args)
++
+   open: PluginPanelController['open'] = async (...args) => (await this.load()).open(...args)
+ 
+   openCustomEditor: PluginPanelController['openCustomEditor'] = async (...args) =>
+diff --git a/src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts b/src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
+new file mode 100644
+index 00000000000..ab3df818d45
+--- /dev/null
++++ b/src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
+@@ -0,0 +1,77 @@
++import { createHash } from 'node:crypto'
++import {
++  parsePluginFrameUrl,
++  pluginFrameKey,
++  pluginFrameUrl
++} from '../../../../shared/plugins/frames/plugin-frame-guest'
++import {
++  buildPluginGuestShellHtml,
++  type PluginFrameSurface
++} from '../../../../shared/plugins/frames/plugin-panel-shell'
++import type { PluginFrameTheme } from '../../../../shared/plugins/frames/plugin-frame-bridge'
++import { bufferedResponse, notFound } from '../frame-serving/plugin-frame-responses'
++import { HTML_CONTENT_TYPE } from '../frame-serving/plugin-frame-content-types'
++
++export type PluginPairedFrameSource = {
++  environmentId: string
++  serverName: string
++  pluginKey: string
++  surface: PluginFrameSurface
++  contributionId: string
++  html: string
++}
++
++type Document = { html: string; surface: PluginFrameSurface }
++
++// In memory only: a paired server's page is never written to, or read from, this machine's disk.
++const documentsByFrameKey = new Map<string, Map<string, Document>>()
++
++/** Its own partition per server and plugin, apart from this Orca's copy of the same plugin. */
++export function pairedFrameKey(environmentId: string, pluginKey: string): string {
++  return pluginFrameKey(`paired-server\0${environmentId}\0${pluginKey}`)
++}
++
++export function isPairedFrameKey(frameKey: string): boolean {
++  return documentsByFrameKey.has(frameKey)
++}
++
++/** Keeps the page for its guest to load and names its URL, which changes only with the page. */
++export function publishPairedFrame(source: PluginPairedFrameSource): {
++  frameKey: string
++  url: string
++} {
++  const frameKey = pairedFrameKey(source.environmentId, source.pluginKey)
++  const path = `${source.surface}-${source.contributionId}.html`
++  const documents = documentsByFrameKey.get(frameKey) ?? new Map<string, Document>()
++  documentsByFrameKey.set(frameKey, documents)
++  const name = source.serverName.replace(/[^\p{L}\p{N} .@_-]/gu, '')
++  // Why in the page: a panel may word things by the server it runs on before its worker answers.
++  const html = `<meta name="orca-server" content="${name}">\n${source.html}`
++  documents.set(path, { html, surface: source.surface })
++  const revision = createHash('sha256').update(html).digest('hex').slice(0, 16)
++  return { frameKey, url: `${pluginFrameUrl(frameKey, path)}?rev=${revision}` }
++}
++
++/** Serves only the published pages of one server's plugin; every other path is 404. */
++export function createPairedFrameRequestHandler(
++  frameKey: string,
++  currentTheme: () => PluginFrameTheme | null
++): (request: Request) => Promise<Response> {
++  return async (request) => {
++    const target = parsePluginFrameUrl(request.url)
++    const document =
++      request.method === 'GET' && target?.frameKey === frameKey && target.segments.length === 1
++        ? documentsByFrameKey.get(frameKey)?.get(target.segments[0] ?? '')
++        : undefined
++    return document
++      ? bufferedResponse(
++          request,
++          HTML_CONTENT_TYPE,
++          Buffer.from(
++            buildPluginGuestShellHtml(document.html, document.surface, { theme: currentTheme() }),
++            'utf8'
++          )
++        )
++      : notFound()
++  }
++}
+diff --git a/src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts b/src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
+new file mode 100644
+index 00000000000..83eee50fbab
+--- /dev/null
++++ b/src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
+@@ -0,0 +1,70 @@
++import type { WebContents } from 'electron'
++import type { PluginFrameEntry } from '../../../../shared/plugins/frames/plugin-frame-bridge'
++import {
++  offersPairedFrame,
++  type PluginPairedFrameState,
++  type PluginPairedFrameTarget
++} from '../../../../shared/plugins/frames/plugin-paired-frame'
++import type { PluginFrameSurface } from '../../../../shared/plugins/frames/plugin-panel-shell'
++import { rendererPanelOwner } from '../../../ipc/plugins/plugin-panel-owner-key'
++import type { PluginService } from '../../plugin-service'
++import { openPairedFrame, releasePairedFramesOf } from './plugin-paired-frame-sessions'
++
++const watchedWindows = new WeakSet<WebContents>()
++
++/** A window that closes, crashes or reloads takes its servers' frames with it. */
++function watchWindow(sender: WebContents, ownerKey: string): void {
++  if (watchedWindows.has(sender)) {
++    return
++  }
++  watchedWindows.add(sender)
++  const release = (): void => releasePairedFramesOf(ownerKey)
++  sender.once('destroyed', release)
++  sender.on('render-process-gone', release)
++  sender.on('did-navigate', release)
++}
++
++/**
++ * The paired server's own frame for this plugin, `paired` with the reason this Orca's copy shows
++ * instead, or null when the plugin here does not offer paired frames (servers are then not asked).
++ */
++export async function openPluginFrameFromServer(
++  service: PluginService,
++  sender: WebContents,
++  frame: {
++    pluginKey: string
++    surface: PluginFrameSurface
++    id: string
++    server: PluginPairedFrameTarget
++  }
++): Promise<{ entry: PluginFrameEntry } | { paired: PluginPairedFrameState } | null> {
++  const { pluginKey, surface, id } = frame
++  const html = await service.panels.readSource(pluginKey, surface, id).catch(() => null)
++  if (html === null || !offersPairedFrame(html)) {
++    return null
++  }
++  const ownerKey = rendererPanelOwner(sender.id)
++  watchWindow(sender, ownerKey)
++  const opened = await openPairedFrame({
++    userDataPath: service.options.userDataPath,
++    ownerKey,
++    target: frame.server,
++    pluginKey,
++    surface,
++    contributionId: id
++  })
++  if (!opened) {
++    return null
++  }
++  const { serverName } = opened
++  const localVersion = service.findApprovedPlugin(pluginKey, true)?.manifest.version
++  if (!('problem' in opened)) {
++    const { sessionToken, guest, version } = opened
++    const paired = { serverName, serverVersion: version, localVersion }
++    return { entry: { html: '', sessionToken, guest, paired } }
++  }
++  const paired = { serverName, problem: opened.problem, localVersion }
++  return opened.problem === 'offline'
++    ? { entry: { html: '', sessionToken: '', paired } }
++    : { paired }
++}
+diff --git a/src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts b/src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
+new file mode 100644
+index 00000000000..ae912814ea7
+--- /dev/null
++++ b/src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
+@@ -0,0 +1,33 @@
++import type { PluginHostCallOutcome } from '../../../../shared/plugins/frames/plugin-protocol'
++
++/** One paired server's frame in one window. Its calls and pushes go to that server only. */
++export type PluginPairedFrameRoute = {
++  ownerKey: string
++  call(action: string, params: unknown): Promise<PluginHostCallOutcome>
++  openPush(deliver: (push: unknown) => void): void
++  closePush(): void
++}
++
++/**
++ * Session tokens of paired servers' frames. They are minted apart from this Orca's own plugin
++ * sessions, so a token is either a server's frame or a local one, never both: a server's frame
++ * cannot reach the plugin host here.
++ */
++const routes = new Map<string, PluginPairedFrameRoute>()
++
++export function registerPairedFrameRoute(token: string, route: PluginPairedFrameRoute): void {
++  routes.set(token, route)
++}
++
++export function removePairedFrameRoute(token: string): void {
++  routes.delete(token)
++}
++
++export function pairedFrameRoute(ownerKey: string, input: unknown): PluginPairedFrameRoute | null {
++  const token =
++    typeof input === 'object' && input !== null && 'sessionToken' in input
++      ? input.sessionToken
++      : null
++  const route = typeof token === 'string' ? routes.get(token) : undefined
++  return route?.ownerKey === ownerKey ? route : null
++}
+diff --git a/src/main/plugins/panels/paired-frames/plugin-paired-frame-sessions.ts b/src/main/plugins/panels/paired-frames/plugin-paired-frame-sessions.ts
+new file mode 100644
+index 00000000000..8de731bfcf7
+--- /dev/null
++++ b/src/main/plugins/panels/paired-frames/plugin-paired-frame-sessions.ts
+@@ -0,0 +1,304 @@
++import { randomBytes } from 'node:crypto'
++import { z } from 'zod'
++import { lazyZodSchema } from '../../../../shared/schema/lazy-zod-schema'
++import {
++  PLUGIN_PAIRED_FRAME_CALL_METHOD,
++  PLUGIN_PAIRED_FRAME_FOCUS_METHOD,
++  type PluginPairedFrameProblem
++} from '../../../../shared/plugins/frames/plugin-paired-frame'
++import type { PluginFrameGuest } from '../../../../shared/plugins/frames/plugin-frame-bridge'
++import {
++  normalizePluginErrorCode,
++  type PluginHostCallOutcome
++} from '../../../../shared/plugins/frames/plugin-protocol'
++import { getPluginHostMethodSpec } from '../../../../shared/plugins/workers/plugin-host-api'
++import { PLUGIN_PANEL_REQUEST_MAX_TIMEOUT_MS } from '../../../../shared/plugins/workers/plugin-panel-bridge-protocol'
++import { resolveEnvironment } from '../../../../shared/remote-runtime/host-store/runtime-environment-store'
++import { sharedHostKey } from '../../../../shared/remote-runtime/pairing/shared-host-keys'
++import { parseRelayedWslHostEnvironmentId } from '../../../../shared/remote-runtime/relay/relayed-wsl-host-id'
++import { isTeammateViewSelector } from '../../../bots/team-share/teammate-view-caller'
++import { callRuntimeEnvironment } from '../../../ipc/runtime-environments/requests/runtime-environment-transport-routing'
++import { preparePairedFrameGuest } from '../guest-isolation/plugin-frame-guest-sessions'
++import { registerPairedFrameRoute, removePairedFrameRoute } from './plugin-paired-frame-registry'
++import {
++  openPairedFrameStream,
++  PAIRED_FRAME_OPEN_TIMEOUT_MS,
++  type PluginPairedFrameRequest
++} from './plugin-paired-frame-stream'
++
++const CALL_TIMEOUT_MS = PLUGIN_PANEL_REQUEST_MAX_TIMEOUT_MS + 10_000
++/** A frame that remounts (a new page, a reload) keeps its stream; one that is gone loses it. */
++const RELEASE_AFTER_MS = 10_000
++
++export type PluginPairedFrameOpening = { serverName: string } & (
++  | { problem: PluginPairedFrameProblem }
++  | { sessionToken: string; guest: PluginFrameGuest; version: string }
++)
++
++type Link = { viewerId: string; version: string; guest: PluginFrameGuest; close: () => void }
++
++const callAnswer = lazyZodSchema(() =>
++  z.object({
++    outcome: z.union([
++      z.object({ ok: z.literal(true), value: z.unknown() }),
++      z.object({
++        ok: z.literal(false),
++        code: z.string(),
++        error: z.string(),
++        retryAfterMs: z.number().optional()
++      })
++    ])
++  })
++)
++
++const unavailable = (error: string): PluginHostCallOutcome => ({
++  ok: false,
++  code: 'unavailable',
++  error
++})
++
++/** Only servers this person paired: not a teammate's shared agent, nor another machine's WSL. */
++function isOwnPairedServer(environmentId: string): boolean {
++  return (
++    !isTeammateViewSelector(environmentId) &&
++    sharedHostKey(environmentId) === null &&
++    parseRelayedWslHostEnvironmentId(environmentId) === null
++  )
++}
++
++/**
++ * One paired server's frame in one window. It outlives a dropped connection: the page and its
++ * unsent input stay, and a new stream picks up its subscriptions.
++ */
++class PluginPairedFrameSession {
++  readonly sessionToken = randomBytes(32).toString('base64url')
++  private link: Link | null = null
++  private opening: Promise<PluginPairedFrameOpening> | null = null
++  private deliver: ((push: unknown) => void) | null = null
++  private readonly events = new Set<unknown>()
++  private guestUrl: string | null = null
++  private workspaceId: string | undefined
++  private released = false
++  private releaseTimer: ReturnType<typeof setTimeout> | null = null
++
++  constructor(
++    private readonly request: PluginPairedFrameRequest,
++    private readonly serverName: string,
++    private readonly onReleased: () => void
++  ) {
++    registerPairedFrameRoute(this.sessionToken, {
++      ownerKey: request.ownerKey,
++      call: (action, params) => this.call(action, params),
++      openPush: (deliver) => {
++        this.deliver = deliver
++        this.keep()
++      },
++      closePush: () => {
++        this.deliver = null
++        this.releaseSoon()
++      }
++    })
++  }
++
++  async open(workspaceId: string | undefined): Promise<PluginPairedFrameOpening> {
++    const moved = workspaceId !== this.workspaceId
++    this.workspaceId = workspaceId
++    if (!this.deliver) {
++      this.releaseSoon()
++    }
++    if (this.link) {
++      if (moved) {
++        void this.ask(PLUGIN_PAIRED_FRAME_FOCUS_METHOD, {
++          viewerId: this.link.viewerId,
++          workspaceId
++        }).catch(() => undefined)
++      }
++      return this.opened(this.link)
++    }
++    this.opening ??= this.connect(workspaceId).finally(() => {
++      this.opening = null
++    })
++    const result = await this.opening
++    // The window moved on while the server answered.
++    return this.workspaceId === workspaceId || !this.link ? result : this.open(this.workspaceId)
++  }
++
++  release(): void {
++    if (this.released) {
++      return
++    }
++    this.released = true
++    this.keep()
++    this.deliver = null
++    removePairedFrameRoute(this.sessionToken)
++    this.link?.close()
++    this.link = null
++    this.onReleased()
++  }
++
++  private opened(link: Link): PluginPairedFrameOpening {
++    return {
++      serverName: this.serverName,
++      sessionToken: this.sessionToken,
++      guest: link.guest,
++      version: link.version
++    }
++  }
++
++  private keep(): void {
++    if (this.releaseTimer) {
++      clearTimeout(this.releaseTimer)
++      this.releaseTimer = null
++    }
++  }
++
++  private releaseSoon(): void {
++    this.keep()
++    this.releaseTimer = setTimeout(
++      () => this.release(),
++      RELEASE_AFTER_MS + PAIRED_FRAME_OPEN_TIMEOUT_MS
++    )
++    this.releaseTimer.unref?.()
++  }
++
++  private ask(method: string, params: unknown, signal?: AbortSignal) {
++    const { userDataPath, target } = this.request
++    return callRuntimeEnvironment(
++      userDataPath,
++      target.environmentId,
++      method,
++      params,
++      CALL_TIMEOUT_MS,
++      undefined,
++      undefined,
++      signal ? { signal } : undefined
++    )
++  }
++
++  private async connect(workspaceId: string | undefined): Promise<PluginPairedFrameOpening> {
++    const { serverName, request } = this
++    const opened = await openPairedFrameStream(request, workspaceId, {
++      push: (push) => this.deliver?.(push),
++      lost: (viewerId) => {
++        // Only this stream's own link: a newer one may already have replaced it.
++        if (this.link?.viewerId === viewerId) {
++          this.link = null
++          this.deliver?.({ kind: 'paired-lost' })
++        }
++      }
++    })
++    if ('problem' in opened) {
++      return { serverName, problem: opened.problem }
++    }
++    const { ready, close } = opened
++    const guest = await preparePairedFrameGuest({
++      environmentId: request.target.environmentId,
++      serverName,
++      pluginKey: request.pluginKey,
++      surface: request.surface,
++      contributionId: request.contributionId,
++      html: ready.html
++    })
++    if (!guest || this.released || opened.ended()) {
++      close()
++      return { serverName, problem: 'offline' }
++    }
++    if (guest.url !== this.guestUrl) {
++      // Another page: its own code subscribes again.
++      this.events.clear()
++      this.guestUrl = guest.url
++    }
++    this.link = { viewerId: ready.viewerId, version: ready.version, guest, close }
++    for (const event of this.events) {
++      void this.call('events.subscribe', { event })
++    }
++    return this.opened(this.link)
++  }
++
++  private async call(action: string, params: unknown): Promise<PluginHostCallOutcome> {
++    if (getPluginHostMethodSpec(action)?.userActivation === true) {
++      return {
++        ok: false,
++        code: 'not_permitted',
++        error: `${action} is not available to a panel that runs on a server`
++      }
++    }
++    const { link } = this
++    if (!link) {
++      return unavailable(`not connected to ${this.serverName}`)
++    }
++    try {
++      const response = await this.ask(PLUGIN_PAIRED_FRAME_CALL_METHOD, {
++        viewerId: link.viewerId,
++        action,
++        ...(params === undefined ? {} : { params })
++      })
++      if (!response.ok) {
++        return unavailable(response.error.message)
++      }
++      const { outcome } = callAnswer.parse(response.result)
++      if (!outcome.ok) {
++        return { ...outcome, code: normalizePluginErrorCode(outcome.code) }
++      }
++      if (action === 'events.subscribe' && params && typeof params === 'object') {
++        this.events.add('event' in params ? params.event : undefined)
++      }
++      return { ok: true, value: outcome.value }
++    } catch (error) {
++      return unavailable(error instanceof Error ? error.message : String(error))
++    }
++  }
++}
++
++const sessions = new Map<string, PluginPairedFrameSession>()
++
++/** The server's frame for a window, or why it has none; null when the target is not a server
++ *  this person paired. Asking again for a live frame only moves its focused workspace. */
++export async function openPairedFrame(
++  request: PluginPairedFrameRequest
++): Promise<PluginPairedFrameOpening | null> {
++  const { environmentId, workspaceId } = request.target
++  if (!isOwnPairedServer(environmentId)) {
++    return null
++  }
++  const environment = await resolveEnvironment(request.userDataPath, environmentId).catch(
++    () => null
++  )
++  if (!environment) {
++    return null
++  }
++  const key = JSON.stringify([
++    request.ownerKey,
++    environment.id,
++    request.pluginKey,
++    request.surface,
++    request.contributionId
++  ])
++  let session = sessions.get(key)
++  if (!session) {
++    const created = new PluginPairedFrameSession(
++      { ...request, target: { environmentId: environment.id } },
++      environment.name,
++      () => {
++        if (sessions.get(key) === created) {
++          sessions.delete(key)
++        }
++      }
++    )
++    sessions.set(key, created)
++    session = created
++  }
++  const opened = await session.open(workspaceId)
++  if ('problem' in opened && opened.problem !== 'offline') {
++    session.release()
++  }
++  return opened
++}
++
++export function releasePairedFramesOf(ownerKey: string): void {
++  for (const [key, session] of sessions) {
++    if (JSON.parse(key)[0] === ownerKey) {
++      session.release()
++    }
++  }
++}
+diff --git a/src/main/plugins/panels/paired-frames/plugin-paired-frame-stream.ts b/src/main/plugins/panels/paired-frames/plugin-paired-frame-stream.ts
+new file mode 100644
+index 00000000000..43fec0a6ac8
+--- /dev/null
++++ b/src/main/plugins/panels/paired-frames/plugin-paired-frame-stream.ts
+@@ -0,0 +1,132 @@
++import {
++  PLUGIN_PAIRED_FRAME_OPEN_METHOD,
++  pluginPairedFrameEventSchema,
++  type PluginPairedFrameEvent,
++  type PluginPairedFrameProblem,
++  type PluginPairedFrameTarget
++} from '../../../../shared/plugins/frames/plugin-paired-frame'
++import type { PluginFrameSurface } from '../../../../shared/plugins/frames/plugin-panel-shell'
++import { subscribeRuntimeEnvironment } from '../../../ipc/runtime-environments/requests/runtime-environment-transport-routing'
++
++export const PAIRED_FRAME_OPEN_TIMEOUT_MS = 15_000
++
++export type PluginPairedFrameRequest = {
++  userDataPath: string
++  ownerKey: string
++  target: PluginPairedFrameTarget
++  pluginKey: string
++  surface: PluginFrameSurface
++  contributionId: string
++}
++
++type Ready = Extract<PluginPairedFrameEvent, { type: 'ready' }>
++
++export type PluginPairedFrameStream =
++  | { problem: PluginPairedFrameProblem }
++  | { ready: Ready; close: () => void; ended: () => boolean }
++
++function problemOfCode(error: unknown): PluginPairedFrameProblem {
++  return typeof error === 'object' &&
++    error !== null &&
++    'code' in error &&
++    error.code === 'method_not_found'
++    ? 'unsupported'
++    : 'offline'
++}
++
++/** Resolves once the server answers with its page or a refusal, or the connection fails. */
++export function openPairedFrameStream(
++  request: PluginPairedFrameRequest,
++  workspaceId: string | undefined,
++  handlers: { push: (push: unknown) => void; lost: (viewerId: string) => void }
++): Promise<PluginPairedFrameStream> {
++  const { environmentId } = request.target
++  const controller = new AbortController()
++  let ended = false
++  let viewerId: string | null = null
++  let stream: { close: () => void } | null = null
++  return new Promise((resolve) => {
++    const finish = (problem: PluginPairedFrameProblem): void => {
++      if (ended) {
++        return
++      }
++      ended = true
++      clearTimeout(timer)
++      controller.abort(new Error('the connection to the server closed'))
++      stream?.close()
++      resolve({ problem })
++      if (viewerId !== null) {
++        handlers.lost(viewerId)
++      }
++    }
++    const timer = setTimeout(() => finish('offline'), PAIRED_FRAME_OPEN_TIMEOUT_MS)
++    const onEvent = (event: PluginPairedFrameEvent): void => {
++      switch (event.type) {
++        case 'ready':
++          clearTimeout(timer)
++          viewerId = event.viewerId
++          resolve({ ready: event, close: () => finish('offline'), ended: () => ended })
++          return
++        case 'refused':
++          finish(event.reason)
++          return
++        case 'push':
++          handlers.push(event.push)
++          return
++        case 'open-file': {
++          const { worktreeId, relativePath } = event
++          handlers.push({ kind: 'paired-open-file', environmentId, worktreeId, relativePath })
++          return
++        }
++        case 'focus-terminal':
++          handlers.push({
++            kind: 'paired-focus-terminal',
++            environmentId,
++            terminalId: event.terminalId
++          })
++          return
++        case 'end':
++          finish('offline')
++      }
++    }
++    subscribeRuntimeEnvironment(
++      request.userDataPath,
++      environmentId,
++      PLUGIN_PAIRED_FRAME_OPEN_METHOD,
++      {
++        pluginKey: request.pluginKey,
++        surface: request.surface,
++        contributionId: request.contributionId,
++        ...(workspaceId ? { workspaceId } : {})
++      },
++      PAIRED_FRAME_OPEN_TIMEOUT_MS,
++      {
++        onEvent: (payload) => {
++          if (payload.type === 'response') {
++            if (!payload.response.ok) {
++              finish(problemOfCode(payload.response.error))
++              return
++            }
++            const event = pluginPairedFrameEventSchema.safeParse(payload.response.result)
++            if (event.success && !ended) {
++              onEvent(event.data)
++            }
++          } else if (payload.type !== 'binary') {
++            finish(problemOfCode(payload))
++          }
++        },
++        onClose: () => finish('offline')
++      },
++      () => !ended,
++      controller.signal
++    ).then(
++      (opened) => {
++        stream = opened
++        if (ended) {
++          opened.close()
++        }
++      },
++      (error: unknown) => finish(problemOfCode(error))
++    )
++  })
++}
+diff --git a/src/main/plugins/panels/plugin-frame-viewers.ts b/src/main/plugins/panels/plugin-frame-viewers.ts
+new file mode 100644
+index 00000000000..c0336c2da9c
+--- /dev/null
++++ b/src/main/plugins/panels/plugin-frame-viewers.ts
+@@ -0,0 +1,72 @@
++import { z } from 'zod'
++import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
++import type { PluginPanelCaller } from '../../../shared/plugins/workers/plugin-panel-bridge-protocol'
++import type { PluginRuntimeDelegate } from '../workers/host-api/plugin-host-service-bindings'
++
++/**
++ * Open frames a paired desktop shows, by panel id, with the workspace that desktop has focused.
++ * For those frames that is the focused workspace; this host's own window (if any) is not theirs.
++ */
++const viewedWorkspaces = new Map<string, string | null>()
++
++export function setPluginFrameViewer(panelId: string, workspaceId: string | null): void {
++  viewedWorkspaces.set(panelId, workspaceId)
++}
++
++export function clearPluginFrameViewer(panelId: string): void {
++  viewedWorkspaces.delete(panelId)
++}
++
++export function isPluginFrameViewer(panelId: string): boolean {
++  return viewedWorkspaces.has(panelId)
++}
++
++/** What a worker hears about a paired frame's request: the workspace its person is looking at. */
++export function pluginFrameViewerOf(panelId: string): Pick<PluginPanelCaller, 'viewer'> {
++  const workspaceId = viewedWorkspaces.get(panelId)
++  return workspaceId === undefined ? {} : { viewer: { workspaceId } }
++}
++
++const shownWorktree = lazyZodSchema(() =>
++  z.object({
++    worktree: z.object({
++      id: z.string(),
++      path: z.string(),
++      branch: z.string().nullish(),
++      displayName: z.string(),
++      identity: z.object({ key: z.string() }).nullish()
++    })
++  })
++)
++
++/** `delegate` with the focused workspace of the frame that calls. */
++export function pluginDelegateForFrame(
++  delegate: PluginRuntimeDelegate,
++  panelId: string | undefined
++): PluginRuntimeDelegate {
++  if (panelId === undefined || !isPluginFrameViewer(panelId)) {
++    return delegate
++  }
++  return {
++    ...delegate,
++    resolveActiveWorktreeContext: async () => {
++      const workspaceId = viewedWorkspaces.get(panelId)
++      if (!workspaceId || !delegate.callRuntime) {
++        return null
++      }
++      const { worktree } = shownWorktree.parse(
++        await delegate.callRuntime('worktree.show', {
++          worktree: workspaceId.startsWith('identity:') ? workspaceId : `id:${workspaceId}`,
++          matchFolderWorkspaces: true
++        })
++      )
++      return {
++        worktreeId: worktree.id,
++        ...(worktree.identity ? { identityKey: worktree.identity.key } : {}),
++        path: worktree.path,
++        branch: worktree.branch ?? '',
++        displayName: worktree.displayName
++      }
++    }
++  }
++}
+diff --git a/src/main/plugins/panels/plugin-panel-bridge.ts b/src/main/plugins/panels/plugin-panel-bridge.ts
+index 4f88af81d47..417cc5059cc 100644
+--- a/src/main/plugins/panels/plugin-panel-bridge.ts
++++ b/src/main/plugins/panels/plugin-panel-bridge.ts
+@@ -33,6 +33,7 @@ import type { ValidDiscoveredPlugin } from '../discovery/plugin-discovery'
+ import type { PluginWorkerHandle } from '../workers/parent-process/plugin-host-process-types'
+ import { PluginHostCallError } from '../workers/host-api/plugin-host-call-scope'
+ import type { PluginRuntimeDelegate } from '../workers/host-api/plugin-host-service-bindings'
++import { isPluginFrameViewer, pluginDelegateForFrame } from './plugin-frame-viewers'
+ import { readPluginWorkspaceChange } from '../runtime/plugin-runtime-binding'
+ import {
+   pluginFrameEventPayload,
+@@ -116,13 +117,22 @@ export class PluginPanelBridge {
+     // Why: a panel that subscribes after the last change (or before Orca focused a workspace)
+     // would otherwise show nothing until the next one.
+     if (event === 'workspace.changed') {
+-      const owed = this.replays.get(panelId) ?? new Set<PluginEventName>()
+-      owed.add(event)
+-      this.replays.set(panelId, owed)
+-      void this.replay(panelId)
++      this.replayWorkspace(panelId)
+     }
+   }
+ 
++  /** Sends the panel its current workspace if it subscribed: on subscribe, and when a paired
++   *  desktop showing it focuses another one. */
++  replayWorkspace(panelId: string): void {
++    if (!this.subscriptions.get(panelId)?.has('workspace.changed')) {
++      return
++    }
++    const owed = this.replays.get(panelId) ?? new Set<PluginEventName>()
++    owed.add('workspace.changed')
++    this.replays.set(panelId, owed)
++    void this.replay(panelId)
++  }
++
+   /** Delivers the current state for each subscription still owed it, once the channel is open. */
+   private async replay(panelId: string): Promise<void> {
+     const channel = this.channels.get(panelId)
+@@ -133,7 +143,9 @@ export class PluginPanelBridge {
+     }
+     this.replays.delete(panelId)
+     for (const event of owed) {
+-      const { context } = (await readPluginWorkspaceChange(delegate)).change
++      const { context } = (
++        await readPluginWorkspaceChange(pluginDelegateForFrame(delegate, panelId))
++      ).change
+       const payload = { context: pluginFrameWorkspaceContext(context) }
+       if (
+         this.channels.get(panelId) === channel &&
+@@ -231,6 +243,8 @@ export class PluginPanelBridge {
+     for (const [panelId, channel] of this.channels) {
+       if (
+         (!only || channel.pluginKey === only.pluginKey) &&
++        // This host's own focus is not a paired desktop's.
++        !(event === 'workspace.changed' && isPluginFrameViewer(panelId)) &&
+         this.subscriptions.get(panelId)?.has(event) === true &&
+         this.deps.findApprovedPlugin(channel.pluginKey) &&
+         pluginEventCapabilityGranted(event, this.deps.grantedCapabilities(channel.pluginKey))
+diff --git a/src/main/plugins/panels/plugin-panel-controller.ts b/src/main/plugins/panels/plugin-panel-controller.ts
+index 164075d7a17..541cab9f7aa 100644
+--- a/src/main/plugins/panels/plugin-panel-controller.ts
++++ b/src/main/plugins/panels/plugin-panel-controller.ts
+@@ -20,6 +20,7 @@ import type { PluginHostCaller } from '../runtime/plugin-service-host-call'
+ import { getPluginHostMethodSpec } from '../../../shared/plugins/workers/plugin-host-api'
+ import type { PluginContentVerifier } from '../artifacts/plugin-content-integrity'
+ import { PLUGIN_PANEL_ENTRY_MAX_BYTES } from '../../../shared/plugins/frames/plugin-frame-entry-limits'
++import { pluginFrameViewerOf } from './plugin-frame-viewers'
+ import { readContainedPluginArtifactText } from '../artifacts/plugin-contained-artifact'
+ import {
+   PluginPanelSessions,
+@@ -76,6 +77,25 @@ export class PluginPanelController {
+     return (await this.load(pluginKey, 'panel', panelId))?.entry ?? null
+   }
+ 
++  /** A declared html frame's own page, verified, for a paired desktop to wrap in its shell. */
++  async readSource(
++    pluginKey: string,
++    surface: PluginFrameSurface,
++    id: string
++  ): Promise<string | null> {
++    const plugin = this.options.resolveApprovedPlugin(pluginKey)
++    const contribution = plugin ? findFrameContribution(plugin, surface, id) : null
++    if (!plugin || !contribution || contribution.ui === 'components') {
++      return null
++    }
++    await this.options.contentVerifier.verify(plugin)
++    return readContainedPluginArtifactText(
++      plugin.rootDir,
++      contribution.entry,
++      PLUGIN_PANEL_ENTRY_MAX_BYTES
++    )
++  }
++
+   /** `shell: false` (desktop guests): the guest loads its own document, so no srcdoc HTML is
+    *  read, verified or sent; the protocol verifies the tree when the guest navigates. */
+   open(
+@@ -320,7 +340,12 @@ export class PluginPanelController {
+ }
+ 
+ function panelCaller(binding: ResolvedPluginPanelSession): PluginPanelCaller {
+-  return { id: binding.publicId, surface: binding.surface, contributionId: binding.contributionId }
++  return {
++    id: binding.publicId,
++    surface: binding.surface,
++    contributionId: binding.contributionId,
++    ...pluginFrameViewerOf(binding.publicId)
++  }
+ }
+ 
+ function findFrameContribution(
+diff --git a/src/main/plugins/runtime/plugin-service-host-call.ts b/src/main/plugins/runtime/plugin-service-host-call.ts
+index 6586f50df49..9f6066dc39c 100644
+--- a/src/main/plugins/runtime/plugin-service-host-call.ts
++++ b/src/main/plugins/runtime/plugin-service-host-call.ts
+@@ -17,6 +17,7 @@ import {
+ import type { PluginPanelCaller } from '../../../shared/plugins/workers/plugin-panel-bridge-protocol'
+ import type { PluginLinkClick } from '../../../shared/plugins/view/plugin-view-protocol'
+ import type { PluginPanelBridgeServices } from '../workers/host-api/plugin-host-panel-method-bindings'
++import { pluginDelegateForFrame } from '../panels/plugin-frame-viewers'
+ import type { PluginPanelBridge } from '../panels/plugin-panel-bridge'
+ import { pluginStatusBarRevision } from '../status-bar/plugin-status-bar-state'
+ import type {
+@@ -126,7 +127,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
+     services:
+       input.runtimeDelegate && hostCallRuntime
+         ? hostCallRuntime.bindPluginHostServices({
+-            delegate: input.runtimeDelegate,
++            delegate: pluginDelegateForFrame(input.runtimeDelegate, input.caller?.panel?.id),
+             pluginsDataDir: input.pluginsDataDir,
+             desktop: input.desktop,
+             panels: input.panels,
+diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
+index dbc21a21ed1..245f210a9cd 100644
+--- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
++++ b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
+@@ -8,7 +8,14 @@ import type { ALL_RPC_METHODS } from '../methods/rpc-method-registry'
+ type RegisteredMethod = (typeof ALL_RPC_METHODS)[number]
+ 
+ // These schemas reach into src/main and have no shared catalog entry.
+-type UncataloguedMethod = 'emulator.install' | 'orchestration.send' | 'orchestration.taskUpdate'
++type UncataloguedMethod =
++  | 'emulator.install'
++  | 'orchestration.send'
++  | 'orchestration.taskUpdate'
++  // Fork only: kept out of the generated catalog, which changes upstream every few days.
++  | 'plugins.pairedFrame.open'
++  | 'plugins.pairedFrame.call'
++  | 'plugins.pairedFrame.focus'
+ 
+ type IsAny<T> = 0 extends 1 & T ? true : false
+ 
+diff --git a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
+index 103509a6cad..3b09c6b5e3d 100644
+--- a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
++++ b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
+@@ -17,6 +17,11 @@ export const DEFAULT_LAZY_RPC_METHOD_GROUPS: readonly LazyRpcMethodGroup[] = [
+   group([], async () => (await import('./plugins/plugin-list-rpc')).PLUGIN_LIST_METHODS, {
+     exactNames: ['plugins.list']
+   }),
++  group(
++    ['plugins.pairedFrame.'],
++    async () => (await import('./plugins/plugin-paired-frame-methods')).PLUGIN_PAIRED_FRAME_METHODS,
++    { streamingNames: ['plugins.pairedFrame.open'] }
++  ),
+   group(['plugins.'], async () => {
+     const [a, b, c, d, e] = await Promise.all([
+       import('./plugins/plugins'),
+diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
+new file mode 100644
+index 00000000000..16ebc00f98c
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
+@@ -0,0 +1,162 @@
++import { mkdtemp, rm } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { PluginService } from '../../../../plugins/plugin-service'
++import {
++  installTestPlugin,
++  type InstalledTestPlugin
++} from '../../../../plugins/plugin-service.test-fixture'
++import type { PluginPairedFrameEvent } from '../../../../../shared/plugins/frames/plugin-paired-frame'
++import { RpcDispatcher } from '../../dispatcher'
++import type { OrcaRuntimeService } from '../../../orca-runtime'
++import { setPluginServiceForRpc } from './plugin-rpc-slots'
++import { PLUGIN_PAIRED_FRAME_METHODS } from './plugin-paired-frame-methods'
++
++const OPTED_IN = '<meta name="orca-paired-server" content="1"><p>server page</p>'
++
++describe('plugins.pairedFrame', () => {
++  let userDataPath: string
++  let service: PluginService
++  let installed: InstalledTestPlugin
++  let shown: string[]
++
++  const start = async (html: string, capabilities: { kind: string }[]): Promise<void> => {
++    installed = await installTestPlugin(
++      userDataPath,
++      {
++        id: 'board',
++        capabilities,
++        contributes: { panels: [{ id: 'main', title: 'Board', entry: 'panel.html' }] }
++      },
++      { 'panel.html': html }
++    )
++    service = new PluginService({
++      userDataPath,
++      hostVersion: '1.4.315',
++      isPluginSystemEnabled: () => true,
++      getDevPluginPaths: () => [],
++      getPluginConsents: () => ({ [installed.pluginKey]: installed.consentFingerprint }),
++      getDisabledPlugins: () => []
++    })
++    await service.initialize()
++    setPluginServiceForRpc(service)
++  }
++
++  const dispatcher = (): RpcDispatcher =>
++    new RpcDispatcher({
++      runtime: {
++        getRuntimeId: () => 'runtime',
++        registerSubscriptionCleanup: () => {},
++        cleanupSubscription: () => {},
++        showManagedWorktree: async (selector: string) => {
++          shown.push(selector)
++          return { id: 'repo::/srv/shop' }
++        }
++      } as unknown as OrcaRuntimeService,
++      methods: PLUGIN_PAIRED_FRAME_METHODS
++    })
++
++  const open = async (device: string) => {
++    const events: PluginPairedFrameEvent[] = []
++    const context = { clientId: device, pairedDeviceId: device, connectionId: `c-${device}` }
++    await dispatcher().dispatchStreaming(
++      {
++        id: 'open',
++        authToken: 't',
++        method: 'plugins.pairedFrame.open',
++        params: { pluginKey: installed.pluginKey, surface: 'panel', contributionId: 'main' }
++      },
++      (raw) => {
++        const response = JSON.parse(raw) as { ok: boolean; result: PluginPairedFrameEvent }
++        if (response.ok) {
++          events.push(response.result)
++        }
++      },
++      context
++    )
++    const ready = events.find((event) => event.type === 'ready')
++    const call = async (as: string, action: string, params: unknown) => {
++      const response = await dispatcher().dispatch(
++        {
++          id: 'call',
++          authToken: 't',
++          method: 'plugins.pairedFrame.call',
++          params: { viewerId: ready?.viewerId, action, params }
++        },
++        { clientId: as, pairedDeviceId: as, connectionId: 'another-socket' }
++      )
++      return response.ok ? (response.result as { outcome: unknown }).outcome : response.error
++    }
++    return { events, ready, call }
++  }
++
++  beforeEach(async () => {
++    userDataPath = await mkdtemp(join(tmpdir(), 'orca-paired-frame-'))
++    shown = []
++  })
++  afterEach(async () => {
++    setPluginServiceForRpc(null)
++    await service.dispose()
++    await rm(userDataPath, { recursive: true, force: true })
++  })
++
++  it('hands out a page only when it opts in, and never its session token', async () => {
++    await start('<p>server page</p>', [])
++    expect((await open('mac')).events).toEqual([
++      { type: 'refused', reason: 'outdated' },
++      { type: 'end' }
++    ])
++    await service.dispose()
++    await rm(join(userDataPath, 'plugins'), { recursive: true, force: true })
++    await start(OPTED_IN, [])
++    const { events, ready } = await open('mac')
++    expect(ready).toMatchObject({ type: 'ready', html: OPTED_IN, version: '1.0.0' })
++    expect(JSON.stringify(events)).not.toContain('sessionToken')
++  })
++
++  it('answers only the device that opened the frame', async () => {
++    await start(OPTED_IN, [{ kind: 'storage:own' }])
++    const { call } = await open('mac')
++    expect(await call('mac', 'nope.method', {})).toMatchObject({
++      ok: false,
++      code: 'unknown_method'
++    })
++    expect(await call('other-mac', 'nope.method', {})).toEqual({
++      ok: false,
++      code: 'unavailable',
++      error: 'this panel session ended'
++    })
++  })
++
++  it("opens files in the desktop only with this host's grant, and never outside a workspace", async () => {
++    const file = { workspaceId: 'repo::/srv/shop', path: '.agents/web.json' }
++    await start(OPTED_IN, [])
++    const denied = await open('mac')
++    expect(await denied.call('mac', 'editor.open', file)).toMatchObject({
++      code: 'capability_denied'
++    })
++    expect(await denied.call('mac', 'terminal.focus', { terminalId: 't' })).toMatchObject({
++      code: 'capability_denied'
++    })
++    await service.dispose()
++    await rm(join(userDataPath, 'plugins'), { recursive: true, force: true })
++    await start(OPTED_IN, [{ kind: 'workspace:write' }])
++    const granted = await open('mac')
++    for (const path of ['../../etc/passwd', '/etc/passwd', 'a/../../b']) {
++      expect(await granted.call('mac', 'editor.open', { ...file, path })).toMatchObject({
++        code: 'invalid_params'
++      })
++    }
++    expect(shown).toEqual([])
++    expect(await granted.call('mac', 'editor.open', file)).toEqual({
++      ok: true,
++      value: { opened: true }
++    })
++    expect(granted.events.at(-1)).toEqual({
++      type: 'open-file',
++      worktreeId: 'repo::/srv/shop',
++      relativePath: '.agents/web.json'
++    })
++  })
++})
+diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts
+new file mode 100644
+index 00000000000..8d4b06f0cef
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts
+@@ -0,0 +1,206 @@
++import { randomUUID } from 'node:crypto'
++import { defineMethod, defineStreamingMethod, notShared, type RpcContext } from '../../core'
++import { bindStructuredAgentSessionStream } from '../structured-sessions/subscriptions/structured-agent-session-status-stream'
++import { PLUGIN_HOST_API } from '../../../../../shared/plugins/workers/plugin-host-api'
++import type { PluginHostCallOutcome } from '../../../../../shared/plugins/frames/plugin-protocol'
++import {
++  offersPairedFrame,
++  PLUGIN_PAIRED_FRAME_CALL_METHOD,
++  PLUGIN_PAIRED_FRAME_FOCUS_METHOD,
++  PLUGIN_PAIRED_FRAME_OPEN_METHOD,
++  PluginPairedFrameCallParams,
++  PluginPairedFrameFocusParams,
++  PluginPairedFrameOpenParams,
++  type PluginPairedFrameEvent
++} from '../../../../../shared/plugins/frames/plugin-paired-frame'
++import type { PluginService } from '../../../../plugins/plugin-service'
++import {
++  clearPluginFrameViewer,
++  setPluginFrameViewer
++} from '../../../../plugins/panels/plugin-frame-viewers'
++import { requirePluginServiceReady } from './plugins'
++
++/**
++ * This host's plugin frames, shown by a paired desktop (plugin-paired-frame.ts). The session token
++ * never leaves this host: the desktop names its viewer, which lives as long as its open stream.
++ */
++
++type Viewer = {
++  pluginKey: string
++  panelId: string
++  ownerKey: string
++  sessionToken: string
++  caller: string
++  emit: (event: PluginPairedFrameEvent) => void
++}
++
++const viewers = new Map<string, Viewer>()
++
++function callerOf(context: RpcContext): string {
++  return context.pairedDeviceId ?? context.clientId ?? 'local'
++}
++
++function viewerFor(viewerId: string, context: RpcContext): Viewer | null {
++  const viewer = viewers.get(viewerId)
++  return viewer && viewer.caller === callerOf(context) ? viewer : null
++}
++
++const refused = (code: 'unavailable' | 'invalid_params' | 'capability_denied', error: string) =>
++  ({ ok: false, code, error }) satisfies PluginHostCallOutcome
++
++/**
++ * What only a window can do, asked by a paired frame: the desktop that shows the frame does it,
++ * with this host's file or terminal and this host's grant for the plugin. Null: any other method.
++ */
++async function showInViewer(
++  service: PluginService,
++  context: RpcContext,
++  viewer: Viewer,
++  action: string,
++  input: unknown
++): Promise<PluginHostCallOutcome | null> {
++  if (action !== 'editor.open' && action !== 'terminal.focus') {
++    return null
++  }
++  if (!service.getGrantedCapabilities(viewer.pluginKey)?.includes('workspace:write')) {
++    return refused('capability_denied', 'plugin does not have the "workspace:write" capability')
++  }
++  if (action === 'terminal.focus') {
++    const params = PLUGIN_HOST_API[action].params.safeParse(input)
++    if (!params.success) {
++      return refused('invalid_params', 'terminal.focus needs a terminal id')
++    }
++    viewer.emit({ type: 'focus-terminal', terminalId: params.data.terminalId })
++    return { ok: true, value: { focused: true } }
++  }
++  const params = PLUGIN_HOST_API[action].params.safeParse(input)
++  if (!params.success) {
++    return refused('invalid_params', 'editor.open needs a workspace and a path inside it')
++  }
++  const { workspaceId, path } = params.data
++  const worktree = await context.runtime.showManagedWorktree(
++    workspaceId.startsWith('identity:') ? workspaceId : `id:${workspaceId}`,
++    undefined,
++    { matchFolders: true }
++  )
++  viewer.emit({ type: 'open-file', worktreeId: worktree.id, relativePath: path })
++  return { ok: true, value: { opened: true } }
++}
++
++export const PLUGIN_PAIRED_FRAME_METHODS = [
++  defineStreamingMethod({
++    name: PLUGIN_PAIRED_FRAME_OPEN_METHOD,
++    ...notShared('host-admin'),
++    params: PluginPairedFrameOpenParams,
++    handler: async (params, context, emitRaw) => {
++      const emit = (event: PluginPairedFrameEvent): void => emitRaw(event)
++      const { pluginKey, surface, contributionId } = params
++      const service = await requirePluginServiceReady()
++      await service.whenReady()
++      const refuse = (reason: 'missing' | 'off' | 'outdated'): void => {
++        emit({ type: 'refused', reason })
++        emit({ type: 'end' })
++      }
++      const plugin = service.findApprovedPlugin(pluginKey)
++      if (!plugin) {
++        refuse(service.findValidPlugin(pluginKey) ? 'off' : 'missing')
++        return
++      }
++      const html = await service.panels.readSource(pluginKey, surface, contributionId)
++      if (html === null || !offersPairedFrame(html)) {
++        refuse('outdated')
++        return
++      }
++      const manifestRevision = JSON.stringify(plugin.manifest)
++      const viewerId = randomUUID()
++      const ownerKey = `paired-frame:${viewerId}`
++      const entry = await (surface === 'panel'
++        ? service.panels.open(ownerKey, pluginKey, contributionId, undefined, { shell: false })
++        : service.panels.openCustomEditor(ownerKey, pluginKey, contributionId, undefined, {
++            shell: false
++          }))
++      const session = entry ? service.panels.sessionCaller(ownerKey, entry.sessionToken) : null
++      if (!entry || !session) {
++        refuse('off')
++        return
++      }
++      const panelId = session.caller.id
++      setPluginFrameViewer(panelId, params.workspaceId ?? null)
++      let stopPush: (() => void) | null = null
++      let stopWatching: (() => void) | null = null
++      const stream = bindStructuredAgentSessionStream(context, ownerKey, () => {
++        viewers.delete(viewerId)
++        clearPluginFrameViewer(panelId)
++        stopPush?.()
++        stopWatching?.()
++        service.panels.revokeOwner(ownerKey)
++        emit({ type: 'end' })
++      })
++      if (stream.isClosed()) {
++        return
++      }
++      viewers.set(viewerId, {
++        pluginKey,
++        panelId,
++        ownerKey,
++        sessionToken: entry.sessionToken,
++        caller: callerOf(context),
++        emit
++      })
++      // An update, a disable or a removal ends the session; the desktop then asks again.
++      stopWatching = service.onChanged(() => {
++        const current = service.findApprovedPlugin(pluginKey, true)
++        if (
++          current?.rootDir !== plugin.rootDir ||
++          JSON.stringify(current.manifest) !== manifestRevision
++        ) {
++          stream.close()
++        }
++      })
++      emit({ type: 'ready', viewerId, html, version: plugin.manifest.version ?? '' })
++      const stop = await service.panelBridge.open(session.caller, pluginKey, (push) =>
++        emit({ type: 'push', push })
++      )
++      stopPush = stop
++      if (stream.isClosed()) {
++        stop()
++      }
++    }
++  }),
++  defineMethod({
++    name: PLUGIN_PAIRED_FRAME_CALL_METHOD,
++    ...notShared('host-admin'),
++    params: PluginPairedFrameCallParams,
++    handler: async (params, context): Promise<{ outcome: PluginHostCallOutcome }> => {
++      const viewer = viewerFor(params.viewerId, context)
++      if (!viewer) {
++        return { outcome: refused('unavailable', 'this panel session ended') }
++      }
++      const service = await requirePluginServiceReady()
++      const shown = await showInViewer(service, context, viewer, params.action, params.params)
++      // No desktop origin: methods that need the person's own window stay refused.
++      return {
++        outcome:
++          shown ??
++          (await service.panels.execute(viewer.ownerKey, {
++            sessionToken: viewer.sessionToken,
++            action: params.action,
++            params: params.params
++          }))
++      }
++    }
++  }),
++  defineMethod({
++    name: PLUGIN_PAIRED_FRAME_FOCUS_METHOD,
++    ...notShared('host-admin'),
++    params: PluginPairedFrameFocusParams,
++    handler: async (params, context) => {
++      const viewer = viewerFor(params.viewerId, context)
++      if (viewer) {
++        setPluginFrameViewer(viewer.panelId, params.workspaceId ?? null)
++        ;(await requirePluginServiceReady()).panelBridge.replayWorkspace(viewer.panelId)
++      }
++      return { focused: viewer !== null }
++    }
++  })
++]
+diff --git a/src/main/runtime/rpc/methods/rpc-method-registry.ts b/src/main/runtime/rpc/methods/rpc-method-registry.ts
+index f9ecdb93245..18af0780272 100644
+--- a/src/main/runtime/rpc/methods/rpc-method-registry.ts
++++ b/src/main/runtime/rpc/methods/rpc-method-registry.ts
+@@ -37,6 +37,7 @@ import { SSH_METHODS } from './ssh/ssh'
+ import { PLUGIN_LIST_METHODS } from './plugins/plugin-list-rpc'
+ import { PLUGIN_METHODS } from './plugins/plugins'
+ import { PLUGIN_VIEW_METHODS } from './plugins/plugin-view'
++import { PLUGIN_PAIRED_FRAME_METHODS } from './plugins/plugin-paired-frame-methods'
+ import { PLUGIN_DEV_EMIT_METHODS } from './plugins/plugin-dev-emit'
+ import { PLUGIN_DEV_REQUEST_METHODS } from './plugins/plugin-dev-request'
+ import { PLUGIN_INSTALL_METHODS } from './plugins/plugin-install-methods'
+@@ -158,6 +159,7 @@ const SERVICE_RPC_METHODS = [
+   ...PLUGIN_LIST_METHODS,
+   ...PLUGIN_METHODS,
+   ...PLUGIN_VIEW_METHODS,
++  ...PLUGIN_PAIRED_FRAME_METHODS,
+   ...PLUGIN_DEV_EMIT_METHODS,
+   ...PLUGIN_DEV_REQUEST_METHODS,
+   ...PLUGIN_INSTALL_METHODS,
+diff --git a/src/preload/api/plugins/plugin-host-api.ts b/src/preload/api/plugins/plugin-host-api.ts
+index 2abad51e562..756f0293137 100644
+--- a/src/preload/api/plugins/plugin-host-api.ts
++++ b/src/preload/api/plugins/plugin-host-api.ts
+@@ -1,3 +1,4 @@
++import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plugin-paired-frame'
+ import type { PluginBlockNotice } from '../../../shared/plugins/catalog/plugin-kill-list'
+ import type { PluginHostImages } from '../../../shared/plugins/images/plugin-image-url'
+ import type { EditorSaveHookDecision } from '../../../shared/plugins/events/plugin-editor-save-hook'
+@@ -174,12 +175,14 @@ export type PluginsApi = {
+     pluginKey: string
+     panelId: string
+     theme?: PluginFrameTheme
++    server?: PluginPairedFrameTarget
+   }) => Promise<PluginFrameEntry | null>
+   /** CSP-wrapped custom editor HTML and its host-call session; null if missing or disabled. */
+   readCustomEditorEntry?: (args: {
+     pluginKey: string
+     editorId: string
+     theme?: PluginFrameTheme
++    server?: PluginPairedFrameTarget
+   }) => Promise<PluginFrameEntry | null>
+   /** A new file's starting text (its template, or empty); null if the plugin is off or lacks it. */
+   readNewFileTemplate?: (args: { pluginKey: string; newFileId: string }) => Promise<string | null>
+diff --git a/src/preload/api/plugins/plugins-bridge.ts b/src/preload/api/plugins/plugins-bridge.ts
+index 0613a690e51..ec3be7d5610 100644
+--- a/src/preload/api/plugins/plugins-bridge.ts
++++ b/src/preload/api/plugins/plugins-bridge.ts
+@@ -4,6 +4,7 @@ import type {
+   PluginFrameEntry,
+   PluginFrameTheme
+ } from '../../../shared/plugins/frames/plugin-frame-bridge'
++import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plugin-paired-frame'
+ import type { PluginHostCallOutcome } from '../../../shared/plugins/frames/plugin-protocol'
+ import type { PluginConsentRequest } from '../../../shared/plugins/approval/plugin-consent-request'
+ import type { PluginChangeEvent } from '../../../shared/plugins/events/plugin-change-event'
+@@ -45,11 +46,13 @@ export const pluginsApi = {
+     pluginKey: string
+     panelId: string
+     theme?: PluginFrameTheme
++    server?: PluginPairedFrameTarget
+   }): Promise<PluginFrameEntry | null> => ipcRenderer.invoke('plugins:readPanelEntry', args),
+   readCustomEditorEntry: (args: {
+     pluginKey: string
+     editorId: string
+     theme?: PluginFrameTheme
++    server?: PluginPairedFrameTarget
+   }): Promise<PluginFrameEntry | null> => ipcRenderer.invoke('plugins:readCustomEditorEntry', args),
+   readNewFileTemplate: (args: { pluginKey: string; newFileId: string }): Promise<string | null> =>
+     ipcRenderer.invoke('plugins:readNewFileTemplate', args),
+diff --git a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
+index 3936a13718e..214ce28fe69 100644
+--- a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
++++ b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
+@@ -309,6 +309,7 @@ export function EditorEditFileSurface({
+       key={`${activeFile.id}\u0000${customEditor.key}`}
+       editor={customEditor}
+       fileId={activeFile.id}
++      worktreeId={activeFile.worktreeId}
+       content={currentContent}
+       readOnly={activeFile.readOnly === true}
+       onContentChange={handleContentChange}
+diff --git a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
+index d05ca30963b..41ed88e7ae6 100644
+--- a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
++++ b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
+@@ -15,6 +15,8 @@ import {
+   type PluginFrameElement
+ } from '../../plugins/frames/plugin-frame-element'
+ import { usePluginFrameHost } from '../../plugins/frames/use-plugin-frame-host'
++import { usePairedFrameTarget } from '../../plugins/frames/use-paired-frame'
++import { PluginPairedFrameNotice } from '../../plugins/frames/PluginPairedFrameNotice'
+ import { usePluginFrameEntry } from '../../plugins/frames/use-plugin-frame-entry'
+ import { editorShortcutMatches } from '../commands/editor-shortcuts'
+ import {
+@@ -38,6 +40,8 @@ type PluginCustomEditorFrameProps = {
+   editor: ActivePluginCustomEditor
+   /** The tab's file id; every save of it first flushes this frame. */
+   fileId?: string
++  /** The file's workspace: on a paired server, that server's copy of the plugin edits it. */
++  worktreeId?: string
+   content: string
+   readOnly: boolean
+   onContentChange: (content: string) => void
+@@ -61,6 +65,7 @@ function FrameMessage({ children }: { children: React.ReactNode }): React.JSX.El
+ export default function PluginCustomEditorFrame({
+   editor,
+   fileId,
++  worktreeId,
+   content,
+   readOnly,
+   onContentChange,
+@@ -105,9 +110,15 @@ export default function PluginCustomEditorFrame({
+ 
+   const {
+     entry: liveEntry,
++    paired,
+     markUnresponsive,
+     remountGone
+-  } = usePluginFrameEntry('editor', editor.pluginKey, editor.id)
++  } = usePluginFrameEntry(
++    'editor',
++    editor.pluginKey,
++    editor.id,
++    usePairedFrameTarget(worktreeId ?? null)
++  )
+   const progressRef = useRef<(step: 'delivered' | 'subscribed') => void>(() => {})
+   const mergingRef = useRef<(merging: boolean) => void>(() => {})
+   const countedRef = useRef(false)
+@@ -225,7 +236,9 @@ export default function PluginCustomEditorFrame({
+   }, [fileId, host])
+ 
+   if (entry.status === 'loading') {
+-    return (
++    return paired?.problem ? (
++      <PluginPairedFrameNotice paired={paired} />
++    ) : (
+       <FrameMessage>
+         {t('auto.components.editor.PluginCustomEditorFrame.loading', 'Loading editor…')}
+       </FrameMessage>
+@@ -272,6 +285,7 @@ export default function PluginCustomEditorFrame({
+       style={captureSize ?? undefined}
+       data-plugin-editor-surface={fileId}
+     >
++      {paired ? <PluginPairedFrameNotice paired={paired} /> : null}
+       {saveBlocked ? (
+         <div className="border-b border-border px-3 py-1.5 text-xs text-destructive">
+           {t(
+diff --git a/src/renderer/src/components/plugins/frames/PluginPairedFrameNotice.tsx b/src/renderer/src/components/plugins/frames/PluginPairedFrameNotice.tsx
+new file mode 100644
+index 00000000000..933404804ab
+--- /dev/null
++++ b/src/renderer/src/components/plugins/frames/PluginPairedFrameNotice.tsx
+@@ -0,0 +1,67 @@
++import type { PluginPairedFrameState } from '../../../../../shared/plugins/frames/plugin-paired-frame'
++import { useTranslate, type Translate } from '@/i18n/use-translate'
++
++function noticeText(paired: PluginPairedFrameState, t: Translate): string {
++  const { serverName: value0, serverVersion: value1, localVersion: value2 } = paired
++  switch (paired.problem) {
++    case 'offline':
++      return t(
++        'auto.components.plugins.PluginPairedFrameNotice.offline',
++        'Not connected to {{value0}}. Trying again…',
++        { value0 }
++      )
++    case 'missing':
++      return t(
++        'auto.components.plugins.PluginPairedFrameNotice.missing',
++        '{{value0}} does not have this plugin. Install it there to use it here. Below is the copy on this computer.',
++        { value0 }
++      )
++    case 'off':
++      return t(
++        'auto.components.plugins.PluginPairedFrameNotice.off',
++        'This plugin is turned off or not approved on {{value0}}. Below is the copy on this computer.',
++        { value0 }
++      )
++    case 'outdated':
++      return t(
++        'auto.components.plugins.PluginPairedFrameNotice.outdated',
++        '{{value0}} has an older version of this plugin that cannot be shown here. Update it there. Below is the copy on this computer.',
++        { value0 }
++      )
++    case 'unsupported':
++      return t(
++        'auto.components.plugins.PluginPairedFrameNotice.unsupported',
++        'The Orca on {{value0}} cannot show its plugins here. Update Orca there. Below is the copy on this computer.',
++        { value0 }
++      )
++    case undefined:
++      return value1 && value2 && value1 !== value2
++        ? t(
++            'auto.components.plugins.PluginPairedFrameNotice.versions',
++            'Running on {{value0}}, version {{value1}}. This computer has {{value2}}.',
++            { value0, value1, value2 }
++          )
++        : t('auto.components.plugins.PluginPairedFrameNotice.running', 'Running on {{value0}}', {
++            value0
++          })
++  }
++}
++
++/** Drawn by Orca above a frame a paired server supplies, or above this computer's copy with the
++ *  reason the server's is not shown. The plugin cannot change it. */
++export function PluginPairedFrameNotice({
++  paired
++}: {
++  paired: PluginPairedFrameState
++}): React.JSX.Element {
++  const t = useTranslate()
++  return (
++    <div
++      role="status"
++      data-paired-frame={paired.problem ?? 'running'}
++      className="shrink-0 border-b border-border px-3 py-1.5 text-xs break-words text-muted-foreground"
++    >
++      {noticeText(paired, t)}
++    </div>
++  )
++}
+diff --git a/src/renderer/src/components/plugins/frames/use-paired-frame.ts b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
+new file mode 100644
+index 00000000000..90fb2d68a28
+--- /dev/null
++++ b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
+@@ -0,0 +1,118 @@
++import { useEffect } from 'react'
++import type { z } from 'zod'
++import { parseExecutionHostId } from '../../../../../shared/execution-host/execution-host'
++import {
++  pluginPairedFrameControlSchema,
++  type PluginPairedFrameProblem,
++  type PluginPairedFrameTarget
++} from '../../../../../shared/plugins/frames/plugin-paired-frame'
++import { physicalWorkspaceOf } from '../../../../../shared/workspace/identity/person-workspace-key'
++import { getResolvedExecutionHostIdForWorktree } from '@/lib/workspace/ownership/resolved-worktree-execution-host'
++import { useAppStore } from '@/store/index'
++import { useShallow } from '@/store/shallow'
++import type { AppState } from '@/store/types'
++
++const OFFLINE_RETRY_MS = 3_000
++/** A server gains the plugin or a newer Orca rarely, and says nothing here when it does. */
++const REFUSED_RETRY_MS = 30_000
++const TAB_ARRIVAL_ATTEMPTS = 20
++const TAB_ARRIVAL_POLL_MS = 250
++/** How a chat is named where a terminal id is expected. */
++const CHAT_HANDLE_PREFIX = 'structured-agent-session-'
++
++export function pairedFrameRetryMs(problem: PluginPairedFrameProblem | undefined): number | null {
++  return problem === undefined ? null : problem === 'offline' ? OFFLINE_RETRY_MS : REFUSED_RETRY_MS
++}
++
++function pairedTargetOf(
++  state: AppState,
++  worktreeId: string | null
++): PluginPairedFrameTarget | null {
++  if (!worktreeId || state.runtimeEnvironments?.length === 0) {
++    return null
++  }
++  const host = parseExecutionHostId(getResolvedExecutionHostIdForWorktree(state, worktreeId))
++  return host?.kind === 'runtime'
++    ? { environmentId: host.environmentId, workspaceId: physicalWorkspaceOf(worktreeId) }
++    : null
++}
++
++/** The paired server a workspace (or a bot's Home) is on, and its id there; null for this
++ *  computer's and for plain SSH ones. */
++export function usePairedFrameTarget(worktreeId: string | null): PluginPairedFrameTarget | null {
++  return useAppStore(useShallow((state) => pairedTargetOf(state, worktreeId)))
++}
++
++export function useFocusedPairedFrameTarget(): PluginPairedFrameTarget | null {
++  return useAppStore(useShallow((state) => pairedTargetOf(state, state.activeWorktreeId)))
++}
++
++type Control = z.infer<typeof pluginPairedFrameControlSchema>
++
++const focusedTarget = (): PluginPairedFrameTarget | null =>
++  pairedTargetOf(useAppStore.getState(), useAppStore.getState().activeWorktreeId)
++
++/** Opens a server's file, only in the workspace of that server the person is looking at. */
++async function openServerFile(file: Extract<Control, { kind: 'paired-open-file' }>): Promise<void> {
++  const { environmentId, worktreeId, relativePath } = file
++  const { openWorkspaceFile } = await import('../view/plugin-view-host-actions')
++  const shown = focusedTarget()
++  if (shown?.environmentId === environmentId && shown.workspaceId === worktreeId) {
++    await openWorkspaceFile({
++      kind: 'open-file',
++      requestId: 'paired-frame',
++      worktreeId,
++      relativePath
++    })
++  }
++}
++
++/** Shows a server's terminal, or its chat in the workspace shown. A tab just started there takes a
++ *  moment to reach this window. */
++async function focusServerTerminal(environmentId: string, terminalId: string): Promise<void> {
++  const [{ focusRendererTerminalHandle }, { activateStructuredAgentSessionById }] =
++    await Promise.all([
++      import('../../terminal-pane/links/handles/terminal-handle-links'),
++      import('@/lib/agent-session/structured-agent-session-tab-activation')
++    ])
++  for (let attempt = 0; attempt < TAB_ARRIVAL_ATTEMPTS; attempt += 1) {
++    const { activeWorktreeId } = useAppStore.getState()
++    if (!activeWorktreeId || focusedTarget()?.environmentId !== environmentId) {
++      return
++    }
++    const focused = terminalId.startsWith(CHAT_HANDLE_PREFIX)
++      ? activateStructuredAgentSessionById({
++          worktreeId: activeWorktreeId,
++          sessionId: terminalId.slice(CHAT_HANDLE_PREFIX.length),
++          target: { kind: 'environment', environmentId }
++        })
++      : focusRendererTerminalHandle(terminalId, environmentId)
++    if (focused) {
++      return
++    }
++    await new Promise((resolve) => setTimeout(resolve, TAB_ARRIVAL_POLL_MS))
++  }
++}
++
++/** What main says about a paired frame itself, as opposed to what it passes on to the frame. */
++export function usePairedFrameControl(sessionToken: string | null, onLost: () => void): void {
++  useEffect(() => {
++    const subscribe = window.api?.plugins?.subscribePanelPush
++    if (!sessionToken || !subscribe) {
++      return
++    }
++    return subscribe(sessionToken, (raw) => {
++      const control = pluginPairedFrameControlSchema.safeParse(raw)
++      if (!control.success) {
++        return
++      }
++      if (control.data.kind === 'paired-lost') {
++        onLost()
++      } else if (control.data.kind === 'paired-open-file') {
++        void openServerFile(control.data)
++      } else {
++        void focusServerTerminal(control.data.environmentId, control.data.terminalId)
++      }
++    })
++  }, [onLost, sessionToken])
++}
+diff --git a/src/renderer/src/components/plugins/frames/use-plugin-frame-entry.ts b/src/renderer/src/components/plugins/frames/use-plugin-frame-entry.ts
+index f339ffd7417..866d3ba3124 100644
+--- a/src/renderer/src/components/plugins/frames/use-plugin-frame-entry.ts
++++ b/src/renderer/src/components/plugins/frames/use-plugin-frame-entry.ts
+@@ -1,6 +1,11 @@
+ import { useCallback, useEffect, useRef, useState } from 'react'
++import type {
++  PluginPairedFrameState,
++  PluginPairedFrameTarget
++} from '../../../../../shared/plugins/frames/plugin-paired-frame'
+ import type { PluginFrameGuest } from '../../../../../shared/plugins/frames/plugin-frame-bridge'
+ import { currentPluginFrameTheme } from './plugin-panel-design-token-css'
++import { pairedFrameRetryMs, usePairedFrameControl } from './use-paired-frame'
+ import { notePluginFrameIsolation } from '@/store/plugins/frames/plugin-frame-isolation'
+ 
+ export type PluginFrameEntryState =
+@@ -28,10 +33,33 @@ export function usePluginFrameEntry(
+   /** Null while there is no plugin to read from. */
+   pluginKey: string | null,
+   /** The panel or custom editor id in the plugin's manifest. */
+-  contributionId: string | null
+-): { entry: PluginFrameEntryState; markUnresponsive: () => void; remountGone: () => void } {
++  contributionId: string | null,
++  /** The paired server whose workspace is shown: its own copy of the plugin supplies the frame. */
++  server: PluginPairedFrameTarget | null = null
++): {
++  entry: PluginFrameEntryState
++  paired: PluginPairedFrameState | null
++  markUnresponsive: () => void
++  remountGone: () => void
++} {
+   const [entry, setEntry] = useState<PluginFrameEntryState>({ status: 'loading' })
++  const [paired, setPaired] = useState<PluginPairedFrameState | null>(null)
+   const remountRef = useRef<() => void>(() => {})
++  const loadRef = useRef<() => void>(() => {})
++  const environmentId = server?.environmentId ?? null
++  const workspaceId = server?.workspaceId
++  const workspaceRef = useRef(workspaceId)
++  // Never restarts: another host's page must not take the key of one that already loaded.
++  const revisionRef = useRef(0)
++
++  // Another workspace of the same server: its frame stays and hears of the new focus. Before the
++  // effect that loads, so a switch to another server asks for the right workspace at once.
++  useEffect(() => {
++    if (workspaceRef.current !== workspaceId) {
++      workspaceRef.current = workspaceId
++      loadRef.current()
++    }
++  }, [workspaceId])
+ 
+   useEffect(() => {
+     if (!pluginKey || !contributionId) {
+@@ -39,10 +67,11 @@ export function usePluginFrameEntry(
+     }
+     let cancelled = false
+     let currentHtml: string | null = null
+-    let revision = 0
+     // Why: refresh events start overlapping reads; only the newest may set the entry.
+     let latestRead = 0
++    let retry: ReturnType<typeof setTimeout> | undefined
+     setEntry({ status: 'loading' })
++    setPaired(null)
+     const pluginsApi = window.api?.plugins
+     if (!pluginsApi) {
+       setEntry({ status: 'error' })
+@@ -56,10 +85,19 @@ export function usePluginFrameEntry(
+       const readId = ++latestRead
+       // Main bakes this into an isolated guest's document so its first paint already matches.
+       const theme = currentPluginFrameTheme()
++      const from = environmentId
++        ? { server: { environmentId, workspaceId: workspaceRef.current } }
++        : {}
++      clearTimeout(retry)
+       const pending =
+         surface === 'panel'
+-          ? pluginsApi.readPanelEntry({ pluginKey, panelId: contributionId, theme })
+-          : pluginsApi.readCustomEditorEntry?.({ pluginKey, editorId: contributionId, theme })
++          ? pluginsApi.readPanelEntry({ pluginKey, panelId: contributionId, theme, ...from })
++          : pluginsApi.readCustomEditorEntry?.({
++              pluginKey,
++              editorId: contributionId,
++              theme,
++              ...from
++            })
+       if (!pending) {
+         fail()
+         return
+@@ -73,19 +111,28 @@ export function usePluginFrameEntry(
+             fail()
+             return
+           }
++          setPaired(result.paired ?? null)
++          const retryMs = pairedFrameRetryMs(result.paired?.problem)
++          if (retryMs !== null) {
++            retry = setTimeout(load, retryMs)
++          }
++          // The page already shown, if any, stays: it goes on once the server answers again.
++          if (result.paired?.problem === 'offline') {
++            return
++          }
+           notePluginFrameIsolation(result.guest !== undefined)
+           // Why the guest URL too: it is the document a guest loads, so a new one must remount.
+           const identity = `${result.guest?.url ?? ''}\0${result.html}`
+           const changed = identity !== currentHtml
+           if (changed) {
+             currentHtml = identity
+-            revision += 1
++            revisionRef.current += 1
+           }
+           const ready: PluginFrameEntryState = {
+             status: 'ready',
+             html: result.html,
+             sessionToken: result.sessionToken,
+-            revision,
++            revision: revisionRef.current,
+             ...(result.guest ? { guest: result.guest } : {}),
+             ...(result.ui === 'components' ? { ui: 'components' as const } : {})
+           }
+@@ -101,6 +148,7 @@ export function usePluginFrameEntry(
+         })
+     }
+     load()
++    loadRef.current = load
+     // A guest main closed (revoked, crashed) at an unchanged URL would stay blank: re-read the
+     // entry and force a new document; a few tries, then the error state.
+     const goneAt: number[] = []
+@@ -120,11 +168,19 @@ export function usePluginFrameEntry(
+     const unsubscribe = pluginsApi.onChanged ? pluginsApi.onChanged(load) : null
+     return () => {
+       cancelled = true
++      clearTimeout(retry)
++      loadRef.current = () => {}
+       unsubscribe?.()
+     }
+-  }, [surface, pluginKey, contributionId])
++  }, [surface, pluginKey, contributionId, environmentId])
++
++  const onLost = useCallback(() => {
++    setPaired((current) => (current ? { ...current, problem: 'offline' } : current))
++    loadRef.current()
++  }, [])
++  usePairedFrameControl(paired && entry.status === 'ready' ? entry.sessionToken : null, onLost)
+ 
+   const markUnresponsive = useCallback(() => setEntry({ status: 'unresponsive' }), [])
+   const remountGone = useCallback(() => remountRef.current(), [])
+-  return { entry, markUnresponsive, remountGone }
++  return { entry, paired, markUnresponsive, remountGone }
+ }
+diff --git a/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx b/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
+index 4500248b353..1d4d02793cf 100644
+--- a/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
++++ b/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
+@@ -9,6 +9,8 @@ import {
+ } from '../../plugins/frames/plugin-frame-element'
+ import { PluginDeclarativePanel } from './declarative/PluginDeclarativePanel'
+ import { usePluginFrameHost } from '../../plugins/frames/use-plugin-frame-host'
++import { useFocusedPairedFrameTarget } from '../../plugins/frames/use-paired-frame'
++import { PluginPairedFrameNotice } from '../../plugins/frames/PluginPairedFrameNotice'
+ import { usePluginFrameEntry } from '../../plugins/frames/use-plugin-frame-entry'
+ import {
+   reportPluginPanelFailure,
+@@ -49,10 +51,11 @@ function PluginPanel({
+     ? (panels.find((entry) => entry.tabKey === tabKey) ?? null)
+     : null
+   const frameRef = useRef<PluginFrameElement | null>(null)
+-  const { entry, markUnresponsive, remountGone } = usePluginFrameEntry(
++  const { entry, paired, markUnresponsive, remountGone } = usePluginFrameEntry(
+     'panel',
+     panel?.pluginKey ?? null,
+-    panel?.id ?? null
++    panel?.id ?? null,
++    useFocusedPairedFrameTarget()
+   )
+   const guest = usablePluginFrameGuest(entry.status === 'ready' ? entry.guest : undefined)
+   const declarative = entry.status === 'ready' && entry.ui === 'components'
+@@ -131,7 +134,9 @@ function PluginPanel({
+   }
+ 
+   if (entry.status === 'loading') {
+-    return (
++    return paired?.problem ? (
++      <PluginPairedFrameNotice paired={paired} />
++    ) : (
+       <PluginPanelMessage>
+         {t('auto.components.right.sidebar.PluginPanel.loading', 'Loading plugin panel...')}
+       </PluginPanelMessage>
+@@ -191,15 +196,18 @@ function PluginPanel({
+   }
+ 
+   return (
+-    <PluginFrameView
+-      key={panelFrameKey}
+-      frameRef={frameRef}
+-      guest={guest}
+-      name={`${PLUGIN_PANEL_FRAME_NAME_PREFIX}${tabKey}`}
+-      srcDoc={panelDocument ?? ''}
+-      onLoad={onFrameLoad}
+-      title={panel.title}
+-    />
++    <>
++      {paired ? <PluginPairedFrameNotice paired={paired} /> : null}
++      <PluginFrameView
++        key={panelFrameKey}
++        frameRef={frameRef}
++        guest={guest}
++        name={`${PLUGIN_PANEL_FRAME_NAME_PREFIX}${tabKey}`}
++        srcDoc={panelDocument ?? ''}
++        onLoad={onFrameLoad}
++        title={panel.title}
++      />
++    </>
+   )
+ }
+ 
+diff --git a/src/shared/plugins/frames/plugin-frame-bridge.ts b/src/shared/plugins/frames/plugin-frame-bridge.ts
+index 3b727b71235..b24ab14ba39 100644
+--- a/src/shared/plugins/frames/plugin-frame-bridge.ts
++++ b/src/shared/plugins/frames/plugin-frame-bridge.ts
+@@ -2,6 +2,7 @@ import { z } from 'zod'
+ import { lazyZodSchema } from '../../schema/lazy-zod-schema'
+ import { isPluginJsonObject } from '../manifest/plugin-json-object'
+ import { PLUGIN_PROTOCOL_VERSION } from './plugin-protocol'
++import type { PluginPairedFrameState } from './plugin-paired-frame'
+ 
+ /**
+  * Host side of plugin frames (panels and custom editors). A frame has an opaque origin
+@@ -100,6 +101,8 @@ export type PluginFrameEntry = {
+   guest?: PluginFrameGuest
+   /** A declarative panel: the guest runs a module and Orca renders its tree; `html` is empty. */
+   ui?: 'components'
++  /** The window asked a paired server for this frame: whose it is, or why it is not the server's. */
++  paired?: PluginPairedFrameState
+ }
+ 
+ /** Pong fast path without parse-issue allocations (~90x accepted cost), bounding near-miss spam cost. */
+diff --git a/src/shared/plugins/frames/plugin-paired-frame.ts b/src/shared/plugins/frames/plugin-paired-frame.ts
+new file mode 100644
+index 00000000000..87b21e43e26
+--- /dev/null
++++ b/src/shared/plugins/frames/plugin-paired-frame.ts
+@@ -0,0 +1,114 @@
++import { z } from 'zod'
++import { lazyZodSchema } from '../../schema/lazy-zod-schema'
++import { PLUGIN_PANEL_ENTRY_MAX_BYTES } from './plugin-frame-entry-limits'
++import { isQualifiedPluginKey } from './plugin-tab-key'
++import { isPluginWorkspaceRelativePath } from '../workers/plugin-host-api-workspace-methods'
++import { pluginPanelPushSchema } from '../workers/plugin-panel-bridge-protocol'
++
++/**
++ * A paired server's plugin frame shown in this desktop's window. The page, its worker and every
++ * host call stay on the server; the desktop only draws the page in the usual isolated guest and
++ * carries its messages over the paired connection. A page opts in with
++ * `<meta name="orca-paired-server" content="1">`, since manifests refuse fields an older Orca
++ * does not know.
++ */
++
++export const PLUGIN_PAIRED_FRAME_OPEN_METHOD = 'plugins.pairedFrame.open'
++export const PLUGIN_PAIRED_FRAME_CALL_METHOD = 'plugins.pairedFrame.call'
++export const PLUGIN_PAIRED_FRAME_FOCUS_METHOD = 'plugins.pairedFrame.focus'
++
++const OPT_IN = /<meta\s+name="orca-paired-server"\s+content="1"\s*\/?>/i
++const OPT_IN_SEARCH_CHARS = 4096
++
++export function offersPairedFrame(html: string): boolean {
++  return OPT_IN.test(html.slice(0, OPT_IN_SEARCH_CHARS))
++}
++
++const workspaceIdSchema = lazyZodSchema(() => z.string().min(1).max(4096))
++const viewerIdSchema = lazyZodSchema(() => z.uuid())
++
++export const PluginPairedFrameOpenParams = lazyZodSchema(() =>
++  z.object({
++    pluginKey: z.string().refine(isQualifiedPluginKey, 'invalid qualified plugin key'),
++    surface: z.enum(['panel', 'editor']),
++    contributionId: z.string().min(1).max(256),
++    /** The server's workspace the desktop shows; the frame's "focused workspace". */
++    workspaceId: workspaceIdSchema.optional()
++  })
++)
++
++export const PluginPairedFrameCallParams = lazyZodSchema(() =>
++  z.object({
++    viewerId: viewerIdSchema,
++    action: z.string().min(1).max(128),
++    params: z.unknown().optional()
++  })
++)
++
++export const PluginPairedFrameFocusParams = lazyZodSchema(() =>
++  z.object({ viewerId: viewerIdSchema, workspaceId: workspaceIdSchema.optional() })
++)
++
++/** Server → desktop, on the open stream. */
++export const pluginPairedFrameEventSchema = lazyZodSchema(() =>
++  z.discriminatedUnion('type', [
++    z.object({
++      type: z.literal('ready'),
++      viewerId: viewerIdSchema,
++      html: z.string().max(PLUGIN_PANEL_ENTRY_MAX_BYTES),
++      version: z.string().max(256)
++    }),
++    z.object({ type: z.literal('refused'), reason: z.enum(['missing', 'off', 'outdated']) }),
++    z.object({ type: z.literal('push'), push: pluginPanelPushSchema }),
++    z.object({
++      type: z.literal('open-file'),
++      worktreeId: workspaceIdSchema,
++      relativePath: z.string().min(1).max(4096).refine(isPluginWorkspaceRelativePath)
++    }),
++    z.object({ type: z.literal('focus-terminal'), terminalId: z.string().min(1).max(1024) }),
++    z.object({ type: z.literal('end') })
++  ])
++)
++export type PluginPairedFrameEvent = z.infer<typeof pluginPairedFrameEventSchema>
++
++/** Why this desktop does not show the server's frame. All but `offline` show its own instead. */
++export type PluginPairedFrameProblem =
++  /** The server has no such plugin. */
++  | 'missing'
++  /** It is installed there but not enabled or approved. */
++  | 'off'
++  /** Its version there predates paired frames. */
++  | 'outdated'
++  /** The server's Orca cannot supply frames. */
++  | 'unsupported'
++  | 'offline'
++
++/** Which paired server's frame a window wants: the one whose workspace it shows. */
++export type PluginPairedFrameTarget = { environmentId: string; workspaceId?: string }
++
++/** Attached to a frame entry the desktop asked a server for. */
++export type PluginPairedFrameState = {
++  serverName: string
++  problem?: PluginPairedFrameProblem
++  /** The plugin's version on the server, and here, once known. */
++  serverVersion?: string
++  localVersion?: string
++}
++
++/** main → renderer on the frame's push channel; never forwarded to the frame. */
++export const pluginPairedFrameControlSchema = lazyZodSchema(() =>
++  z.discriminatedUnion('kind', [
++    z.object({ kind: z.literal('paired-lost') }),
++    z.object({
++      kind: z.literal('paired-open-file'),
++      environmentId: z.string(),
++      worktreeId: z.string(),
++      relativePath: z.string()
++    }),
++    z.object({
++      kind: z.literal('paired-focus-terminal'),
++      environmentId: z.string(),
++      terminalId: z.string()
++    })
++  ])
++)
+diff --git a/src/shared/plugins/workers/plugin-panel-bridge-protocol.ts b/src/shared/plugins/workers/plugin-panel-bridge-protocol.ts
+index 4b10905d9de..9eafe04262a 100644
+--- a/src/shared/plugins/workers/plugin-panel-bridge-protocol.ts
++++ b/src/shared/plugins/workers/plugin-panel-bridge-protocol.ts
+@@ -26,7 +26,9 @@ export const pluginPanelCallerSchema = lazyZodSchema(() =>
+   z.object({
+     id: z.string().min(1).max(64),
+     surface: z.enum(['panel', 'editor']),
+-    contributionId: z.string().min(1).max(256)
++    contributionId: z.string().min(1).max(256),
++    /** Set when a paired desktop shows the frame: the workspace of this host it has focused. */
++    viewer: z.object({ workspaceId: z.string().nullable() }).optional()
+   })
+ )
+ export type PluginPanelCaller = z.infer<typeof pluginPanelCallerSchema>
+-- 
+2.43.0
+
