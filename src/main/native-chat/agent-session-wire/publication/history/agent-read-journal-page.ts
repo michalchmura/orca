@@ -1,22 +1,23 @@
-import type {
-  AgentReadEntry,
-  AgentReadRetry
+import {
+  AGENT_READ_MAX_WINDOWS,
+  type AgentReadEntry,
+  type AgentReadRetry
 } from '#shared/agent-conversations/agent-conversation-contracts'
 import type { AgentSessionTurnActivity } from '#shared/agent-session/agent-session-turn-activity-wire'
+import { typedInOrcaByItsUser } from '../../../../../shared/agent-conversations/agent-read-typed-in-orca'
 import {
   agentChatEntryOf,
   agentReadEntryMeta
 } from '../../../../../shared/agent-conversations/agent-chat-entries'
 import {
   AGENT_SESSION_HISTORY_MAX_LIMIT,
+  type AgentSessionHistoryPage,
   type AgentSessionLatestTurn
 } from '../../../../../shared/agent-session/agent-session-wire'
 import { isAgentSessionContextClear } from '../../../../../shared/agent-session/conversation-context/agent-session-context-clear'
 import type { AgentJournalRenderItem } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
-import {
-  agentJournalCardReturnedItemIds,
-  type AgentJournalCardSubmission
-} from '../../../../../shared/agent-session/requests/agent-session-queued-submission'
+import { agentJournalCardReturnedItemIds } from '../../../../../shared/agent-session/requests/agent-session-queued-submission'
+import { isRootAgentJournalItem } from '../../../../../shared/agent-session/journal/agent-session-journal-producer'
 import type { AgentStatusState } from '../../../../../shared/agent-status/contracts/agent-status-types'
 import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
 import type { SqlAgentSessionJournal } from '../../../agent-session-journal/store/journal-sql-store'
@@ -32,34 +33,138 @@ import {
 export type AgentReadJournalPage = {
   entries: AgentReadEntry[]
   limited: boolean
+  nextBefore: string | null
   state?: AgentStatusState
   retry?: AgentReadRetry
 }
+
+export type AgentReadPageOptions = { messages?: boolean; before?: string }
+type AgentReadPageRequest = AgentReadPageOptions & { limit: number }
+
+/** `before` names no entry of the conversation as it stands now. */
+export class AgentReadEntryNotFound extends Error {}
 
 /** One bounded root-only history window, from one snapshot. Stop at its latest `/clear`
  *  divider; sparse non-entry rows spend the window too, so they cannot cause an unbounded walk. */
 export async function readAgentJournalPage(
   journal: SqlAgentSessionJournal,
-  request: { sessionId: string; limit: number },
+  request: AgentReadPageRequest & { sessionId: string },
   waiting: (itemId: string) => boolean,
   readLive: LiveTextRead,
   readActivity: (sessionId: string) => AgentSessionTurnActivity | null
 ): Promise<AgentReadJournalPage> {
+  const page = new PageEntries(request, waiting)
+  let turn: Pick<AgentReadJournalPage, 'state' | 'retry'> = {}
+  if (request.before === undefined) {
+    turn = await readTail(journal, request.sessionId, page, readLive, readActivity)
+  } else {
+    const anchor = await journal.reads.item(request.before)
+    if (!anchor || !isRootAgentJournalItem(anchor)) {
+      throw new AgentReadEntryNotFound()
+    }
+    page.startBefore(anchor)
+  }
+  const windows = request.messages || request.before !== undefined ? AGENT_READ_MAX_WINDOWS : 0
+  for (let window = 0; window < windows && page.wantsOlder(request.messages === true); window++) {
+    await readOlder(journal, request.sessionId, page, readLive)
+  }
+  // What a `/clear` put away stays unreadable, also when it lands during this read.
+  if (request.before !== undefined && !(await inCurrentContext(journal, request.before))) {
+    throw new AgentReadEntryNotFound()
+  }
+  return { ...page.result(), ...turn }
+}
+
+async function inCurrentContext(journal: SqlAgentSessionJournal, itemId: string): Promise<boolean> {
+  const [floor, item] = [await journal.reads.contextFloor(), await journal.reads.item(itemId)]
+  return (
+    item !== null &&
+    (isAgentSessionContextClear(item.body) || item.sequence > (floor?.sequence ?? 0))
+  )
+}
+
+async function readOlder(
+  journal: SqlAgentSessionJournal,
+  sessionId: string,
+  page: PageEntries,
+  readLive: LiveTextRead
+): Promise<void> {
+  const { epoch, sequence } = journal.cursor()
+  const { result } = await readAgentSessionHistoryFrame(
+    journal,
+    {
+      sessionId,
+      // A cursor past the newest row is refused; `take` cuts the newest window at the same place.
+      ...(page.end > sequence
+        ? { direction: 'tail' }
+        : { direction: 'before', cursor: { epoch, sequence: page.end } }),
+      limit: AGENT_SESSION_HISTORY_MAX_LIMIT
+    },
+    { scope: 'own-agent' }
+  )
+  if (!result.ok) {
+    throw new AgentReadEntryNotFound()
+  }
+  page.take(result.page, withLiveText(journal, result.page, readLive))
+}
+
+async function readTail(
+  journal: SqlAgentSessionJournal,
+  sessionId: string,
+  entries: PageEntries,
+  readLive: LiveTextRead,
+  readActivity: (sessionId: string) => AgentSessionTurnActivity | null
+): Promise<Pick<AgentReadJournalPage, 'state' | 'retry'>> {
   const frame = await readAgentSessionHistoryFrame(
     journal,
     {
-      sessionId: request.sessionId,
+      sessionId,
       direction: 'tail',
       limit: AGENT_SESSION_HISTORY_MAX_LIMIT
     },
     { scope: 'own-agent', acceptedUnopened: true }
   )
   const { page } = frame.result
-  const cursor = page.liveCursor ?? page.window.nextCursor
-  // Keep the snapshot's placements; only its own epoch can supply newer in-memory text.
-  // pageEntries bounds the entries it shows, so live growth skips the subscriber page's room.
-  const sameEpoch = cursor.epoch === journal.cursor().epoch
-  const items = sameEpoch
+  entries.take(page, withLiveText(journal, page, readLive))
+  const state = journalTurnState(
+    page.latestTurn,
+    frame.acceptedUnopened === true,
+    entries.newest,
+    page.items.some(
+      (item) =>
+        (item.body.kind === 'approval' || item.body.kind === 'question') &&
+        item.body.resolution.state === 'pending'
+    )
+  )
+  const turn = page.latestTurn?.turn
+  // A retry row outlives the disconnect. Only the live line for this running turn is current.
+  if (
+    state === 'working' &&
+    isCurrentEpoch(journal, page) &&
+    !frame.acceptedUnopened &&
+    turn?.state === 'running'
+  ) {
+    const activity = readActivity(sessionId)
+    if (activity?.turnId === turn.turnId && activity.retry) {
+      const { kind, attempt, maxAttempts, httpStatus, reason, retryAt } = activity.retry
+      return { state, retry: { kind, attempt, maxAttempts, httpStatus, reason, retryAt } }
+    }
+  }
+  return state ? { state } : {}
+}
+
+function isCurrentEpoch(journal: SqlAgentSessionJournal, page: AgentSessionHistoryPage): boolean {
+  return (page.liveCursor ?? page.window.nextCursor).epoch === journal.cursor().epoch
+}
+
+/** Keep the snapshot's placements; only its own epoch can supply newer in-memory text.
+ *  PageEntries bounds the entries it shows, so live growth skips the subscriber page's room. */
+function withLiveText(
+  journal: SqlAgentSessionJournal,
+  page: AgentSessionHistoryPage,
+  readLive: LiveTextRead
+): readonly AgentJournalRenderItem[] {
+  return isCurrentEpoch(journal, page)
     ? withSubscriberLiveText(
         page.items,
         (itemIds) => readLive({ appends: true, shown: true, takes: (id) => itemIds().has(id) }),
@@ -68,71 +173,78 @@ export async function readAgentJournalPage(
         null
       )
     : page.items
-  const shown = pageEntries(items, page.submissions, page.hasOlder, request.limit, waiting)
-  const state = journalTurnState(
-    page.latestTurn,
-    frame.acceptedUnopened === true,
-    shown,
-    page.items.some(
-      (item) =>
-        (item.body.kind === 'approval' || item.body.kind === 'question') &&
-        item.body.resolution.state === 'pending'
-    )
-  )
-  const result: AgentReadJournalPage = {
-    entries: shown.entries,
-    limited: shown.limited,
-    ...(state ? { state } : {})
-  }
-  // A retry row outlives the disconnect. Only the live line for this running turn is current.
-  const turn = page.latestTurn?.turn
-  if (state === 'working' && sameEpoch && !frame.acceptedUnopened && turn?.state === 'running') {
-    const activity = readActivity(request.sessionId)
-    if (activity?.turnId === turn.turnId && activity.retry) {
-      const { kind, attempt, maxAttempts, httpStatus, reason, retryAt } = activity.retry
-      result.retry = { kind, attempt, maxAttempts, httpStatus, reason, retryAt }
-    }
-  }
-  return result
 }
 
-type ShownEntries = { entries: AgentReadEntry[]; limited: boolean; newest?: AgentJournalRenderItem }
+type NewestEntry = { entry: AgentReadEntry; item: AgentJournalRenderItem }
 
-function pageEntries(
-  items: readonly AgentJournalRenderItem[],
-  submissions: readonly AgentJournalCardSubmission[],
-  hasOlder: boolean,
-  limit: number,
-  waiting: (itemId: string) => boolean
-): ShownEntries {
-  const returned = agentJournalCardReturnedItemIds(submissions)
-  const page = new PageBudget(limit)
-  const newestFirst: AgentReadEntry[] = []
-  let newest: AgentJournalRenderItem | undefined
-  let omitted = false
-  const shown = (limited: boolean): ShownEntries => ({
-    entries: newestFirst.toReversed(),
-    limited,
-    ...(newest ? { newest } : {})
-  })
-  for (const item of items.toReversed()) {
-    if (returned.has(item.itemId)) {
-      continue
-    }
-    const entry = entryOf(item, waiting)
-    if (entry) {
-      if (!page.admit(entry)) {
-        return shown(true)
+/** The page as it fills, newest first, across the windows it takes to fill it. */
+class PageEntries {
+  /** The conversation's newest entry, also when the page leaves it out. */
+  newest: NewestEntry | undefined
+  /** The sequence the next older window ends before. */
+  end = Number.MAX_SAFE_INTEGER
+  private readonly newestFirst: AgentReadEntry[] = []
+  private readonly budget: PageBudget
+  private oldest: string | null = null
+  private hasOlder = true
+  private full = false
+  private omitted = false
+
+  constructor(
+    private readonly request: AgentReadPageRequest,
+    private readonly waiting: (itemId: string) => boolean
+  ) {
+    this.budget = new PageBudget(request.limit)
+  }
+
+  startBefore(anchor: AgentJournalRenderItem): void {
+    this.oldest = anchor.itemId
+    // Items of one write share a sequence, and a window holds it whole: read the anchor's again.
+    this.end = anchor.sequence + 1
+    this.hasOlder = !isAgentSessionContextClear(anchor.body)
+  }
+
+  /** Another window helps only a page that found none of what it may show, or too few messages. */
+  wantsOlder(fill: boolean): boolean {
+    return this.hasOlder && !this.full && this.newestFirst.length < (fill ? this.request.limit : 1)
+  }
+
+  take(page: AgentSessionHistoryPage, items: readonly AgentJournalRenderItem[]): void {
+    this.hasOlder = page.hasOlder
+    const returned = agentJournalCardReturnedItemIds(page.submissions)
+    const taken = items.findIndex((item) => item.itemId === this.oldest)
+    const older =
+      taken === -1 ? items.filter((item) => item.sequence < this.end) : items.slice(0, taken)
+    this.end = items[0]?.sequence ?? this.end
+    for (const item of older.toReversed()) {
+      const entry = returned.has(item.itemId) ? null : entryOf(item, this.waiting)
+      if (entry) {
+        this.newest ??= { entry, item }
+        if (!(this.request.messages && entry.kind === 'tool')) {
+          if (!this.budget.admit(entry)) {
+            this.full = true
+            return
+          }
+          this.newestFirst.push(entry)
+          this.omitted ||= entry.shortened === true
+        }
       }
-      newestFirst.push(entry)
-      newest ??= item
-      omitted ||= entry.shortened === true
-    }
-    if (isAgentSessionContextClear(item.body)) {
-      return shown(omitted)
+      this.oldest = item.itemId
+      if (isAgentSessionContextClear(item.body)) {
+        this.hasOlder = false
+        return
+      }
     }
   }
-  return shown(omitted || hasOlder)
+
+  result(): Pick<AgentReadJournalPage, 'entries' | 'limited' | 'nextBefore'> {
+    const more = this.full || this.hasOlder
+    return {
+      entries: this.newestFirst.toReversed(),
+      limited: this.omitted || more,
+      nextBefore: more ? this.oldest : null
+    }
+  }
 }
 
 /** The latest turn as this snapshot records it. `done` only for an explicitly successful turn
@@ -141,7 +253,7 @@ function pageEntries(
 function journalTurnState(
   latest: AgentSessionLatestTurn | null | undefined,
   acceptedUnopened: boolean,
-  shown: ShownEntries,
+  newest: NewestEntry | undefined,
   unresolvedPrompt: boolean
 ): AgentStatusState | undefined {
   if (unresolvedPrompt) {
@@ -150,8 +262,8 @@ function journalTurnState(
   if (acceptedUnopened || latest?.turn.state === 'running') {
     return 'working'
   }
-  const reply = shown.entries.at(-1)
-  const scope = shown.newest?.turnScope
+  const reply = newest?.entry
+  const scope = newest?.item.turnScope
   return latest?.turn.state === 'completed' &&
     readAgentJournalTurnOutcome(latest.turn) === 'success' &&
     reply?.kind === 'message' &&
@@ -181,7 +293,11 @@ function entryOf(
   if (!entry) {
     return null
   }
-  const shown: AgentReadEntry = item.shortened ? { ...entry, shortened: true } : entry
+  const shown: AgentReadEntry = {
+    ...entry,
+    ...(entry.authorType === 'human' ? { typedInOrca: typedInOrcaByItsUser(item) } : {}),
+    ...(item.shortened ? { shortened: true } : {})
+  }
   if (entryBytes(shown) <= HISTORY_PAGE_CONTENT_BUDGET_BYTES) {
     return shown
   }

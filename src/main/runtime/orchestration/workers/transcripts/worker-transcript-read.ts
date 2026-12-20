@@ -55,6 +55,9 @@ export type WorkerTranscriptReadSuccess = {
   /** A first page's newest turn marker, decoded from the same bytes as its messages; cursor
    *  pages carry none. */
   turn?: NativeChatTurnEvidence
+  /** On a page read from the end: the oldest message it covers, and whether older ones exist. */
+  oldest?: { id: string; offset: number }
+  hasOlder?: boolean
 }
 
 export type WorkerTranscriptReadResult = WorkerTranscriptReadFailure | WorkerTranscriptReadSuccess
@@ -68,6 +71,8 @@ export async function readWorkerTranscript(args: {
   /** Attested local WSL distro. Keeps host path translation on the selected guest. */
   wslDistro?: string
   offset?: number
+  /** Read the newest messages before this record start, instead of the transcript's newest. */
+  beforeOffset?: number
   limit?: number
   /** Prior file identity from the cursor owner, when it retains that evidence. */
   expectedSourceFingerprint?: string
@@ -109,7 +114,9 @@ export async function readWorkerTranscript(args: {
   const readFrom = (path: string): Promise<WorkerTranscriptReadResult> => {
     const read = () => readResolvedWorkerTranscript(path, decode, limit, args)
     // A first read of an unchanged file serves its settled page; any other read scans.
-    return args.offset === undefined && args.expectedSourceFingerprint === undefined
+    return args.offset === undefined &&
+      args.beforeOffset === undefined &&
+      args.expectedSourceFingerprint === undefined
       ? readInitialWorkerTranscriptReusing(path, [limit, decode], read)
       : read()
   }
@@ -219,7 +226,7 @@ async function readResolvedWorkerTranscript(
   limit: number,
   args: Pick<
     Parameters<typeof readWorkerTranscript>[0],
-    'agent' | 'offset' | 'expectedSourceFingerprint' | 'expectedBoundaryCheckpoint'
+    'agent' | 'offset' | 'beforeOffset' | 'expectedSourceFingerprint' | 'expectedBoundaryCheckpoint'
   >
 ): Promise<WorkerTranscriptReadResult> {
   try {
@@ -231,7 +238,8 @@ async function readResolvedWorkerTranscript(
             filePath,
             limit,
             decode,
-            nativeChatTurnEvidenceObserverForAgent(args.agent)
+            nativeChatTurnEvidenceObserverForAgent(args.agent),
+            args.beforeOffset
           )
         : await readForwardLocalWorkerTranscriptPage(
             filePath,
@@ -270,6 +278,7 @@ async function readResolvedWorkerTranscript(
     // A newest-first bound drops the page's oldest messages, which shifts the reply's index.
     const reply = page.messages[page.turn?.replyIndex ?? -1]
     const replyIndex = reply ? rows.indexOf(reply) - (rows.length - bounded.messages.length) : -1
+    const clipped = bounded.messages.length < rows.length
     const turn =
       page.turn?.state === 'completed'
         ? replyIndex >= 0
@@ -289,6 +298,16 @@ async function readResolvedWorkerTranscript(
         ...(bounded.limited ? ['transcript_payload'] : [])
       ],
       warnings: [...page.warnings, ...bounded.warnings],
+      ...(page.messageOffsets
+        ? {
+            oldest: oldestCovered(
+              page.messages,
+              page.messageOffsets,
+              clipped && bounded.messages[0]
+            ),
+            hasOlder: page.limited || clipped
+          }
+        : {}),
       ...(turn ? { turn } : {})
     }
   } catch (error) {
@@ -304,4 +323,16 @@ async function readResolvedWorkerTranscript(
       warnings: []
     }
   }
+}
+
+/** Dropped script rows are covered too, so paging back goes past them, even on a page of nothing else. */
+function oldestCovered(
+  messages: readonly NativeChatMessage[],
+  offsets: readonly number[],
+  firstKept: NativeChatMessage | false | undefined
+): { id: string; offset: number } | undefined {
+  const index = firstKept ? messages.findIndex(({ id }) => id === firstKept.id) : 0
+  const message = messages[index]
+  const offset = offsets[index]
+  return message && offset !== undefined ? { id: message.id, offset } : undefined
 }

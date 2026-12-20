@@ -22,7 +22,8 @@ import type {
 } from './structured-agent-session-host-types'
 import {
   readAgentJournalPage,
-  type AgentReadJournalPage
+  type AgentReadJournalPage,
+  type AgentReadPageOptions
 } from '../publication/history/agent-read-journal-page'
 import {
   queuedSendAnswer,
@@ -121,7 +122,11 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
     automationRun: async (sessionId: string, messageId: string, inputIds: readonly string[]) =>
       (await journalOf(sessionId)).reads.automationRun(messageId, inputIds),
     /** Opened at rest; pending prompts wait only while the conversation can answer them. */
-    agentReadPage: async (sessionId: string, limit: number): Promise<AgentReadJournalPage> => {
+    agentReadPage: async (
+      sessionId: string,
+      limit: number,
+      options: AgentReadPageOptions = {}
+    ): Promise<AgentReadJournalPage> => {
       const journal = await journalOf(sessionId)
       const { deps, sessions, runtimeState, clientDelivery } = context()
       const work = await hostStructuredAgentSessionCurrentWork(
@@ -131,7 +136,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
       const actionable = work ? new Set(work.actionablePromptIds()) : null
       const page = await readAgentJournalPage(
         journal,
-        { sessionId, limit },
+        { ...options, sessionId, limit },
         (itemId) => actionable?.has(itemId) ?? true,
         (readers) => runtimeState.currentEventSink(sessionId)?.liveText(readers) ?? [],
         clientDelivery.subscribers.activity
