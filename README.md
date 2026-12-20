@@ -321,7 +321,7 @@ brings a sample, `examples/plugins/hello-page`.
 | | |
 | --- | --- |
 | Where it opens | In the main window, over everything right of the rail and above the status bar. Orca draws the title above it. Workspaces brings back what was open. |
-| Ways in | Its icon in the rail, its name in the command palette, and `orca plugin open <plugin-key> --panel <page id>`. On a short rail, plugin pages fold into More before any of Orca's own. A page named like one of Orca's own entries also shows its plugin's key. |
+| Ways in | Its icon in the rail, its name in the command palette, and `orca plugin open <plugin-key> --panel <page id>`. On a short rail, plugin pages fold into More before any of Orca's own. A page named like one of Orca's own entries also shows its plugin's key. `orca plugin shot` takes a page only while Orca shows it. |
 | What it may do | What a panel of that plugin may do: same frame, permissions and API. |
 | Updates | An update that adds a page, or turns a panel into one, asks for approval once, as for a new panel. The installed version keeps running until then. A plugin approved on an Orca without pages keeps running when that Orca gains them, and its page appears: the approval covered these exact files. |
 | The plugin goes away | Turned off or removed: Orca goes back to the view before the page. Crashed: the page reloads by itself, and after three crashes in a minute it shows an error until you open it again. |

@@ -1,4 +1,4 @@
-From bd7c1a545945e80ab6aadf2e4ac746ba0b69dc65 Mon Sep 17 00:00:00 2001
+From f2e2fe0226e804d02a0e1744e56b7fff9c138bb3 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
 Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
@@ -39,7 +39,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/main/plugins/pages/plugin-pages-file.ts   |  49 +++++
  .../app-shell/AppWorkspaceShellLazyHosts.tsx  |   8 +-
  .../src/app-shell/plugin-page-entry.test.tsx  | 137 +++++++++++++
- .../app-rail/AppRail.plugin-pages.test.tsx    | 135 +++++++++++++
+ .../app-rail/AppRail.plugin-pages.test.tsx    | 155 ++++++++++++++
  .../src/components/app-rail/AppRail.tsx       |  21 +-
  .../src/components/app-rail/AppRailButton.tsx |   8 +-
  .../components/app-rail/AppRailMoreMenu.tsx   |   6 +-
@@ -47,14 +47,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../src/components/plugins/PluginsPage.tsx    |   5 +-
  .../page/PluginContributionActionPanel.tsx    |  11 +-
  .../plugins/rail-pages/PluginPageHost.tsx     |  54 +++++
- .../plugins/rail-pages/PluginPageSurface.tsx  |  57 ++++++
+ .../rail-pages/PluginPageSurface.test.tsx     |  54 +++++
+ .../plugins/rail-pages/PluginPageSurface.tsx  |  58 ++++++
  .../plugins/rail-pages/PluginRailPages.tsx    | 152 ++++++++++++++
- .../plugins/rail-pages/orca-rail-names.ts     |  19 ++
+ .../plugins/rail-pages/orca-rail-names.ts     |  22 ++
  .../rail-pages/plugin-page-navigation.ts      |  34 ++++
  .../rail-pages/plugin-page-presence.ts        |  33 +++
  .../rail-pages/plugin-page-quick-actions.ts   |  41 ++++
- .../plugin-page-view-request.test.ts          |  50 +++++
- .../rail-pages/plugin-page-view-request.ts    |  47 +++++
+ .../plugin-page-view-request.test.ts          |  57 ++++++
+ .../rail-pages/plugin-page-view-request.ts    |  50 +++++
  .../view/plugin-view-request-handler.ts       |   5 +
  .../declarative/PluginDeclarativePanel.tsx    |   5 +-
  .../plugin-panel-activity-items.ts            |   3 +-
@@ -66,7 +67,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/plugins/pages/plugin-pages.ts      |  85 ++++++++
  src/shared/plugins/plugin-list-entry.ts       |   2 +
  .../main-window-view-request.ts               |   8 +-
- 42 files changed, 1390 insertions(+), 51 deletions(-)
+ 43 files changed, 1478 insertions(+), 51 deletions(-)
  create mode 100644 examples/plugins/hello-page/orca-pages.json
  create mode 100644 examples/plugins/hello-page/orca-plugin.json
  create mode 100644 examples/plugins/hello-page/page.html
@@ -77,6 +78,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/renderer/src/app-shell/plugin-page-entry.test.tsx
  create mode 100644 src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx
  create mode 100644 src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx
+ create mode 100644 src/renderer/src/components/plugins/rail-pages/PluginPageSurface.test.tsx
  create mode 100644 src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx
  create mode 100644 src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx
  create mode 100644 src/renderer/src/components/plugins/rail-pages/orca-rail-names.ts
@@ -876,15 +878,17 @@ index 00000000000..1d16e1f2924
 +}, 60_000)
 diff --git a/src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx b/src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx
 new file mode 100644
-index 00000000000..3e32f770681
+index 00000000000..92d4c2bdae0
 --- /dev/null
 +++ b/src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,155 @@
 +// @vitest-environment happy-dom
 +
 +import { act, cleanup, render } from '@testing-library/react'
 +import { afterEach, beforeEach, expect, it, vi } from 'vitest'
++import { isOrcaRailName } from '@/components/plugins/rail-pages/orca-rail-names'
 +import { TooltipProvider } from '@/components/ui/tooltip'
++import { translate } from '@/i18n/i18n'
 +import { useAppStore } from '@/store'
 +import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
 +import { setPluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
@@ -1014,6 +1018,24 @@ index 00000000000..3e32f770681
 +  expect(item('tasks')?.getAttribute('aria-label')).toBe('Tasks')
 +  expect(item('plugin:acme.tasks/home')?.getAttribute('aria-label')).toBe('Tasks (acme.tasks)')
 +  expect(item('plugin:acme.one/home')?.getAttribute('aria-label')).toBe('one: Home')
++})
++
++it("knows the name of each of the rail's own buttons", () => {
++  // On Workspaces and signed out, the rail also shows Workspace board, Reveal current and Settings.
++  useAppStore.setState({ activeView: 'terminal', sidebarBody: 'workspaces', sidebarOpen: true })
++  setPlugins([])
++  const { rerender } = render(railView())
++  const unknown = (): string[] =>
++    [...document.querySelectorAll('[data-app-rail-item]')]
++      // Reveal current adds why it is off to its name.
++      .map((button) => button.getAttribute('aria-label')?.split('. ')[0] ?? '')
++      .filter((label) => !isOrcaRailName(label, translate))
++  expect(item('workspaceBoard')).not.toBeNull()
++  expect(unknown()).toEqual([])
++  rail.capacity = 4
++  rerender(railView())
++  expect(item('more')).not.toBeNull()
++  expect(unknown()).toEqual([])
 +})
 diff --git a/src/renderer/src/components/app-rail/AppRail.tsx b/src/renderer/src/components/app-rail/AppRail.tsx
 index 7020980cdd6..9a45390dc8a 100644
@@ -1286,12 +1308,72 @@ index 00000000000..4477cdc2084
 +    </div>
 +  )
 +}
+diff --git a/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.test.tsx b/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.test.tsx
+new file mode 100644
+index 00000000000..69d72b597eb
+--- /dev/null
++++ b/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.test.tsx
+@@ -0,0 +1,54 @@
++// @vitest-environment happy-dom
++
++import { cleanup, render, screen } from '@testing-library/react'
++import { afterEach, expect, it, vi } from 'vitest'
++import { TooltipProvider } from '@/components/ui/tooltip'
++import { useAppStore } from '@/store'
++import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
++import { getDefaultSettings } from '../../../../../shared/orca-profiles/constants'
++
++// The frame itself needs a main process; only the header is of interest here.
++vi.mock('@/components/right-sidebar/plugin-panels/RetainedPluginPanels', () => ({
++  RetainedPluginPanels: () => null
++}))
++
++import PluginPageSurface from './PluginPageSurface'
++
++afterEach(() => {
++  cleanup()
++  useAppStore.setState(useAppStore.getInitialState(), true)
++  usePluginPanelsStore.setState(usePluginPanelsStore.getInitialState(), true)
++})
++
++it("names the plugin in the page's heading when it would read as Orca's own page", () => {
++  useAppStore.setState({
++    settings: { ...getDefaultSettings('/home/test'), pluginSystemEnabled: true },
++    activeView: 'plugins'
++  })
++  usePluginPanelsStore.getState().setPlugins([
++    {
++      pluginKey: 'acme.tasks',
++      consentFingerprint: 'test',
++      name: 'TASKS',
++      version: '1.0.0',
++      publisher: 'acme',
++      status: 'idle',
++      needsReconsent: false,
++      isDev: false,
++      official: false,
++      bundled: false,
++      capabilities: [],
++      panels: [{ id: 'home', title: 'Tasks', tabKey: 'plugin:acme.tasks/home', page: true }],
++      commands: [],
++      hasWorker: false,
++      restarts: 0
++    }
++  ])
++  render(
++    <TooltipProvider>
++      <PluginPageSurface tabKey="plugin:acme.tasks/home" />
++    </TooltipProvider>
++  )
++  // In the heading, because the muted text beside it is hidden in a narrow window.
++  expect(screen.getByRole('heading').textContent).toBe('Tasks (acme.tasks)')
++})
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx b/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx
 new file mode 100644
-index 00000000000..9eb9f60a05d
+index 00000000000..90da5adb592
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +import { useLayoutEffect } from 'react'
 +import { useMobilePageEscape } from '@/components/mobile/use-mobile-page-escape'
 +import { RailPage } from '@/components/rail-page/RailPage'
@@ -1332,17 +1414,18 @@ index 00000000000..9eb9f60a05d
 +  }, [gone])
 +  useMobilePageEscape(tabKey === null ? null : closePluginPage)
 +  const title = panel?.title ?? ''
-+  const source =
++  // In the heading, since the muted text beside it is hidden in a narrow window.
++  const heading =
 +    panel && [title, panel.pluginName].every((name) => isOrcaRailName(name, t))
-+      ? panel.pluginKey
-+      : panel?.pluginName
++      ? `${title} (${panel.pluginKey})`
++      : title
 +  // Without naming Esc: a press inside the page stays in the page.
 +  const closeLabel = t('auto.components.plugins.railPages.close', 'Close page')
 +  return (
-+    <RailPage as="main" aria-label={title}>
++    <RailPage as="main" aria-label={heading}>
 +      <RailPageHeader
-+        title={title}
-+        meta={source === title ? undefined : source}
++        title={heading}
++        meta={panel && panel.pluginName !== title ? panel.pluginName : undefined}
 +        close={{ label: closeLabel, tooltip: closeLabel, onClose: closePluginPage }}
 +      />
 +      <RetainedPluginPanels shownTabKey={gone ? null : tabKey} />
@@ -1509,10 +1592,10 @@ index 00000000000..9762c9cfe50
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/orca-rail-names.ts b/src/renderer/src/components/plugins/rail-pages/orca-rail-names.ts
 new file mode 100644
-index 00000000000..b198c2f87ff
+index 00000000000..f70e666b62b
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/orca-rail-names.ts
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,22 @@
 +import type { Translate } from '@/i18n/use-translate'
 +
 +/** Whether a name reads as one of the app rail's own entries, in the words those entries use. */
@@ -1529,7 +1612,10 @@ index 00000000000..b198c2f87ff
 +    t('auto.components.sidebar.SidebarNav.1b5c41caee', 'Orca Mobile'),
 +    t('appRail.more', 'More'),
 +    t('appRail.customize', 'Customize'),
-+    t('appRail.account', 'Account')
++    t('sidebar.revealCurrent.label', 'Reveal current'),
++    t('auto.components.sidebar.SidebarToolbar.49f62c5665', 'Workspace board'),
++    t('appRail.account', 'Account'),
++    t('auto.components.sidebar.SidebarSettingsHelpMenu.a428c25998', 'Settings')
 +  ].some((own) => key(own) === key(name))
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-navigation.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-navigation.ts
@@ -1660,15 +1746,16 @@ index 00000000000..b921bcf0203
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.test.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.test.ts
 new file mode 100644
-index 00000000000..b5d9aaea8b0
+index 00000000000..bf206d2d3cc
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.test.ts
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,57 @@
 +// @vitest-environment happy-dom
 +
 +import { afterEach, expect, it } from 'vitest'
 +import { useAppStore } from '@/store'
 +import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
++import { showPluginPage } from './plugin-page-navigation'
 +import { openPluginPageView } from './plugin-page-view-request'
 +
 +const PAGE = 'plugin:acme.fleet/home'
@@ -1679,7 +1766,7 @@ index 00000000000..b5d9aaea8b0
 +  window.localStorage.clear()
 +})
 +
-+it('refuses to capture a page while Settings is open, which may hold unsaved edits', async () => {
++it('captures a page only while Orca shows it, and never changes the view', async () => {
 +  usePluginPanelsStore.getState().setPlugins([
 +    {
 +      pluginKey: 'acme.fleet',
@@ -1699,27 +1786,33 @@ index 00000000000..b5d9aaea8b0
 +      restarts: 0
 +    }
 +  ])
-+  useAppStore.setState({ activeView: 'settings' })
-+  const reply = await openPluginPageView(
-+    {
-+      requestId: 'shot',
-+      kind: 'open-panel',
-+      pluginKey: 'acme.fleet',
-+      panelId: 'home',
-+      capture: { guestRevision: null, timeoutMs: 1 }
-+    },
-+    PAGE,
-+    async (requestId) => ({ requestId, ok: true })
-+  )
-+  expect(reply).toMatchObject({ ok: false, code: 'not_shown' })
-+  expect(useAppStore.getState().activeView).toBe('settings')
++  const capture = (): ReturnType<typeof openPluginPageView> =>
++    openPluginPageView(
++      {
++        requestId: 'shot',
++        kind: 'open-panel',
++        pluginKey: 'acme.fleet',
++        panelId: 'home',
++        capture: { guestRevision: null, timeoutMs: 1 }
++      },
++      PAGE,
++      async (requestId) => ({ requestId, ok: true })
++    )
++  // Settings may hold unsaved edits; Tasks is a full page a person may be working in.
++  for (const activeView of ['settings', 'tasks', 'terminal'] as const) {
++    useAppStore.setState({ activeView })
++    expect(await capture()).toMatchObject({ ok: false, code: 'not_shown' })
++    expect(useAppStore.getState().activeView).toBe(activeView)
++  }
++  showPluginPage(PAGE)
++  expect(await capture()).toMatchObject({ ok: true })
 +})
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts
 new file mode 100644
-index 00000000000..899d41b10cc
+index 00000000000..886b8cc3089
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,50 @@
 +import {
 +  PLUGIN_VIEW_NOT_SHOWN_CODE,
 +  type PluginViewCapture,
@@ -1737,6 +1830,9 @@ index 00000000000..899d41b10cc
 +  capture: PluginViewCapture
 +) => Promise<PluginViewReply>
 +
++const NOT_SHOWN_MESSAGE =
++  'Orca is not showing this page; show it with `orca plugin open`, then run this again'
++
 +/** `orca plugin open` / `shot` of a page; null when `tabKey` is a sidebar panel. */
 +export function openPluginPageView(
 +  request: Extract<PluginViewRequest, { kind: 'open-panel' }>,
@@ -1748,17 +1844,17 @@ index 00000000000..899d41b10cc
 +    return null
 +  }
 +  const { requestId, capture } = request
-+  const { activeView } = useAppStore.getState()
-+  const shown = activeView === 'plugins' && usePluginPageRoute.getState().tabKey === tabKey
-+  // A capture never leaves Settings: its unsaved edits would be lost without asking.
-+  const message =
-+    capture && activeView === 'settings'
-+      ? 'Orca is showing Settings; close it, then run this again'
-+      : capture?.ifShown && !shown
-+        ? 'Orca is not showing this page'
-+        : null
-+  if (message) {
-+    return Promise.resolve({ requestId, ok: false, code: PLUGIN_VIEW_NOT_SHOWN_CODE, message })
++  const shown =
++    useAppStore.getState().activeView === 'plugins' &&
++    usePluginPageRoute.getState().tabKey === tabKey
++  // A capture never changes the view: a person may be working in it, or have unsaved settings.
++  if (capture && !shown) {
++    return Promise.resolve({
++      requestId,
++      ok: false,
++      code: PLUGIN_VIEW_NOT_SHOWN_CODE,
++      message: NOT_SHOWN_MESSAGE
++    })
 +  }
 +  if (!shown) {
 +    showPluginPage(tabKey)
