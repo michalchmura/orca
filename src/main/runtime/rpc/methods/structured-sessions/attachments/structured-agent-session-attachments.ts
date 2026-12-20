@@ -25,6 +25,9 @@ import { receiveAttachmentUploadStream } from '../../../../../native-chat/agent-
 import { AGENT_SESSION_ATTACHMENT_STREAM_METHOD } from '../../../../../../shared/agent-session/agent-session-attachment-upload-stream'
 import { ownerActor } from '../../bots-items-owner-person'
 import { resolveItem } from '../../bots-items-write-support'
+import { botOfAddress } from '../../../../../../shared/bot-roster'
+import { botNotFound } from '../../../../../bots/requests/bot-request-policy'
+import { refuse } from '../../orchestration/messaging/bot-recipient'
 
 async function requireStore(
   ctx: RpcContext
@@ -60,6 +63,15 @@ export const STRUCTURED_AGENT_SESSION_ATTACHMENT_METHODS = [
         const item = await resolveItem(runtime.botItems.store(), params.item)
         if (!runtime.bots.list().some((bot) => bot.id === item.ownerBotId)) {
           throw new Error('The bot that owns this item is gone')
+        }
+        const { store, callerKey } = await requireStore(ctx)
+        return store.stageUpload({ callerKey, name: params.name, byteLength: params.byteLength })
+      }
+      if ('newChatOf' in params) {
+        ownerActor(ctx)
+        const bots = ctx.runtime.bots.list()
+        if (!botOfAddress(bots, params.newChatOf)) {
+          refuse(botNotFound(params.newChatOf, bots))
         }
         const { store, callerKey } = await requireStore(ctx)
         return store.stageUpload({ callerKey, name: params.name, byteLength: params.byteLength })

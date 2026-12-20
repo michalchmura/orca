@@ -64,6 +64,8 @@ export type JournalWriterEffect =
       row?: JournalReceiptRowBinding
     }
   | { kind: 'claim'; claim: Omit<AgentSessionAttachmentClaim, 'stateDirectory'> }
+  /** Gives back what a send claimed, when it stored no message. */
+  | { kind: 'release-claims'; sessionId: string; uploadIds: readonly string[] }
   | { kind: 'queue-delete'; sessionId: string; messageIds: readonly string[] }
   | {
       kind: 'sweep'
@@ -128,6 +130,15 @@ export function applyJournalWriterEffect(
     }
     case 'claim':
       return claimAgentSessionAttachmentsInTransaction(db, { ...effect.claim, stateDirectory })
+    case 'release-claims': {
+      const release = db.prepare(
+        'DELETE FROM agent_session_attachment_claims WHERE upload_id=? AND session_id=?'
+      )
+      for (const uploadId of effect.uploadIds) {
+        release.run(uploadId, effect.sessionId)
+      }
+      return null
+    }
     case 'queue-delete': {
       const remove = db.prepare('DELETE FROM queued_messages WHERE session_id=? AND message_id=?')
       for (const messageId of effect.messageIds) {

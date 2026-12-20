@@ -117,14 +117,15 @@ export function botRequestSender(
   }: Pick<SendBotRequestArgs, 'from' | 'pairedSender' | 'pairedDevice'>
 ): Pick<
   BotRequestRecord,
-  'fromBotId' | 'fromBotName' | 'fromPairedComputer' | 'cardless' | 'fromLocalCommand'
+  'fromBotId' | 'fromBotName' | 'fromPairedComputer' | 'cardless' | 'noReply' | 'fromLocalCommand'
 > {
   if (paired) {
     return {
       fromBotId: null,
       fromBotName: paired.botName,
       fromPairedComputer: paired.computer,
-      ...(paired.cardless ? { cardless: true } : {})
+      ...(paired.cardless ? { cardless: true } : {}),
+      ...(paired.noReply ? { noReply: true } : {})
     }
   }
   return {

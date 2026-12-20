@@ -174,8 +174,9 @@ export type ActingMail = {
   /** The declared sender; a background-wake name here marks a job's exit wake. */
   from?: string
   /** Set when the mail came from an agent on a paired computer, or over a paired device's connection;
-   *  `cardless` when that computer left no card for it in the asking chat. */
-  pairedSender?: PairedSender & { cardless?: true }
+   *  `cardless` when that computer left no card for it in the asking chat; `noReply` when its sender
+   *  reads no replies. */
+  pairedSender?: PairedSender & { cardless?: true; noReply?: true }
   pairedDevice?: boolean
   params?: { type?: string }
   /** Whom a paired computer's sending turn acts for, beside this sender's own. */

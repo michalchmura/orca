@@ -15,10 +15,8 @@ import type { QuestionPartyReads } from './question-party-facts'
 import { botQuestionNotices } from '../../../rpc/methods/orchestration/messaging/bot-question-notices'
 import { answersRequest } from '../../../rpc/methods/orchestration/messaging/bot-request-record'
 import { botAnswerPayload } from '../../../rpc/methods/orchestration/messaging/bot-request-outcome'
-import {
-  botRequestPayload,
-  type BotRequestRecord
-} from '../../../../bots/requests/bot-request-view'
+import type { BotRequestRecord } from '../../../../bots/requests/bot-request-view'
+import { botRequestPayload } from '../../../../bots/requests/bot-request-payload'
 import type { StructuredAgentSessionStatusState } from '../../../../native-chat/agent-session-wire/observations/structured-agent-session-status-journal-projection'
 
 const ASKER_SESSION = testOrcaSessionId('00000000-0000-4000-8000-000000000201')

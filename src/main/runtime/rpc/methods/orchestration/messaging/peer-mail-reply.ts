@@ -15,6 +15,7 @@ import {
 import { notifyPeerMailQueued } from '../../../../orchestration/federation/peer-mail/peer-mail-waiters'
 import { recordReceiptBeforeNudge } from './mutation-replay-nudge'
 import { botAnswerOf } from './bot-request-outcome'
+import { botRequestRecord } from './bot-request-record'
 import { runLifecycleWriteTransaction } from '../../../../orchestration/db/lifecycle-write-transaction-runner'
 import { clientEnvironmentParts } from '../../../../orchestration/federation/client-asks/client-ask-environment'
 import { clientReplyConversation } from '../../../../orchestration/federation/client-asks/client-reply-conversation'
@@ -42,6 +43,13 @@ export async function replyOverPeerMail(args: {
     throw new OrchestrationError(
       'request_mismatch',
       `The conversation ${original.id} came on is gone from this Orca. No reply was sent.`,
+      NOTHING_SENT
+    )
+  }
+  if (botRequestRecord(db, original.id)?.noReply) {
+    throw new OrchestrationError(
+      'invalid_argument',
+      `${original.from_handle} reads no replies, so finish the job in your own chat. No reply was sent.`,
       NOTHING_SENT
     )
   }

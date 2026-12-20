@@ -24,7 +24,8 @@ import {
   sentRequestAwaitsWord
 } from '../../../../../bots/requests/bot-request-pending-view'
 import type { SendRecipientWarning } from './recipient-routing'
-import { uploadPeerMailFiles } from './peer-mail-files'
+import { requirePeerMailFilesTaken, uploadPeerMailFiles } from './peer-mail-files'
+import { assertNoReplyGoesOn, requireNoReplyTaken } from './peer-mail-no-reply'
 import { PeerMailMessageType } from '../../../../../../shared/rpc-contract/orchestration/orchestration-peer-mail-params'
 import {
   forgetPeerQuestionOut,
@@ -72,6 +73,10 @@ export async function sendPeerMail(args: {
   const toBot =
     parseBotAddress(to) !== null || params.chat !== undefined || params.item !== undefined
   const server = await requirePeerMailServer(runtime, params.on, toBot, type)
+  requirePeerMailFilesTaken(server, params)
+  if (params.noReply) {
+    requireNoReplyTaken(server)
+  }
   const askers = await peerMailSendingAskers(runtime, args.orchestrationCaller, caller, {
     ...params,
     to
@@ -125,7 +130,8 @@ export async function sendPeerMail(args: {
       item: params.item,
       attachments,
       sender: peerMailSender(runtime, caller.address),
-      ...(askers ? { askers } : {})
+      ...(askers ? { askers } : {}),
+      ...(params.noReply ? { noReply: true } : {})
     })
     warnings.push(...held)
   } catch (error) {
@@ -139,7 +145,9 @@ export async function sendPeerMail(args: {
     {
       message: { id, to },
       server: server.name,
-      ...(toBot && sentRequestAwaitsWord(type) ? { next: BOT_REQUEST_UNREAD_NOTE_PAIRED } : {}),
+      ...(toBot && !params.noReply && sentRequestAwaitsWord(type)
+        ? { next: BOT_REQUEST_UNREAD_NOTE_PAIRED }
+        : {}),
       ...(warnings.length > 0 ? { warnings } : {})
     },
     () => runtime.ensureOrchestrationPeerMailRelay(server.environmentId),
@@ -156,6 +164,7 @@ export function withPeerMailSend<R>(
 ): (params: SendInput, ctx: RpcContext) => Promise<unknown> {
   return async (params, ctx) => {
     const { on, onClient } = params
+    assertNoReplyGoesOn(params)
     if ((on === undefined && onClient === undefined) || ctx.replayedMutationReceipt !== undefined) {
       return await send(params, ctx)
     }
