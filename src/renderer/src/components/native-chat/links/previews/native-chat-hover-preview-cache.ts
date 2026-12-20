@@ -2,6 +2,8 @@ type Entry<T> = {
   promise: Promise<T | null>
   settledAt: number | null
   value?: T
+  /** When `value` was last read; a failed reread leaves it. */
+  readAt?: number
   bytes: number
   /** Started before an `expire`, so its answer may predate the change. */
   expired?: boolean
@@ -22,6 +24,8 @@ export function createHoverPreviewCache<T>({
 }): {
   subscribe: (key: string, listener: () => void) => () => void
   read: (key: string) => T | null
+  /** When `read`'s answer was last confirmed; 0 without one. */
+  readAt: (key: string) => number
   load: (
     key: string,
     fetch: (expire: () => void) => Promise<T | null>,
@@ -67,6 +71,7 @@ export function createHoverPreviewCache<T>({
       }
     },
     read: (key) => entries.get(key)?.value ?? null,
+    readAt: (key) => entries.get(key)?.readAt ?? 0,
     expire: (key) => {
       const entry = entries.get(key)
       if (entry?.settledAt != null) {
@@ -93,6 +98,7 @@ export function createHoverPreviewCache<T>({
         settledAt: null,
         accepts,
         value: cached?.value,
+        readAt: cached?.readAt,
         bytes: cached?.value === undefined ? 0 : cached.bytes
       }
       const forget = (): void => {
@@ -132,6 +138,7 @@ export function createHoverPreviewCache<T>({
           } else if (entries.get(key) === entry) {
             entry.settledAt = Date.now()
             entry.value = value
+            entry.readAt = entry.settledAt
             totalBytes -= entry.bytes
             entry.bytes = budget?.sizeOf(value) ?? 0
             totalBytes += entry.bytes
