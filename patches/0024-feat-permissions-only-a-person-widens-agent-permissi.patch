@@ -1,4 +1,4 @@
-From 5671de230571022e8b6ae4aa2e87b474964df4d7 Mon Sep 17 00:00:00 2001
+From 6b9026ad583e3138d78c02e2e1c76ab4454b246f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 22:24:56 +0000
 Subject: [PATCH] feat(permissions): only a person widens agent permissions or
@@ -20,26 +20,26 @@ folder can still pose as the coordinator.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../orchestration-compatibility-envelope.ts   | 39 ++++++++--
+ .../orchestration-compatibility-envelope.ts   | 39 +++++++--
  .../bots/bot-home-permission-sync.test.ts     |  4 +-
  .../orchestration-caller-identity.ts          |  2 +
- .../remote-owned-approval.test.ts             | 43 +++++++++++
- .../worker-approval-close-wake.test.ts        | 54 ++++++-------
- .../rpc/callers/permission-widening-gate.ts   | 77 +++++++++++++++++++
+ .../remote-owned-approval.test.ts             | 43 ++++++++++
+ .../worker-approval-close-wake.test.ts        | 54 +++++-------
+ .../rpc/callers/permission-widening-gate.ts   | 82 +++++++++++++++++++
  src/main/runtime/rpc/methods/bots-create.ts   |  5 ++
- src/main/runtime/rpc/methods/bots-update.ts   |  9 +++
+ src/main/runtime/rpc/methods/bots-update.ts   |  9 ++
  .../client-agent-launch-settings-method.ts    | 17 ++++
  .../rpc/methods/client-state/client-ui.ts     | 17 ++--
- .../access/worker-approval-access.ts          | 68 ++++++++++++++++
+ .../access/worker-approval-access.ts          | 68 +++++++++++++++
  .../release/worker-release.test-fixture.ts    |  1 +
- .../worker-approval-reason-follow-up.test.ts  | 18 ++++-
- ...-agent-session-permission-widening.test.ts | 69 +++++++++++++++++
+ .../worker-approval-reason-follow-up.test.ts  | 18 +++-
+ ...-agent-session-permission-widening.test.ts | 69 ++++++++++++++++
  ...tructured-agent-session-prompt-response.ts | 12 ++-
- ...structured-agent-session-create-handler.ts |  9 +++
+ ...structured-agent-session-create-handler.ts |  9 ++
  .../callers/orchestration-session-caller.ts   | 15 +++-
  ...orchestration-session-launch-proof.test.ts | 23 ++++++
  .../orchestration-compatibility-evidence.ts   |  3 +
- 19 files changed, 429 insertions(+), 56 deletions(-)
+ 19 files changed, 434 insertions(+), 56 deletions(-)
  create mode 100644 src/main/runtime/rpc/callers/permission-widening-gate.ts
  create mode 100644 src/main/runtime/rpc/methods/client-state/client-agent-launch-settings-method.ts
  create mode 100644 src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts
@@ -324,10 +324,10 @@ index b0826ae1e61..6afb65d5202 100644
    it('still wakes the coordinator when a person answers the approval in the UI', async () => {
 diff --git a/src/main/runtime/rpc/callers/permission-widening-gate.ts b/src/main/runtime/rpc/callers/permission-widening-gate.ts
 new file mode 100644
-index 00000000000..73391845f9f
+index 00000000000..78ee9ab85da
 --- /dev/null
 +++ b/src/main/runtime/rpc/callers/permission-widening-gate.ts
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,82 @@
 +import type { AgentLaunchSettingsMutation } from '../../../../shared/agent-launch/choices/agent-launch-settings'
 +import { InvalidArgumentError, type RpcContext } from '../core'
 +import { isPersonRpcCaller } from './rpc-caller-identity'
@@ -381,7 +381,12 @@ index 00000000000..73391845f9f
 +      return mutation.choice !== 'ask'
 +    case 'permissions':
 +      return mutation.mode !== 'manual'
-+    default:
++    case 'command':
++    case 'arguments':
++    case 'user-arguments':
++    case 'launch-choices':
++    case 'environment-set':
++    case 'environment-remove':
 +      return true
 +  }
 +}
