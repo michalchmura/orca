@@ -16,6 +16,7 @@ import { agentSessionFingerprintConflict } from '../../../../../../shared/agent-
 import { AGENT_SESSION_CREATE_MESSAGE_RUNTIME_CAPABILITY } from '../../../../../../shared/agent-session/lifecycle/operations/agent-session-create-capabilities'
 import type { RpcContext } from '../../../core'
 import { isPersonRpcCaller } from '../../../callers/rpc-caller-identity'
+import { requirePersonToWiden, widensPermission } from '../../../callers/permission-widening-gate'
 import {
   ensureStructuredHostInstalled as ensureHostInstalled,
   requireStructuredHost as requireHost,
@@ -92,6 +93,15 @@ export async function handleStructuredAgentSessionCreate(
   capture?: (surface: StructuredSessionSurface) => void
 ): Promise<RpcResultByMethod['agentSession.create']> {
   requireStructuredAgentAudience(ctx, params.agent)
+  const pickedMode =
+    'options' in params ? params.options?.[AGENT_CHAT_PERMISSION_MODE_OPTION_ID] : undefined
+  const seededMode = () =>
+    ctx.runtime.parts.chatHost.structuredAgentSessionLaunchSeedOptions(params.agent)?.[
+      AGENT_CHAT_PERMISSION_MODE_OPTION_ID
+    ]
+  if (pickedMode !== undefined) {
+    requirePersonToWiden(ctx, widensPermission(seededMode(), pickedMode))
+  }
   if (params.envelope.expectedRuntimeFence !== null) {
     throw agentSessionRefusalError('agent_session_operation_invalid', {
       reason: 'requestMalformed'
@@ -99,6 +109,9 @@ export async function handleStructuredAgentSessionCreate(
   }
   if ('worktree' in params && params.forkFrom) {
     await ensureHostInstalled(ctx, params.agent)
+    const source = requireHost(ctx, params.agent).deps.store.getRecord(params.forkFrom.sessionId)
+    // A fork starts in its source's mode, whatever this host's default is.
+    requirePersonToWiden(ctx, widensPermission(seededMode(), source?.permissionMode))
     return requireHost(ctx, params.agent).serializeCreateIntent(
       callerFor(ctx).callerKey,
       params.envelope,

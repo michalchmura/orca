@@ -228,6 +228,7 @@ export function createWorkerReleaseFixture(store?: RuntimeStore) {
   return {
     db,
     runtime,
+    ctx,
     activeRunId,
     call,
     startWorker,

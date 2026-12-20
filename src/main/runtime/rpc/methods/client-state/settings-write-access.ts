@@ -5,6 +5,10 @@ import { isPersonCaller } from '../orchestration/access/worker-approval-access'
 import { assertTeamAllowsBots } from '../../../../bots/access/bot-team-policy'
 import type { RuntimeClientSettingsUpdate } from '../../../client/settings/runtime-client-settings-shape'
 import { PAIRED_DESKTOP_ONLY_HOST_SETTING_KEYS } from '../../../../../shared/settings/host-owned-settings'
+import {
+  requirePersonToWiden,
+  settingsUpdateMayWiden
+} from '../../callers/permission-widening-gate'
 import { isAgentRpcCaller } from '../../callers/rpc-caller-identity'
 
 export const isPairedDesktopPerson = (ctx: RpcContext): boolean =>
@@ -49,6 +53,7 @@ export async function assertSettingsWriteAllowed(
   if (params.botCodeWork !== undefined || params.botQuestions !== undefined) {
     await ownersRequestOnly(context, BOT_WORK_DEFAULTS_REFUSAL)
   }
+  requirePersonToWiden(context, settingsUpdateMayWiden(params, context.runtime))
   if (params.botsEnabled !== undefined) {
     assertTeamAllowsBots()
   }

@@ -14,6 +14,10 @@ import {
   trackWorktreeCreateRefusal
 } from '../../../../agent-launch/agent-launch-not-started'
 import type { RpcContext } from '../../core'
+import {
+  requirePersonToWidenLaunch,
+  requirePersonToWidenStartup
+} from '../../callers/launch-permission-widening'
 import { defineLayoutWriteMethod } from '../../layout-write-method'
 import { pluginAgentLaunchPolicy, type HostLaunchContext } from './agent-launch-host-context'
 import {
@@ -284,6 +288,18 @@ function runReplaySafeAgentLaunch(
   return promise
 }
 
+function requirePersonToWiden(params: AgentLaunchParams, context: RpcContext): void {
+  const { agent, agentArgs, chatOptions, sessionOptions, target } = params
+  requirePersonToWidenLaunch(context, {
+    agents: [agent],
+    agentArgs,
+    options: [chatOptions, sessionOptions]
+  })
+  if (target.kind !== 'existing') {
+    requirePersonToWidenStartup(context, target.create, agent)
+  }
+}
+
 export const AGENT_LAUNCH_METHODS = [
   defineLayoutWriteMethod({
     name: 'agent.launchReplay',
@@ -300,6 +316,7 @@ export const AGENT_LAUNCH_METHODS = [
         throw new Error('agent_launch_replay_unsupported')
       }
       assertAgentLaunchTargetAuthorized(params.target, context)
+      requirePersonToWiden(params, context)
       try {
         return await runReplaySafeAgentLaunch(params, context)
       } catch (error) {
@@ -317,8 +334,10 @@ export const AGENT_LAUNCH_METHODS = [
       teammate: { class: 'scoped', hostWindow: 'none', homeTabs: 'ownWorkspace' }
     },
     params: AgentLaunch,
-    handler: (params, context): Promise<RpcResultByMethod['agent.launch']> =>
-      launchAgentOnHost(params, context, pluginAgentLaunchPolicy(context))
+    handler: async (params, context): Promise<RpcResultByMethod['agent.launch']> => {
+      requirePersonToWiden(params, context)
+      return launchAgentOnHost(params, context, pluginAgentLaunchPolicy(context))
+    }
   }),
   ...CUSTOM_AGENT_LIST_METHODS,
   ...CUSTOM_CLI_AGENT_METHODS,

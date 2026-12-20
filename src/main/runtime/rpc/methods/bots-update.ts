@@ -5,6 +5,7 @@ import { ownersRequestOnly } from './bots/access/owner-turn'
 import type { BotUpdateParams } from '../../../../shared/rpc-contract/bots-params'
 import { ownerOnly } from './bots/access/caller-gates'
 import { withoutOlderAppPeople } from './bots/connectors/older-app-disconnect'
+import { requirePersonToWiden, widensPermission } from '../callers/permission-widening-gate'
 import { prepareBotAgentSetupUpdate } from '../../../bots/settings/bot-agent-setup-validation'
 import { createBotUpdateSwitchTracker } from '../../../telemetry/bot-outcomes'
 import { isAgentRpcCaller } from '../callers/rpc-caller-identity'
@@ -117,6 +118,18 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
   }
   if (NOT_FOR_AGENTS.some((field) => u[field] !== undefined)) {
     ownerOnly(context, NOT_FOR_AGENTS_REFUSAL)
+    if (u.permissionMode !== undefined) {
+      const fallback = context.runtime.parts.host
+        .requireStore()
+        .getSettings().agentPermissionDefault
+      const current = context.runtime.parts.bots.records
+        .list()
+        .find((bot) => bot.id === params.botId)
+      requirePersonToWiden(
+        context,
+        widensPermission(current?.permissionMode ?? fallback, u.permissionMode ?? fallback)
+      )
+    }
   }
   if (share) {
     refuseTeammateBotUpdate(share, u)

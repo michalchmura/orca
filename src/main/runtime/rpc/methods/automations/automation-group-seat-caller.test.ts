@@ -136,7 +136,7 @@ describe('group room seat automation caller authorization', () => {
     } as unknown as StructuredAgentSessionHost
     setStructuredAgentSessionHost(host)
     const orchestration = { getOrchestrationDb: () => db, getExistingOrchestrationDb: () => db }
-    const hostPart = { getRuntimeId: () => 'test-runtime' }
+    const hostPart = { getRuntimeId: () => 'test-runtime', requireStore: automations.requireStore }
     const lookAround = { botOfLook: () => null, botOfTidyUp: () => null }
     const bots = {
       lookAround,
@@ -549,6 +549,60 @@ describe('group room seat automation caller authorization', () => {
       ok: true,
       result: { automation: { bot: SEAT_B_TARGET } }
     })
+  })
+
+  it("refuses a program's edit once a person has saved a lower permission meanwhile", async () => {
+    const { bot: _bot, ...plain } = savedAutomation('repo-1', HOME_B_TARGET)
+    let saved: Automation = plain
+    const written = vi.fn((_id: string, updates: AutomationUpdateInput) => ({
+      ...saved,
+      ...updates
+    }))
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: Exercises RuntimeAutomationController.update with an in-memory store.
+    const store = withInMemorySessions({
+      getSettings: () => ({}),
+      getBots: () => [],
+      listAutomations: () => [saved],
+      updateAutomation: written
+    }) as unknown as RuntimeStore
+    const unexpected = async () => {
+      throw new Error('unexpected lookup')
+    }
+    const controller = new RuntimeAutomationController(store, {
+      showRepo: unexpected,
+      showManagedWorktree: unexpected
+    })
+    let personSaves = false
+    const dispatcher = groupRoomDispatcher({
+      requireStore: () => store,
+      show: (id: string) => controller.show(id),
+      update: (...args: Parameters<RuntimeAutomationController['update']>) => {
+        // Saved after the update read the record, before it writes.
+        const updating = controller.update(...args)
+        if (personSaves) {
+          saved = { ...saved, launchPreferences: { permissionMode: 'ask' } }
+        }
+        return updating
+      }
+    })
+    const edit = () =>
+      dispatcher.dispatch(
+        {
+          id: 'req-agent-race',
+          authToken: 'test',
+          method: 'automation.update',
+          params: { id: 'repo-1', updates: { agentId: 'codex' } }
+        },
+        { caller: { kind: 'local-cli' } }
+      )
+    await edit()
+    expect(written).toHaveBeenCalledTimes(1)
+    personSaves = true
+    expect(await edit()).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('Only a person') }
+    })
+    expect(written).toHaveBeenCalledTimes(1)
   })
 
   it('rejects a stale plugin edit and abandons webhook minting when retargeted to seat B mid-flight', async () => {

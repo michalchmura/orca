@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { readInjectedAgentSessionId } from '../../../shared/agent-session/lifecycle/launch/agent-session-caller-env'
+import {
+  ORCA_AGENT_SESSION_SPAWN_TOKEN_ENV,
+  readInjectedAgentSessionId
+} from '../../../shared/agent-session/lifecycle/launch/agent-session-caller-env'
 import { readOrchestrationCompatibilityEvidence } from '../../../shared/orchestration/orchestration-compatibility-evidence'
 import {
   BOT_ITEM_READ_METHOD_NAMES,
@@ -15,9 +18,12 @@ export function createOrchestrationCompatibilityEnvelope(
   const evidence = readOrchestrationCompatibilityEvidence(env)
   // Only local environment session ids can identify a session on this host.
   const agentSessionId = readInjectedAgentSessionId(env)
+  const agentSessionProof = env[ORCA_AGENT_SESSION_SPAWN_TOKEN_ENV]?.trim()
   return {
     compatibilityInvocationId: randomUUID(),
-    orchestrationCompatibilityEvidence: agentSessionId ? { ...evidence, agentSessionId } : evidence
+    orchestrationCompatibilityEvidence: agentSessionId
+      ? { ...evidence, agentSessionId, ...(agentSessionProof ? { agentSessionProof } : {}) }
+      : evidence
   }
 }
 
@@ -92,6 +98,7 @@ export class OrchestrationRequestEvidence {
   private readonly orchestration: RuntimeOrchestrationEnvelope
   // A chat's session id means nothing on another server, so reads there go like a shell's.
   private readonly remoteRead: RuntimeOrchestrationEnvelope
+  private readonly remoteMutation: RuntimeOrchestrationEnvelope
   private readonly chatCaller: RuntimeOrchestrationEnvelope['orchestrationCompatibilityEvidence']
   private readonly bridgeCaller: RuntimeOrchestrationEnvelope['orchestrationCompatibilityEvidence']
 
@@ -99,11 +106,20 @@ export class OrchestrationRequestEvidence {
 
   constructor(env: NodeJS.ProcessEnv) {
     this.orchestration = createOrchestrationCompatibilityEnvelope(env)
-    const { agentSessionId: _session, ...shell } =
-      this.orchestration.orchestrationCompatibilityEvidence ?? {}
+    const {
+      agentSessionId: _session,
+      agentSessionProof: _proof,
+      ...shell
+    } = this.orchestration.orchestrationCompatibilityEvidence ?? {}
     this.remoteRead = {
       ...this.orchestration,
       orchestrationCompatibilityEvidence: Object.keys(shell).length > 0 ? shell : undefined
+    }
+    const { agentSessionProof: _secret, ...sent } =
+      this.orchestration.orchestrationCompatibilityEvidence ?? {}
+    this.remoteMutation = {
+      ...this.orchestration,
+      orchestrationCompatibilityEvidence: Object.keys(sent).length > 0 ? sent : undefined
     }
     this.chatCaller = createChatCallerEvidence(env)
     // Only same-host terminals carry routing identity; host-stamped (WSL) shells belong to another host.
@@ -124,7 +140,12 @@ export class OrchestrationRequestEvidence {
     request: { remote: boolean; mutation: boolean; requestId: string | undefined }
   ): RuntimeOrchestrationEnvelope {
     if (method.startsWith('orchestration.')) {
-      const base = request.remote && !request.mutation ? this.remoteRead : this.orchestration
+      // The launch secret proves the caller only to this host, so it never leaves it.
+      const base = request.remote
+        ? request.mutation
+          ? this.remoteMutation
+          : this.remoteRead
+        : this.orchestration
       return {
         ...base,
         compatibilityInvocationId: request.requestId ?? base.compatibilityInvocationId
@@ -133,9 +154,11 @@ export class OrchestrationRequestEvidence {
     // A worker's own terminal or chat names itself, so the terminal it creates closes with it, and
     // so what only the owner may change is never taken for a call from the owner's shell.
     if (NAMES_ANY_CALLER.has(method) && !request.remote) {
-      return {
-        orchestrationCompatibilityEvidence: this.orchestration.orchestrationCompatibilityEvidence
-      }
+      const { agentSessionProof: _proof, ...evidence } =
+        this.orchestration.orchestrationCompatibilityEvidence ?? {}
+      return Object.keys(evidence).length > 0
+        ? { orchestrationCompatibilityEvidence: evidence }
+        : {}
     }
     // An item read names its chat, or its worker's terminal, so it reaches only what that caller may;
     // a saved automation, so it is kept for whom that caller works.

@@ -7,6 +7,7 @@ import { botMadeForWorkspacesKickoff } from '../../../../../../shared/bots/works
 import { runtimeBotChats } from '../../../../../bots/chats/bot-chat-session'
 import { changedBotAnswer } from '../../../../../bots/team-share/bot-share-scoped-view'
 import { ownerOnly } from '../access/caller-gates'
+import { requirePersonToWiden, widensPermission } from '../../../callers/permission-widening-gate'
 import { createBotFromShare } from '../../../../../bots/sharing/bot-share-create'
 import {
   botTemplateCreation,
@@ -46,6 +47,10 @@ async function createOwnerBot(
     context,
     'A bot can’t create a bot. Propose one with `orca bot create --offer`; your owner creates it from the card.'
   )
+  if (params.permissionMode !== undefined) {
+    const fallback = runtime.parts.host.requireStore().getSettings().agentPermissionDefault
+    requirePersonToWiden(context, widensPermission(fallback, params.permissionMode))
+  }
   let bot: Bot
   if (fromShare) {
     bot = await createBotFromShare(botShareCreateDeps(runtime), { ...params, fromShare })
