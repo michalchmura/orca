@@ -4,10 +4,13 @@ import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
 import { nativeChatSlotIndexOf } from '../../conversation/slots/native-chat-transcript-slot-selection'
 import type { NativeChatTranscriptSlot } from '../../conversation/slots/native-chat-transcript-slots'
 import { botUpdateMemberIds } from '../../conversation/slots/native-chat-bot-chat-folds'
+import { tellOnceInView } from './native-chat-rail-jump-in-view'
 
 export type NativeChatRailJump = {
   messageId: string
   requestId: number
+  /** Told once, when the message is drawn in view; a jump that doesn't get there never tells. */
+  onLanded?: () => void
   offset?: number
   highlight?: true
   signal: AbortSignal
@@ -131,6 +134,7 @@ export function useNativeChatRailJumpLanding({
   const alignRow = useEffectEvent((target: HTMLElement, offset: number | undefined) =>
     scrollMessageToTop(target, 'start', offset)
   )
+  const slotIndexNow = useEffectEvent((id: string) => nativeChatSlotIndexOf(slots, id))
   const notifyScroll = useEffectEvent(() => onScroll?.())
   const complete = useEffectEvent((jump: NativeChatRailJump, landed: boolean) => {
     servicedRef.current = jump.requestId
@@ -176,6 +180,11 @@ export function useNativeChatRailJumpLanding({
         )
       }
       complete(railJump, target !== null)
+      if (target && railJump.onLanded) {
+        // Read again: rows can move between the landing and the check that it is in view.
+        const rowNow = () => nativeChatTranscriptSlotRow(root, slotIndexNow(railJump.messageId))
+        tellOnceInView(root, target, rowNow, railJump.onLanded)
+      }
     }
     let cancelFoldLanding: (() => void) | undefined
     const align = (target: HTMLElement): void =>
