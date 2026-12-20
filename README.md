@@ -157,8 +157,14 @@ curl -fsSL https://raw.githubusercontent.com/michalchmura/orca/nq/automation/scr
 ```
 
 After `install`, a LaunchAgent checks every 30 minutes. It downloads a new release, shows a
-notification, and replaces the app the next time Orca is closed. It never quits Orca. If the app in
-`/Applications` is the official one, it does nothing.
+notification, and replaces the app the next time Orca is closed. While it waits for that, it keeps
+checking, and a newer release replaces the download. You get one notification per release. It never
+quits Orca. If the app in `/Applications` is the official one, it does nothing.
+
+Only one run works at a time. `install`, `update` and `official` stop a background run that is still
+waiting and do the work themselves. If another of these commands is already running, they stop with a
+message. Neither a background run nor `update` replaces an app that is newer than its download. Only
+a tag you choose, `official`, or `install` over the official app can install an older version.
 
 Do not download the zip in a browser: macOS then quarantines it, and Gatekeeper blocks it.
 
@@ -223,6 +229,11 @@ then runs the commands above against the published files.
 A failure opens or updates one issue labelled `nq-mac-failure`. The server release stays published,
 and each hourly run retries for 12 hours. After that, run the workflow with `force`. PRs that touch
 the Mac files get the same build without publishing.
+
+Macs take `orca-nq.sh` from `nq/automation` by themselves after each update. So those PRs also run
+`scripts/nq-mac-updater-test.sh` on a Mac runner, against a fake GitHub and a stand-in app: two runs
+that wait for the same quit, and a release that appears during the wait. Only `pr-check` is required,
+so wait for the `updater` job before you merge a change to that script.
 
 The build sets none of upstream's telemetry, diagnostics or release variables, so the app sends no
 telemetry. The server it deploys to SSH hosts covers Linux x64 and arm64 (glibc 2.28 or newer) and
