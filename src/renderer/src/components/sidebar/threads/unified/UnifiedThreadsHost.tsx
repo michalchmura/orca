@@ -84,6 +84,7 @@ function useUnifiedThreadSources() {
       'sidebarBody',
       'settings',
       'appRailIntroStage',
+      'pluginPageKeepsWorkspaceList',
       'orcaProfileAuthStatus',
       'collapsedGroups'
     ],

@@ -1,6 +1,5 @@
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { PluginsSettingsSection } from './list/PluginsSettingsSection'
-import { PluginPage } from './pages/PluginPage'
 import { useOpenPluginPage } from './pages/plugin-pages'
 import { appStoreActions } from '@/store/actions'
 
@@ -14,7 +13,8 @@ export default function PluginsPage(): React.JSX.Element | null {
     return null
   }
   if (openPage && settings.pluginSystemEnabled) {
-    return <PluginPage page={openPage} />
+    // PluginPageHost draws a plugin's own page in this view.
+    return null
   }
   return (
     <PluginsSettingsSection

@@ -78,6 +78,7 @@ export function UnifiedSidebarIntroHost(): React.JSX.Element | null {
       'sidebarOpen',
       'sidebarBody',
       'appRailIntroStage',
+      'pluginPageKeepsWorkspaceList',
       'worktreeCardsIntroKeptHintOpen'
     ],
     (s) =>

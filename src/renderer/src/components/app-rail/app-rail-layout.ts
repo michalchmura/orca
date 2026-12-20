@@ -69,12 +69,16 @@ export function railDestinationLabel(id: AppRailDestinationId, t: Translate): st
   }
 }
 
-type AppRailPageState = AppRailOnState & Pick<UISlice, 'activeView'>
+type AppRailPageState = AppRailOnState &
+  Pick<UISlice, 'activeView' | 'pluginPageKeepsWorkspaceList'>
 
-/** A rail destination is open with the rail on: the page fills the width and the workspace list body collapses. */
+/** A rail destination is open with the rail on: the page fills the width and the workspace list body collapses,
+ *  unless it is a plugin's page that keeps the list. */
 export function selectRailPageHidesWorkspaceList(state: AppRailPageState): boolean {
   return (
-    selectAppRailVisible(state) && APP_RAIL_DESTINATION_IDS.some((id) => id === state.activeView)
+    selectAppRailVisible(state) &&
+    APP_RAIL_DESTINATION_IDS.some((id) => id === state.activeView) &&
+    !(state.activeView === 'plugins' && state.pluginPageKeepsWorkspaceList)
   )
 }
 

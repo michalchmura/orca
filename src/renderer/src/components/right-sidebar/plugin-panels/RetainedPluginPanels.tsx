@@ -42,9 +42,15 @@ type PluginPanelSlotProps = {
   tabKey: string
   visible: boolean
   onEvict: (tabKey: string) => void
+  page: boolean
 }
 
-function PluginPanelSlot({ tabKey, visible, onEvict }: PluginPanelSlotProps): React.JSX.Element {
+function PluginPanelSlot({
+  tabKey,
+  visible,
+  onEvict,
+  page
+}: PluginPanelSlotProps): React.JSX.Element {
   const slotRef = useRef<HTMLDivElement | null>(null)
   const visibleRef = useRef(visible)
   // Why layout and imperative: focus must leave the frame before it hides, all before paint.
@@ -74,7 +80,7 @@ function PluginPanelSlot({ tabKey, visible, onEvict }: PluginPanelSlotProps): Re
       data-plugin-panel-surface={visible ? tabKey : undefined}
     >
       <Suspense fallback={null}>
-        <PluginPanel tabKey={tabKey} visible={visible} onEvict={evict} />
+        <PluginPanel tabKey={tabKey} visible={visible} onEvict={evict} page={page} />
       </Suspense>
     </div>
   )
@@ -87,10 +93,13 @@ function PluginPanelSlot({ tabKey, visible, onEvict }: PluginPanelSlotProps): Re
  */
 export function RetainedPluginPanels({
   shownTabKey,
+  page = false,
   now = monotonicNow
 }: {
   /** The plugin panel tab to show, or null while none is shown. */
   shownTabKey: string | null
+  /** Drawn as full pages, so the right sidebar being closed does not hide them. */
+  page?: boolean
   /** Monotonic milliseconds; injectable for tests. */
   now?: () => number
 }): React.JSX.Element | null {
@@ -156,6 +165,7 @@ export function RetainedPluginPanels({
           tabKey={tabKey}
           visible={tabKey === shownTabKey}
           onEvict={onEvict}
+          page={page}
         />
       ))}
     </>

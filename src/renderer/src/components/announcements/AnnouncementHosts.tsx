@@ -97,7 +97,8 @@ function SidebarAnnouncement({
       'appRailIntroStage',
       'activeView',
       'activeContextualTourId',
-      'activeModal'
+      'activeModal',
+      'pluginPageKeepsWorkspaceList'
     ],
     (state) =>
       selectWorkspaceListShown(state) &&

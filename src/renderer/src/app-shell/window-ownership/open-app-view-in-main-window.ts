@@ -1,3 +1,4 @@
+import { waitForWorkspaceSessionReady } from '@/lib/workspace/activation/worktree-agent-activation-gate'
 import type { OpenInMainWindowRequest } from '#shared/window-ownership/main-window-view-request'
 import {
   openBotAutomation,
@@ -9,6 +10,7 @@ import { openSkillsAfterSettings } from './open-skills-after-settings'
 import { appStoreActions } from '@/store/actions'
 import { useAppStore } from '@/store/index'
 import type { TaskPageData } from '@/store/slices/ui/ui-slice-contract-core'
+import { openPluginPage } from '@/components/plugins/pages/plugin-pages'
 
 function applyMainWindowViewRequest(
   request: OpenInMainWindowRequest,
@@ -52,6 +54,12 @@ function applyMainWindowViewRequest(
       store.openMobilePage()
       return
     case 'plugins':
+      if (request.pluginPage) {
+        const page = request.pluginPage
+        // A window made for this request still replaces its history until then.
+        void waitForWorkspaceSessionReady().then(() => openPluginPage(page))
+        return
+      }
       store.openPluginsPage()
       return
     case 'activity':

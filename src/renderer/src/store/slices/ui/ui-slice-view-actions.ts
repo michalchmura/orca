@@ -9,6 +9,10 @@ import {
 import { isAutomationsHistoryEntry } from './automations-page-location'
 import { appendAutomationsPageEntry } from './automations-page-history'
 import type { AppState, AppStoreGet, AppStoreSet } from '../../types'
+import {
+  readPluginPageKeepsList,
+  savePluginPageKeepsList
+} from '../../plugins/navigation/plugin-page-workspace-list'
 
 /** Where each page closes to. */
 const CLOSES_TO = {
@@ -220,6 +224,14 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
         previousViewBeforePlugins:
           state.activeView === 'plugins' ? state.previousViewBeforePlugins : state.activeView
       }))
+    },
+    pluginPageKeepsWorkspaceList: readPluginPageKeepsList(),
+    setPluginPageKeepsWorkspaceList: (keeps) => {
+      // Another window may still hold an older page.
+      if (isMainWindow()) {
+        savePluginPageKeepsList(keeps)
+      }
+      set({ pluginPageKeepsWorkspaceList: keeps })
     },
     closePluginsPage: () =>
       set((state) => {

@@ -68,7 +68,7 @@ const SidebarWorkspaceOptionsMenu = React.memo(function SidebarWorkspaceOptionsM
   const touring = useAppStoreKey('activeContextualTourId', (id) => id !== null)
   const underDialog = useAppStoreKey('activeModal', (modal) => modal !== 'none')
   const listShown = useAppStoreFields(
-    ['settings', 'appRailIntroStage', 'activeView', 'sidebarOpen'],
+    ['settings', 'appRailIntroStage', 'activeView', 'sidebarOpen', 'pluginPageKeepsWorkspaceList'],
     selectWorkspaceListShown
   )
   const hintsAllowed = unified && !keptHintOpen && !touring && !underDialog && listShown

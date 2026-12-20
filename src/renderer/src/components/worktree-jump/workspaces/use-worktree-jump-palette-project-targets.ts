@@ -20,7 +20,6 @@ import {
   buildPluginQuickActions
 } from '@/components/cmd-j/plugin-quick-actions'
 import { collectPluginPages } from '@/components/plugins/pages/plugin-pages'
-import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-identity'
 import { usePluginListDerived } from '@/store/plugins/catalog/plugin-contribution-catalog'
 import type { ProjectTargetPaletteItem } from '../worktree-jump-palette-model'
 import type { WorktreeJumpPaletteFilter } from '../results/use-worktree-jump-palette-filter'
@@ -71,7 +70,7 @@ export function useWorktreeJumpPaletteProjectTargets({
     () =>
       buildCmdJActionResults([
         ...getCmdJQuickActions(),
-        ...buildPluginPageQuickActions(isMainWindow() ? pluginPages : []),
+        ...buildPluginPageQuickActions(pluginPages),
         ...buildPluginNewFileQuickActions(pluginNewFiles),
         ...buildPluginQuickActions(pluginCommands, floatingWorkspaceShortcutsActive)
       ]),

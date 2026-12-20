@@ -634,9 +634,8 @@ sidebar it skips the shot and says so once (`shot_skipped`), and resumes when th
 it as a full page when it sets `"placement": "page"`. `--editor <file>` opens a file in the
 plugin's custom editor. It never brings the window forward.
 
-Orca cannot capture a full page yet: a panel shot of one fails with `page_capture_unsupported`, and
-`dev watch --shot` turns itself off. To see one, open it and use
-`orca plugin shot <plugin-key> --window`.
+Orca captures a full page only while it shows it: show it with `orca plugin open`, then run
+`orca plugin shot`. Otherwise the shot fails with `not_shown`.
 
 These need the Orca desktop app, and all but a full page need a workspace showing; `orca serve`
 has no window and refuses them. A shot never changes the view, so while Orca shows Settings or

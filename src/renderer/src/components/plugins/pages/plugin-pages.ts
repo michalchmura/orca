@@ -6,11 +6,13 @@ import { pluginPanelAccessibleTitle } from '@/components/right-sidebar/plugin-pa
 import { leaveSettingsThen } from '@/components/settings/page/settings-leave-guard'
 import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
 import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-identity'
+import { translate } from '@/i18n/i18n'
 import { appStoreActions } from '@/store/actions'
 import { useAppStore } from '@/store/index'
 import {
   collectActivePluginPanels,
   ensurePluginPanelsLoaded,
+  loadedPluginList,
   usePluginPanelsStore,
   type ActivePluginPanel
 } from '@/store/plugins/catalog/plugin-contribution-catalog'
@@ -22,6 +24,7 @@ import {
   type PluginPageLayout,
   type PluginPageMove
 } from './plugin-page-arrangement'
+import { isOrcaRailName } from './orca-rail-names'
 
 export function collectPluginPages(plugins: readonly PluginHostListEntry[]): ActivePluginPanel[] {
   return collectActivePluginPanels(plugins).filter((panel) => panel.placement === 'page')
@@ -53,8 +56,11 @@ export function usePluginPages(): { shown: ActivePluginPanel[]; hidden: ActivePl
   }, [enabled, hiddenIds, order, plugins])
 }
 
-export const pluginPageName = (page: ActivePluginPanel): string =>
-  pluginPanelAccessibleTitle(page.pluginName.trim() || page.pluginKey, page.title)
+export function pluginPageName(page: ActivePluginPanel): string {
+  const name = pluginPanelAccessibleTitle(page.pluginName.trim() || page.pluginKey, page.title)
+  // As in the sidebar, a plugin's entry never reads as one of Orca's own.
+  return isOrcaRailName(name, translate) ? `${name} (${page.pluginKey})` : name
+}
 
 /** Names pages where only text tells them apart: a title another page or `taken` also has adds the plugin's name. */
 export function pluginPageLabeler(
@@ -103,12 +109,15 @@ function watchLivePluginPages(): void {
 /** Opens a page in the main window, after Settings' own discard check. False when it did not open. */
 export async function openPluginPage(tabKey: string): Promise<boolean> {
   if (!isMainWindow()) {
-    routeAppViewToMainWindow({ view: 'plugins' })
+    routeAppViewToMainWindow({ view: 'plugins', pluginPage: tabKey })
     return false
   }
-  const page = collectPluginPages(usePluginPanelsStore.getState().plugins).find(
-    (entry) => entry.tabKey === tabKey
-  )
+  const pageIn = (plugins: readonly PluginHostListEntry[]) =>
+    collectPluginPages(plugins).find((entry) => entry.tabKey === tabKey)
+  const page =
+    pageIn(usePluginPanelsStore.getState().plugins) ??
+    // A main window made for this request has no list yet.
+    pageIn(await loadedPluginList().catch(() => []))
   if (!page) {
     return false
   }
@@ -129,6 +138,8 @@ export async function openPluginPage(tabKey: string): Promise<boolean> {
       previousViewBeforePlugins:
         state.activeView === 'plugins' ? state.previousViewBeforePlugins : state.activeView
     }))
+    // In the same step, so the list is never hidden for a moment under a page that keeps it.
+    useAppStore.getState().setPluginPageKeepsWorkspaceList(page.keepsWorkspaceList === true)
   })
   return opened
 }

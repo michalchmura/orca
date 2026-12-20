@@ -45,7 +45,8 @@ export function ThreadsStatusTipHost({
       'activeView',
       'sidebarOpen',
       'sidebarBody',
-      'appRailIntroStage'
+      'appRailIntroStage',
+      'pluginPageKeepsWorkspaceList'
     ],
     (s) => selectWorkspaceListShown(s) && selectProjectsListed(s) && !selectSidebarShowingAgents(s)
   )

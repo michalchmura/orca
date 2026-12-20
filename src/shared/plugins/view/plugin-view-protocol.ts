@@ -152,5 +152,5 @@ export const PLUGIN_EDITOR_SUBSCRIBE_TIMEOUT_MS = 5_000
 /** An `ifShown` capture found another tab, a closed sidebar or another view on screen. */
 export const PLUGIN_VIEW_NOT_SHOWN_CODE = 'not_shown'
 
-/** A capture named a full page, which no shot can take. */
+/** A capture named a full page, which official Orca cannot take. */
 export const PLUGIN_VIEW_PAGE_CAPTURE_CODE = 'page_capture_unsupported'

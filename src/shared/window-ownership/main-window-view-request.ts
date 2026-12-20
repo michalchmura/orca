@@ -1,4 +1,5 @@
 import type { ExecutionHostId } from '../execution-host/execution-host'
+import { isPluginPanelTabKey } from '../plugins/frames/plugin-tab-key'
 import { isPlainRecord } from '../validation/plain-record'
 import { isNonEmptyString, parseExactHostId } from './window-claim-codec'
 
@@ -35,6 +36,8 @@ export type OpenInMainWindowRequest = {
   readonly taskTarget?: unknown
   readonly automationRunNavigation?: MainWindowAutomationRunNavigation
   readonly automationBotFilter?: MainWindowAutomationBotFilter
+  /** With `plugins`: the plugin page to open, by tab key, instead of the catalog. */
+  readonly pluginPage?: string
 }
 
 const MAIN_WINDOW_APP_VIEW_SET: ReadonlySet<string> = new Set(MAIN_WINDOW_APP_VIEWS)
@@ -98,6 +101,9 @@ export function parseOpenInMainWindowRequest(raw: unknown): OpenInMainWindowRequ
     ...(settingsTarget !== undefined ? { settingsTarget } : {}),
     ...(isPlainRecord(taskTarget) ? { taskTarget } : {}),
     ...(automationRunNavigation ? { automationRunNavigation } : {}),
-    ...(automationBotFilter ? { automationBotFilter } : {})
+    ...(automationBotFilter ? { automationBotFilter } : {}),
+    ...(isNonEmptyString(raw.pluginPage) && isPluginPanelTabKey(raw.pluginPage)
+      ? { pluginPage: raw.pluginPage }
+      : {})
   }
 }

@@ -71,6 +71,7 @@ import {
   useOpenPluginPage,
   usePluginPages
 } from '@/components/plugins/pages/plugin-pages'
+import { usePluginPageRailFocusOwner } from '@/components/plugins/pages/use-plugin-page-rail-focus-owner'
 import { PluginPageRailIcon } from './PluginPageRailIcon'
 import { getTitlebarSidebarToggle } from './titlebar-sidebar-toggle-ref'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
@@ -121,7 +122,7 @@ export function AppRail({
     setToolbar(node)
   }, [])
   // Focus ownership sampled at the moment a fold/unfold is about to commit; only that transition may recover it.
-  const transitionOwnerRef = useRef<AppRailItemId | null>(null)
+  const transitionOwnerRef = usePluginPageRailFocusOwner(toolbarRef)
   const capacity = useAppRailSlotCapacity(toolbar, () => {
     transitionOwnerRef.current = toolbarRef.current ? railItemOwningFocus(toolbarRef.current) : null
   })
@@ -148,7 +149,7 @@ export function AppRail({
             railItemOwningFocus(toolbarRef.current) ?? transitionOwnerRef.current
         }
       }),
-    []
+    [transitionOwnerRef]
   )
   // Hidden destinations are left out before partitioning; hidden is never folded.
   const shownDestinations = shownRailDestinationsFromKey(shownDestinationsKey)
@@ -252,7 +253,7 @@ export function AppRail({
     return () => cancelAnimationFrame(frame)
     // The shown set and the list state are deps so a sample taken for a change that moved nothing on the rail is
     // consumed, not kept for a later unrelated transition.
-  }, [renderedKey, shownDestinationsKey, shownPagesKey, railListState])
+  }, [renderedKey, shownDestinationsKey, shownPagesKey, railListState, transitionOwnerRef])
 
   // Turning the experiment off unmounts the rail (cleanup runs before its nodes leave the DOM): if a rail button or a
   // menu opened from one has focus, hand it to the titlebar's sidebar toggle, else blur. Other focus is untouched.
