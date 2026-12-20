@@ -30,17 +30,17 @@ import { approvalReportId as approvalReportIdKind } from './worker-approval-repo
 const COORDINATOR_SESSION = createOrcaSessionId(() => '22222222-2222-4222-8222-222222222222')
 const OTHER_CHAT_SESSION = createOrcaSessionId(() => '33333333-3333-4333-8333-333333333333')
 const COORDINATOR_ADDRESS = formatOrcaSessionAddress(COORDINATOR_SESSION)
-const OTHER_CHAT_ADDRESS = formatOrcaSessionAddress(OTHER_CHAT_SESSION)
 const WORKER_HANDLE = 'term_worker_1'
 
-function sessionCaller(sessionId: OrcaSessionId): OrchestrationSessionCaller {
+function sessionCaller(sessionId: OrcaSessionId, launchProven = true): OrchestrationSessionCaller {
   return {
     address: formatOrcaSessionAddress(sessionId),
     terminalHandle: null,
     paneKey: null,
     orcaSessionId: sessionId,
     sessionId,
-    workspaceId: 'repo::/w'
+    workspaceId: 'repo::/w',
+    ...(launchProven ? { launchProven: true as const } : {})
   }
 }
 
@@ -273,36 +273,26 @@ describe('worker approval close coordinator wake suppression', () => {
     expect(chat.deliveredIds()).toEqual([[promptId], [done.id]])
   })
 
-  it('still wakes the Run coordinator when a different chat or unowned CLI caller answers', async () => {
-    const approval1 = openApprovalPayload('apr_other_chat_1')
-    const prompt1 = reportPrompt(approval1)
+  it('refuses an allow from anyone but the proven coordinator', async () => {
+    const approval = openApprovalPayload('apr_other_chat_1')
+    reportPrompt(approval)
     await drain()
-    expect(chat.deliveredIds()).toEqual([[prompt1]])
-
-    // Another chat answers (even with --from spoofing the coordinator): real coordinator must wake.
-    await answerApproval(approval1, {
-      from: COORDINATOR_ADDRESS,
-      orchestrationCaller: sessionCaller(OTHER_CHAT_SESSION),
-      reason: 'Approved from another chat'
-    })
-    const closed1 = approvalReportIdKind(dispatchId, approval1.approvalId, 'closed')
-    expect(db.getMessageById(closed1)).toMatchObject({ read: 0, delivered_at: null })
-    await drain(STRUCTURED_MAIL_COALESCE_MS + 1_000)
-    expect(chat.deliveredIds()).toEqual([[prompt1], [closed1]])
-    expect(db.getMessageById(closed1)?.read).toBe(1)
-
-    // Another chat or CLI caller without a session context also wakes the coordinator.
-    const approval2 = openApprovalPayload('apr_other_cli_2')
-    const prompt2 = reportPrompt(approval2)
-    await drain()
-    await answerApproval(approval2, {
-      from: OTHER_CHAT_ADDRESS,
-      reason: 'Approved via CLI from another chat'
-    })
-    const closed2 = approvalReportIdKind(dispatchId, approval2.approvalId, 'closed')
-    expect(db.getMessageById(closed2)).toMatchObject({ read: 0, delivered_at: null })
-    await drain(STRUCTURED_MAIL_COALESCE_MS + 1_000)
-    expect(chat.deliveredIds()).toEqual([[prompt1], [closed1], [prompt2], [closed2]])
+    const refusals = [
+      // Another chat, even with --from naming the coordinator.
+      { from: COORDINATOR_ADDRESS, orchestrationCaller: sessionCaller(OTHER_CHAT_SESSION) },
+      // The coordinator's id without its launch secret.
+      { orchestrationCaller: sessionCaller(COORDINATOR_SESSION, false) },
+      // A CLI caller without a session.
+      { from: COORDINATOR_ADDRESS }
+    ]
+    for (const options of refusals) {
+      expect(() => answerApproval(approval, { ...options, reason: 'Allow it' })).toThrow(
+        /Only this worker's coordinator/
+      )
+    }
+    expect(readCrewApprovals(db, [runMailbox])).toMatchObject([
+      { approval: { approvalId: approval.approvalId, state: 'open' } }
+    ])
   })
 
   it('still wakes the coordinator when a person answers the approval in the UI', async () => {

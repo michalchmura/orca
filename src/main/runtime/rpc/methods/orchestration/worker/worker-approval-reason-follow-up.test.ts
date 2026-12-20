@@ -5,12 +5,27 @@ import {
   approvalReportId,
   readApprovalReport
 } from '../../../../orchestration/workers/approvals/worker-approval-report'
-import { createWorkerReleaseFixture } from './release/worker-release.test-fixture'
+import {
+  coordinatorPaneKey,
+  createWorkerReleaseFixture,
+  type WorkerReleaseFixture
+} from './release/worker-release.test-fixture'
 
 const PROMPT = 'apr_fixture'
 const REASON = 'Allow the worker to report its result'
 
 afterEach(() => vi.restoreAllMocks())
+
+// The coordinator's terminal, attested by its launch token.
+function asCoordinatorTerminal(fixture: WorkerReleaseFixture): void {
+  fixture.ctx.orchestrationCompatibilityCallerAuthority = {
+    hostScope: { kind: 'local', hostId: 'local' },
+    terminalHandle: 'term_coord',
+    paneKey: coordinatorPaneKey,
+    processIncarnation: 'coord-1',
+    launchTokenHash: 'hash'
+  }
+}
 
 it.each(['before', 'during'] as const)(
   'keeps an approval reason on a worker dispatch that finishes %s fallback delivery',
@@ -28,6 +43,7 @@ it.each(['before', 'during'] as const)(
           payload: JSON.stringify({ taskId, dispatchId, outcome: 'succeeded' })
         })
       vi.spyOn(runtime, 'coordinatorApprovalsEnabled').mockReturnValue(true)
+      asCoordinatorTerminal(fixture)
       vi.spyOn(runtime.terminalWorkerApprovals, 'isHeld').mockReturnValue(true)
       vi.spyOn(runtime.terminalWorkerApprovals, 'answer').mockImplementation(async () => {
         if (timing === 'before') {
