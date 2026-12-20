@@ -6,6 +6,8 @@ import {
   RailItem,
   type AppRailItemId
 } from '@/components/app-rail/AppRailButton'
+import { AppRailCountBadge } from '@/components/app-rail/AppRailCountBadge'
+import { railCountLabel } from '@/components/app-rail/app-rail-count-label'
 import type { AppRailMoreDestination } from '@/components/app-rail/AppRailMoreMenuContent'
 import type { AppRailPartition } from '@/components/app-rail/app-rail-overflow'
 import {
@@ -18,6 +20,7 @@ import {
   usePluginPanelsStore,
   type ActivePluginPanel
 } from '@/store/plugins/catalog/plugin-contribution-catalog'
+import { usePluginBadgeCounts } from '@/store/plugins/badge/plugin-badge-counts'
 import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 import { useAppStore } from '@/store/index'
 import { subscribeAppStoreKeys, useAppStoreKey } from '@/store/use-app-store-keys'
@@ -96,18 +99,24 @@ export function usePluginRail<Id>(builtIn: Id | null): PluginRail<Id> {
   const panels = usePluginPanels()
   const route = usePluginPageRoute((state) => state.tabKey)
   const shown = useAppStoreKey('activeView', (view) => view === 'plugins') ? route : null
+  const badges = usePluginBadgeCounts()
   const rail = useMemo(() => {
+    const counted = new Set<string>()
     const pages = (pluginSystemEnabled ? panels : [])
       .filter((panel) => panel.page)
       .map((panel) => {
         const name = panel.pluginName.trim() || panel.pluginKey
         const label = pluginPanelAccessibleTitle(name, panel.title)
+        // Why the first page only: one count on two icons would read as twice as many.
+        const count = counted.has(panel.pluginKey) ? 0 : (badges[panel.pluginKey] ?? 0)
+        counted.add(panel.pluginKey)
         return {
           tabKey: panel.tabKey,
           // As in the sidebar, a plugin's entry never reads as one of Orca's own.
           label: isOrcaRailName(label, t) ? `${label} (${panel.pluginKey})` : label,
           Icon: resolvePluginPanelIcon(panel.icon, panel.iconPath),
-          current: panel.tabKey === shown
+          current: panel.tabKey === shown,
+          count
         }
       })
     return {
@@ -126,27 +135,38 @@ export function usePluginRail<Id>(builtIn: Id | null): PluginRail<Id> {
         builtIns: readonly unknown[],
         tabStop: string | undefined
       ) =>
-        pages.slice(0, pagesShown(partition, builtIns)).map(({ tabKey, label, Icon, current }) => (
-          <RailItem key={tabKey} tooltip={label}>
-            <AppRailButton
-              itemId={tabKey}
-              icon={<Icon size={APP_RAIL_ICON_SIZE} className="stroke-[1.75]" />}
-              label={label}
-              active={current}
-              tabStop={tabStop === tabKey}
-              onClick={() => openPluginPage(tabKey)}
-            />
-          </RailItem>
-        )),
+        pages
+          .slice(0, pagesShown(partition, builtIns))
+          .map(({ tabKey, label, Icon, current, count }) => (
+            <RailItem key={tabKey} tooltip={label}>
+              <AppRailButton
+                itemId={tabKey}
+                className="relative"
+                icon={
+                  <>
+                    <Icon size={APP_RAIL_ICON_SIZE} className="stroke-[1.75]" />
+                    <AppRailCountBadge count={count} />
+                  </>
+                }
+                label={railCountLabel(label, count, t)}
+                active={current}
+                tabStop={tabStop === tabKey}
+                onClick={() => openPluginPage(tabKey)}
+              />
+            </RailItem>
+          )),
       folded: (partition: AppRailPartition, builtIns: readonly unknown[]) =>
-        pages.slice(pagesShown(partition, builtIns)).map(({ tabKey, label, Icon, current }) => ({
-          id: tabKey,
-          label,
-          icon: <Icon size={14} />,
-          current,
-          onSelect: () => openPluginPage(tabKey)
-        }))
+        pages
+          .slice(pagesShown(partition, builtIns))
+          .map(({ tabKey, label, Icon, current, count }) => ({
+            id: tabKey,
+            label,
+            icon: <Icon size={14} />,
+            current,
+            count,
+            onSelect: () => openPluginPage(tabKey)
+          }))
     }
-  }, [panels, pluginSystemEnabled, shown, t])
+  }, [badges, panels, pluginSystemEnabled, shown, t])
   return { ...rail, currentDestination: shown === null ? builtIn : null }
 }
