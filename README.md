@@ -23,6 +23,7 @@ Upstream states are as of 2026-12-20.
 | The plugin call `workspace.open` can open one chat at one message, also a closed chat and a chat on a paired server. It says when the message is gone ([details](#reading-and-opening-messages)). | Mac app | [0010](patches/0010-feat-plugins-open-a-chat-at-a-message-with-workspace.patch) | [#28](https://github.com/michalchmura/orca/pull/28) | Issue [#72818](https://github.com/stablyai/orca/issues/72818), open; PR [#75139](https://github.com/stablyai/orca/pull/75139), open |
 | `orca agent read --messages` leaves out tool calls, and `--before` reads older pages, back to the chat's latest `/clear`. `typedInOrca` marks the messages Orca recorded its user typing. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0011](patches/0011-feat-agent-page-agent-read-back-leave-out-tool-calls.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | Issue [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, pages with `--cursor` |
 | `orca orchestration send --file` also works with `--chat new`, so a new chat with a bot starts with your images. `--no-reply` lets a plugin or script mail a bot on a paired server with `--on`, with files. A server without this patch refuses the whole message ([details](#sending-files-to-a-bot)). | Both | [0012](patches/0012-feat-orchestration-send-files-with-a-new-chat-and-to.patch) | [#32](https://github.com/michalchmura/orca/pull/32) | Issues [#60436](https://github.com/stablyai/orca/issues/60436) and [#57079](https://github.com/stablyai/orca/issues/57079), open; PRs [#60557](https://github.com/stablyai/orca/pull/60557) and [#51348](https://github.com/stablyai/orca/pull/51348) by others, open, refuse `--chat new` |
+| `orca bot set --bot <name> --claude-account <account>` keeps one bot and all its workers on one saved Claude account, whatever the server selects. If that account is gone, signed out or at its limit, they stop with a message and use no other ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch) | [#NN](https://github.com/michalchmura/orca/pull/NN) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -85,8 +86,10 @@ group makes runs queue instead of overlapping.
    and pushes `nq/main`.
 3. **build** (x64 and arm64, on GitHub-hosted runners): checks out the upstream tag, runs
    `git am --3way patches/*.patch`, then `pnpm tc:node` and the tests the patches touch. It builds
-   the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs two smokes: upstream's
-   start/pair/terminal smoke and `scripts/nq-plugin-smoke.mjs`. The plugin smoke fails on stock
+   the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs three smokes: upstream's
+   start/pair/terminal smoke, `scripts/nq-plugin-smoke.mjs` and `scripts/nq-claude-account-smoke.mjs`.
+   The last gives one bot an account and checks which account every launched Claude gets, with a stub
+   Claude and made-up accounts. The plugin smoke fails on stock
    orcad with "Plugin service is not available on this runtime". It then loads a fixture plugin
    and drives the panel gateway over HTTP: single-use link, same-origin POST, path cookie,
    sandboxed frame, and a bridge call that reaches the plugin's worker.
@@ -391,6 +394,67 @@ every six hours and takes files that are older than one hour.
 **Mixed versions.** With `--on`, both this computer and the server need the patch for `--chat new` and
 `--no-reply`. An unpatched server gives `server_mail_unsupported` and nothing is sent. An Orca that is too
 old for any files used to get the text without them; now that send is refused too.
+
+## A Claude account for one bot
+
+Patch 0013. It does nothing until a bot is given an account. Run these on the computer the bot runs on:
+
+```sh
+orca account list --agent claude                                # the saved accounts
+orca bot set --bot Azoreanian --claude-account me@example.com   # an id, email or label
+orca bot set --bot Azoreanian --claude-account system           # that computer's own sign-in
+orca bot set --bot Azoreanian --claude-account none             # follow the selected account again
+orca bot list                                                   # shows "Claude account:" per bot
+```
+
+It never changes the selected account or another bot, and `orca account select` does not move the bot.
+Teammates of a shared bot neither see nor change it. An account that is not signed in is refused.
+
+**What runs on it:** the bot's chats, its automation runs, the workers it starts in any worktree or
+project, the workers those start, and agents it starts with `orca agent launch` or
+`orca worktree create --agent claude`. A follow-up keeps a worker on its bot's account, whoever sends
+it. Chats and terminals you open yourself in the bot's home, or in a worktree the bot created, use it
+too. Only Claude is affected; its Codex agents are not.
+
+**When a change takes effect**
+
+| | Moves |
+| --- | --- |
+| New chats, workers and automation runs | At once. |
+| Open chats and existing workers | With the next message they get after finishing their work, background tasks included. A working agent is never stopped. A message sent while it works is still handled on the old account. A server restart in between changes nothing. |
+| Terminals that are already open | Not at all. Open a new one. |
+
+The conversation continues on the new account, because the saved accounts of a computer share their
+history folder. If a chat's history cannot be read there, the chat refuses with "This chat's history is
+in another Claude account". Start a new chat, or set the old account again.
+
+**When the account cannot run.** Removed or signed out: every start is refused with "This bot runs only
+on its own Claude account, which is signed out or was removed", and nothing retries by itself. At its
+limit: the chat shows the usual limit notice and waits for the reset. Automatic account switching
+neither moves the bot nor changes the selected account because of it.
+
+**Refused, because the account could not be kept**
+
+- A Claude worker in a terminal, and a Claude terminal the bot opens in a workspace that is not its own.
+  Chats there work. `claude` typed in a plain terminal the bot opened does use its account.
+- A Claude worker on another server (`worker-start --on`): the account is saved on this computer.
+- Claude in WSL.
+
+**Not covered**
+
+- Agents a bot starts on another server with `--environment`. They use that server's account.
+- Agents a bot started without a task, in a worktree it did not create, before any bot had an account.
+  Its workers from before do move.
+- An API key or gateway set in the shell or in Orca's agent settings wins over every saved account, as
+  it always does.
+- If you delete the bot, its workers follow the selected account again.
+- Automatic switching can still pick the same account for the rest of the computer.
+
+**Official Orca.** An official Mac app works with such a server and shows the refusal text. An official
+server opens the bot normally but ignores the account and forgets it, so after going back to a fork
+server, set it again.
+
+`worker-start --account`, which stablyai/orca#59965 adds, is not part of this patch.
 
 ## Server plugin panels on the desktop
 
