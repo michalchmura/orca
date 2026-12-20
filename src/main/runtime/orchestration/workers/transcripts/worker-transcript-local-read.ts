@@ -33,7 +33,8 @@ export async function readInitialLocalWorkerTranscriptPage(
   filePath: string,
   limit: number,
   decode: NativeChatLineDecoder,
-  turnObserver: ReturnType<typeof nativeChatTurnEvidenceObserverForAgent>
+  turnObserver: ReturnType<typeof nativeChatTurnEvidenceObserverForAgent>,
+  endOffset?: number
 ): Promise<LocalTranscriptReadResult> {
   const before = await readLocalTranscriptSourceIdentity(filePath)
   if (!before) {
@@ -44,12 +45,12 @@ export async function readInitialLocalWorkerTranscriptPage(
     limit,
     decode,
     false,
-    undefined,
+    endOffset,
     null,
     undefined,
     undefined,
     false,
-    turnObserver?.observe
+    turnObserver?.observe ?? (() => {})
   )
   const after = await readLocalTranscriptSourceIdentity(filePath)
   if (workerTranscriptSourceChanged(before, after, page.consumedTo, filePath)) {
@@ -77,6 +78,7 @@ export async function readInitialLocalWorkerTranscriptPage(
     limited: page.hasMore,
     clipping: [],
     warnings: recordWarnings(page.malformedRecordCount, page.oversizedRecordCount),
+    ...(page.messageOffsets ? { messageOffsets: page.messageOffsets } : {}),
     ...(turn ? { turn } : {})
   }
 }

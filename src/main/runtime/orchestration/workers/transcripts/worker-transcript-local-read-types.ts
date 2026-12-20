@@ -13,6 +13,8 @@ export type LocalTranscriptReadSuccess = {
   warnings: string[]
   /** An initial page's newest turn marker, from the bytes it decoded. */
   turn?: NativeChatTurnEvidence
+  /** On a page read from the end: where each message's record starts. */
+  messageOffsets?: number[]
 }
 
 export type LocalTranscriptPage = Omit<LocalTranscriptReadSuccess, 'boundaryCheckpoint'>
