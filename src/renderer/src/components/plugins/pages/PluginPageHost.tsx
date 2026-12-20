@@ -6,9 +6,10 @@ import { cn } from '@/lib/class-names'
 import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
 import { appStoreActions } from '@/store/actions'
 import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
-import { useAppStoreKey } from '@/store/use-app-store-keys'
+import { useAppStoreFields } from '@/store/use-app-store-keys'
 import { pluginPageKeepsWorkspaceList } from './plugin-page-presence'
 import { useOpenPluginPage } from './plugin-pages'
+import { selectPluginsViewRestored } from './use-plugin-page-restoring'
 
 const PluginPage = lazy(() =>
   import('./PluginPage').then((module) => ({ default: module.PluginPage }))
@@ -16,7 +17,10 @@ const PluginPage = lazy(() =>
 
 /** Tells the layout whether the page in the Plugins view keeps the workspace list beside it. */
 function useWorkspaceListBesidePage(tabKey: string | null): void {
-  const pluginsViewOpen = useAppStoreKey('activeView', (view) => view === 'plugins')
+  const pluginsViewOpen = useAppStoreFields(
+    ['activeView', 'worktreeNavHistory', 'worktreeNavHistoryIndex'],
+    selectPluginsViewRestored
+  )
   // null while another view is open, and at startup: what was saved still holds.
   const keeps = usePluginPanelsStore((state) =>
     pluginsViewOpen ? pluginPageKeepsWorkspaceList(tabKey, state) : null
@@ -35,13 +39,9 @@ function useWorkspaceListBesidePage(tabKey: string | null): void {
  */
 export function PluginPageHost(): React.JSX.Element | null {
   const t = useTranslate()
-  const openPage = useOpenPluginPage()
-  const pluginsOff = useAppStoreKey(
-    'settings',
-    (settings) => settings?.pluginSystemEnabled === false
-  )
-  const shown = openPage && !pluginsOff ? openPage : null
-  useWorkspaceListBesidePage(openPage?.tabKey ?? null)
+  // With plugins turned off it is still drawn once, to go back to the view before it.
+  const shown = useOpenPluginPage()
+  useWorkspaceListBesidePage(shown?.tabKey ?? null)
   // `orca plugin shot --width` sizes the page for one capture.
   const captureWidth = usePluginViewCaptureStore((state) => state.panelWidth)
   // The last page, since its frame may stay loaded while another view is open.

@@ -1,3 +1,4 @@
+import { returnToView } from './return-to-view'
 import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
 import type { UISlice } from './ui-slice-contract'
@@ -53,10 +54,7 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
           state.activeView === 'activity' ? state.previousViewBeforeActivity : state.activeView
       }))
     },
-    closeActivityPage: () =>
-      set((state) => ({
-        activeView: state.previousViewBeforeActivity
-      })),
+    closeActivityPage: () => set((state) => returnToView(state, state.previousViewBeforeActivity)),
     selectedAutomationId: null,
     setSelectedAutomationId: (id) => set({ selectedAutomationId: id }),
     pendingAutomationRunNavigation: null,
@@ -129,10 +127,7 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
       }))
       void get().hydrateWorkspaceSpaceFromCache?.()
     },
-    closeSpacePage: () =>
-      set((state) => ({
-        activeView: state.previousViewBeforeSpace
-      })),
+    closeSpacePage: () => set((state) => returnToView(state, state.previousViewBeforeSpace)),
     openSkillsPage: () => {
       if (!get().settings?.skillsPageAvailable) {
         return
@@ -209,10 +204,7 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
           state.activeView === 'mobile' ? state.previousViewBeforeMobile : state.activeView
       }))
     },
-    closeMobilePage: () =>
-      set((state) => ({
-        activeView: state.previousViewBeforeMobile
-      })),
+    closeMobilePage: () => set((state) => returnToView(state, state.previousViewBeforeMobile)),
     openPluginsPage: () => {
       if (!isMainWindow()) {
         routeAppViewToMainWindow({ view: 'plugins' })

@@ -28,7 +28,8 @@ const ELECTRON_KEY_TOKENS: Record<string, string> = {
   NumpadSubtract: 'numsub'
 }
 
-function toNonMacMenuAccelerator(binding: string): string | null {
+/** null for chords Electron cannot express, such as a double-tapped modifier. */
+export function toElectronAccelerator(binding: string, platform: NodeJS.Platform): string | null {
   const parsed = parseKeybinding(binding)
   if (!parsed || parsed.doubleTapModifier || !parsed.key) {
     return null
@@ -37,12 +38,13 @@ function toNonMacMenuAccelerator(binding: string): string | null {
   if (accentedLetterKeyToken(parsed.key)) {
     return null
   }
+  const isMac = platform === 'darwin'
   const parts: string[] = []
-  if (parsed.mod || parsed.control) {
+  if (parsed.control || (parsed.mod && !isMac)) {
     parts.push('Ctrl')
   }
-  if (parsed.meta) {
-    parts.push('Super')
+  if (parsed.meta || (parsed.mod && isMac)) {
+    parts.push(isMac ? 'Cmd' : 'Super')
   }
   if (parsed.alt) {
     parts.push('Alt')
@@ -66,6 +68,8 @@ export function appMenuShortcutHint(
       : { label }
   }
   // Chromium's views menus draw a label tab as a literal arrow (#34491); show the first binding natively instead.
-  const accelerator = bindings.map(toNonMacMenuAccelerator).find((value) => value !== null)
+  const accelerator = bindings
+    .map((binding) => toElectronAccelerator(binding, platform))
+    .find((value) => value !== null)
   return accelerator ? { label, accelerator, registerAccelerator: false } : { label }
 }

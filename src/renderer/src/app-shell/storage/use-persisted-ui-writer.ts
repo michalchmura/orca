@@ -200,16 +200,7 @@ function createPersistedUIWriteController(): PersistedUIWriteController {
 export function usePersistedUIWriter(): void {
   const controller = useMemo(() => createPersistedUIWriteController(), [])
   const persistedUIReady = useAppStoreKey('persistedUIReady')
-  const activeView = useAppStoreFields(
-    [
-      'activeView',
-      'appRailPreview',
-      'previousViewBeforePlugins',
-      'worktreeNavHistory',
-      'worktreeNavHistoryIndex'
-    ],
-    selectPersistedActiveView
-  )
+  const activeView = useAppStoreFields(['activeView', 'appRailPreview'], selectPersistedActiveView)
   const selectUi = useMemo(() => createPersistedUIWriteSelector(), [])
   const ui = useAppStore(selectUi)
   useEffect(() => {

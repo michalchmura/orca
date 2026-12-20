@@ -4,6 +4,7 @@ import { parseRoutableExecutionHostId } from '#shared/execution-host/execution-h
 import type { ExecutionHostId } from '#shared/execution-host/execution-host'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store/index'
+import { isSameHistoryStep } from '@/store/slices/ui/workspace-navigation-history'
 import { CLI_CONVERSATION_ADOPTING_AGENTS } from '#shared/agent-session/view/structured-agent-cli-conversation-adoption'
 import type { CliConversationRowAgent } from '#shared/agent-session/view/structured-agent-cli-conversation-adoption'
 import { hasRuntimeRpcErrorCode } from '#shared/remote-runtime/rpc/runtime-rpc-error-code'
@@ -180,8 +181,7 @@ export async function resumeAiVaultSessionInNewChat(
           state.activeWorktreeId === selection.activeWorktreeId &&
           state.activeWorkspaceExecutionHostId === selection.activeWorkspaceExecutionHostId &&
           state.activeView === selection.activeView &&
-          state.worktreeNavHistory === selection.worktreeNavHistory &&
-          state.worktreeNavHistoryIndex === selection.worktreeNavHistoryIndex &&
+          isSameHistoryStep(state, selection) &&
           resolveWebSessionVisibleTabId(state, selection.activeWorktreeId ?? '') ===
             resolveWebSessionVisibleTabId(selection, selection.activeWorktreeId ?? '')
         if (

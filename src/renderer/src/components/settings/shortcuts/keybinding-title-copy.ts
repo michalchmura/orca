@@ -62,6 +62,8 @@ const STATIC_TITLE_COPY = {
   'zoom.in': () => translate('keybindings.title.f233164080', 'Zoom in'),
   'zoom.out': () => translate('keybindings.title.2b20f1f14a', 'Zoom out'),
   'zoom.reset': () => translate('keybindings.title.bb3beaeef6', 'Reset size'),
+  'app.toggleVisibility': () =>
+    translate('keybindings.title.appToggleVisibility', 'Show or hide Orca (from any app)'),
   'worktree.history.back': () => translate('keybindings.title.02dd0f77a0', 'Worktree history back'),
   'worktree.history.forward': () =>
     translate('keybindings.title.57c4fb0edd', 'Worktree history forward'),

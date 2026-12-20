@@ -120,7 +120,7 @@ export function createAppCommandHandlers(
         const store = useAppStore.getState()
         if (
           selectPendingCreationShown(store) ||
-          !canNavigateWorktreeHistory({ activeView, activeModal: store.activeModal })
+          !canNavigateWorktreeHistory({ activeModal: store.activeModal })
         ) {
           return false
         }
@@ -133,7 +133,7 @@ export function createAppCommandHandlers(
         const store = useAppStore.getState()
         if (
           selectPendingCreationShown(store) ||
-          !canNavigateWorktreeHistory({ activeView, activeModal: store.activeModal })
+          !canNavigateWorktreeHistory({ activeModal: store.activeModal })
         ) {
           return false
         }

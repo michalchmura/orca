@@ -1,9 +1,9 @@
-import type { ExecutionHostId } from '#shared/execution-host/execution-host'
 import {
   setWorktreeNavActivator,
   setWorktreeNavViewActivator
 } from '@/store/slices/ui/workspace-navigation-history'
 import type { WorktreeNavHistoryViewEntry } from '@/store/slices/ui/workspace-navigation-history'
+import type { ExecutionHostId } from '#shared/execution-host/execution-host'
 
 type ActivateFn = (
   worktreeId: string,

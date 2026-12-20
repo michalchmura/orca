@@ -2,21 +2,9 @@ import { isStartPageHandingOver, shownStartPage } from './start-page-state'
 import { previewWorkspaceHistory } from './app-rail-preview-history'
 import type { StateCreator } from 'zustand'
 import type { AppState } from '../../types'
-import type { GitHubWorkItem } from '#shared/github/work-items/work-item-types'
-import type { JiraIssue } from '#shared/jira/jira-types'
-import type { LinearIssue } from '#shared/linear/issue-types'
-import type { GitLabWorkItem } from '#shared/gitlab/gitlab-types'
-import {
-  getTaskSourceCacheScope,
-  type TaskSourceContext
-} from '#shared/work-items/task-source-context'
 import { isPluginContentSwitchedOff } from '#shared/plugins/plugin-system-settings'
 import { isPersonWorkspaceKey } from '#shared/workspace/identity/person-workspace-key'
-import {
-  automationsPageLocationKey,
-  isAutomationsHistoryEntry,
-  type AutomationsPageLocation
-} from './automations-page-location'
+import { isAutomationsHistoryEntry } from './automations-page-location'
 import type { WindowOwnershipSnapshot as OwnershipSnap } from '#shared/window-ownership/window-claims'
 import type { ExecutionHostId } from '#shared/execution-host/execution-host'
 import {
@@ -24,73 +12,44 @@ import {
   type WorkspaceNavigationCatalog
 } from './workspace-navigation-live-entry'
 import {
+  isScreenEntry,
+  recordWorkspaceScreen,
+  screenTabClosed,
+  type WorkspaceScreenEntry
+} from './workspace-screen-entry'
+import { leaveSettingsThen } from '../../../components/settings/page/settings-leave-guard'
+import {
   readWorkspaceHistoryEntry,
+  workspaceEntryText,
   workspaceHistoryEntry,
   workspaceHistoryEntryMatches
 } from './workspace-navigation-workspace-entry'
 
+import {
+  getHistoryEntryKey,
+  historyEntryWorkspaceId,
+  isViewEntry,
+  type WorktreeNavHistoryEntry,
+  type WorktreeNavHistorySimpleViewEntry,
+  type WorktreeNavHistoryTaskDetailEntry,
+  type WorktreeNavHistoryViewEntry
+} from './workspace-navigation-entry'
+
+export {
+  getHistoryEntryKey,
+  historyEntryWorkspaceId,
+  isViewEntry,
+  type WorktreeNavHistoryAutomationsPageEntry,
+  type WorktreeNavHistoryEntry,
+  type WorktreeNavHistoryPageEntry,
+  type WorktreeNavHistoryPluginPageEntry,
+  type WorktreeNavHistorySimpleViewEntry,
+  type WorktreeNavHistoryTaskDetailEntry,
+  type WorktreeNavHistoryViewEntry
+} from './workspace-navigation-entry'
+
 // Why: bound per-session history growth; 50 keeps goBack/goForward's linear scans cheap yet is never hit in normal use.
 export const MAX_WORKSPACE_HISTORY = 50
-
-// Why: entries may be page sentinels, not just worktree IDs; names keep the "worktree" prefix for call-site stability.
-type WorktreeNavHistorySimpleViewEntry =
-  | 'tasks'
-  | 'automations'
-  | 'artifacts'
-  | 'skills'
-  | 'plugins'
-const SIMPLE_VIEW_ENTRIES: readonly WorktreeNavHistorySimpleViewEntry[] = [
-  'tasks',
-  'automations',
-  'artifacts',
-  'skills',
-  'plugins'
-]
-type WorktreeNavHistoryTaskDetailEntry =
-  | {
-      kind: 'task-detail'
-      source: 'github'
-      workItem: GitHubWorkItem
-      sourceContext?: TaskSourceContext | null
-      initialTab?: 'conversation' | 'checks' | 'files'
-    }
-  | {
-      kind: 'task-detail'
-      source: 'linear'
-      issue: LinearIssue
-      sourceContext?: TaskSourceContext | null
-    }
-  | {
-      kind: 'task-detail'
-      source: 'gitlab'
-      workItem: GitLabWorkItem
-      sourceContext?: TaskSourceContext | null
-    }
-  | {
-      kind: 'task-detail'
-      source: 'jira'
-      issue: JiraIssue
-      sourceContext?: TaskSourceContext | null
-    }
-/** One Automations sub-page, so titlebar Back steps through them like any other page. */
-type WorktreeNavHistoryAutomationsPageEntry = {
-  kind: 'automations-page'
-  location: AutomationsPageLocation
-}
-/** An open plugin page; names are kept because the plugin may be gone when the entry is replayed. */
-export type WorktreeNavHistoryPluginPageEntry = {
-  kind: 'plugin-page'
-  tabKey: `plugin:${string}`
-  title: string
-  pluginName: string
-}
-export type WorktreeNavHistoryViewEntry =
-  | { kind: 'start-page'; id: number }
-  | WorktreeNavHistorySimpleViewEntry
-  | WorktreeNavHistoryTaskDetailEntry
-  | WorktreeNavHistoryAutomationsPageEntry
-  | WorktreeNavHistoryPluginPageEntry
-export type WorktreeNavHistoryEntry = (string & {}) | WorktreeNavHistoryViewEntry
 
 export type WorktreeNavHistorySlice = {
   // Linear history, oldest -> newest.
@@ -104,16 +63,28 @@ export type WorktreeNavHistorySlice = {
 
   recordWorktreeVisit: (worktreeId: string, executionHostId?: ExecutionHostId) => void
   recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
+  /** `landed`: the first record after Back/Forward, which updates that step instead of adding one. */
+  recordScreenVisit: (screen: WorkspaceScreenEntry, landed: boolean) => void
+  /** Puts back the history saved on this computer, unless this session already made its own. */
+  hydrateNavHistory: (
+    saved: Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
+  ) => void
   goBackWorktree: () => void
   goForwardWorktree: () => void
 }
 
 type ActivateFn = (worktreeId: string, executionHostId?: ExecutionHostId) => unknown
 type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
+/** The screen recorder: `capture` records the shown screen before it is left, `restore` lays one out. */
+export type WorktreeNavScreenHooks = {
+  capture: () => void
+  restore: (entry: WorkspaceScreenEntry) => void
+}
 
 // Why: injected via setWorktreeNavActivator to avoid an import cycle (activation imports the store).
 let activator: ActivateFn | null = null
 let viewActivator: ViewActivateFn | null = null
+let screenHooks: WorktreeNavScreenHooks | null = null
 
 export function setWorktreeNavActivator(fn: ActivateFn | null): void {
   activator = fn
@@ -124,62 +95,12 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
   viewActivator = fn
 }
 
-function isSimpleViewEntry(
-  entry: WorktreeNavHistoryEntry
-): entry is WorktreeNavHistorySimpleViewEntry {
-  return (
-    typeof entry === 'string' &&
-    SIMPLE_VIEW_ENTRIES.includes(entry as WorktreeNavHistorySimpleViewEntry)
-  )
-}
-
-export function isViewEntry(entry: WorktreeNavHistoryEntry): entry is WorktreeNavHistoryViewEntry {
-  return isSimpleViewEntry(entry) || typeof entry === 'object'
+export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null): void {
+  screenHooks = hooks
 }
 
 function isTaskStackEntry(entry: WorktreeNavHistoryEntry): boolean {
   return entry === 'tasks' || (typeof entry === 'object' && entry.kind === 'task-detail')
-}
-
-export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
-  if (typeof entry === 'string') {
-    return isSimpleViewEntry(entry) ? `view:${entry}` : `worktree:${entry}`
-  }
-  if (entry.kind === 'start-page') {
-    return `view:start-page:${entry.id}`
-  }
-  if (entry.kind === 'plugin-page') {
-    return `view:plugin-page:${entry.tabKey}`
-  }
-  if (entry.kind === 'automations-page') {
-    return `view:automations-page:${automationsPageLocationKey(entry.location)}`
-  }
-  if (entry.source === 'github') {
-    const sourceScope =
-      entry.sourceContext?.provider === 'github'
-        ? getTaskSourceCacheScope(entry.sourceContext)
-        : 'legacy'
-    return `view:task-detail:github:${sourceScope}:${entry.workItem.repoId}:${entry.workItem.type}:${entry.workItem.number}:${entry.initialTab ?? 'conversation'}`
-  }
-  if (entry.source === 'gitlab') {
-    const sourceScope =
-      entry.sourceContext?.provider === 'gitlab'
-        ? getTaskSourceCacheScope(entry.sourceContext)
-        : 'legacy'
-    return `view:task-detail:gitlab:${sourceScope}:${entry.workItem.repoId}:${entry.workItem.type}:${entry.workItem.number}`
-  }
-  if (entry.source === 'jira') {
-    const sourceScope =
-      entry.sourceContext?.provider === 'jira'
-        ? getTaskSourceCacheScope(entry.sourceContext)
-        : 'legacy'
-    return `view:task-detail:jira:${sourceScope}:${entry.issue.siteId ?? 'selected'}:${entry.issue.key}`
-  }
-  const sourceScope =
-    entry.sourceContext?.provider === 'linear'
-      ? getTaskSourceCacheScope(entry.sourceContext)
-      : 'legacy'
-  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 }
 
 function isSameHistoryEntry(
@@ -194,6 +115,15 @@ function isSameHistoryEntry(
     return false
   }
   return getHistoryEntryKey(a) === getHistoryEntryKey(b)
+}
+
+type HistoryStep = Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
+
+/** Whether both stand on one step. Its entry is replaced as the screen settles, so never compare entries. */
+export function isSameHistoryStep(a: HistoryStep, b: HistoryStep): boolean {
+  const workspace = ({ worktreeNavHistory, worktreeNavHistoryIndex }: HistoryStep) =>
+    historyEntryWorkspaceId(worktreeNavHistory[worktreeNavHistoryIndex])
+  return a.worktreeNavHistoryIndex === b.worktreeNavHistoryIndex && workspace(a) === workspace(b)
 }
 
 export function isLiveEntry(
@@ -225,10 +155,6 @@ export function isLiveEntry(
   return isViewEntry(entry) || isLiveWorkspaceHistoryEntry(entry, state, snap)
 }
 
-function isPluginsHistoryEntry(entry?: WorktreeNavHistoryEntry): boolean {
-  return entry === 'plugins' || (typeof entry === 'object' && entry.kind === 'plugin-page')
-}
-
 /** The view that shows `entry`. */
 export function viewOfHistoryEntry(entry: WorktreeNavHistoryEntry): AppState['activeView'] {
   if (!isViewEntry(entry)) {
@@ -246,7 +172,22 @@ export function viewOfHistoryEntry(entry: WorktreeNavHistoryEntry): AppState['ac
       return 'automations'
     case 'plugin-page':
       return 'plugins'
+    case 'page':
+      return entry.view
   }
+}
+
+/** Back/Forward may stop here: it still exists and is not the screen already shown. */
+function isNavigableEntry(
+  entry: WorktreeNavHistoryEntry,
+  state: AppState,
+  snap?: OwnershipSnap
+): boolean {
+  return (
+    isLiveEntry(entry, state, snap) &&
+    !(isScreenEntry(entry) && screenTabClosed(entry, state)) &&
+    !isSameHistoryEntry(state.worktreeNavHistory[state.worktreeNavHistoryIndex], entry)
+  )
 }
 
 // A duplicate returns the whole state, which would overwrite the activation's other changes.
@@ -257,12 +198,14 @@ export function appendWorkspaceVisit(
 ): Partial<AppState> | null {
   const current = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
   // A restored entry can predate the row that spells its host.
-  const entry =
-    typeof current === 'string' && workspaceHistoryEntryMatches(state, current, id, executionHostId)
+  // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
+  const isShown = workspaceHistoryEntryMatches(state, current, id, executionHostId)
+  const visit =
+    isShown && typeof current === 'string'
       ? current
       : workspaceHistoryEntry(state, id, executionHostId)
-  const next = appendHistoryEntry(state, entry)
-  const preview = state.appRailPreview && previewWorkspaceHistory(state, entry, appendHistoryEntry)
+  const next = isShown ? state : appendHistoryEntry(state, visit)
+  const preview = state.appRailPreview && previewWorkspaceHistory(state, visit, appendHistoryEntry)
   const patch = next === state ? null : next
   return preview?.appRailPreview ? { ...patch, ...preview } : patch
 }
@@ -271,10 +214,8 @@ export function appendHistoryEntry(
   s: { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number },
   entry: WorktreeNavHistoryEntry
 ): { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number } {
-  if (
-    typeof entry === 'string' &&
-    isPersonWorkspaceKey(readWorkspaceHistoryEntry(entry).worktreeId)
-  ) {
+  const workspaceId = historyEntryWorkspaceId(entry)
+  if (workspaceId !== null && isPersonWorkspaceKey(workspaceId)) {
     return s
   }
   // Why: de-dup only against the current entry so A -> B -> A stays a valid stack.
@@ -301,7 +242,7 @@ export function findLastVisitedLiveWorkspaceEntry(
   for (let i = index; i >= 0; i--) {
     const entry = history[i]
     if (!isViewEntry(entry) && isLiveEntry(entry, catalog)) {
-      return entry
+      return workspaceEntryText(entry)
     }
   }
   return null
@@ -316,11 +257,11 @@ export function findLastVisitedLiveWorkspaceId(
   return entry === null ? null : readWorkspaceHistoryEntry(entry).worktreeId
 }
 
-/** Nearest live entry in the `step` direction, skipping repeats of the current one left by a deleted entry between them. */
+/** Nearest entry to stop at in the `step` direction, skipping repeats of the current one left by a deleted entry between them. */
 function findLiveHistoryIndex(state: AppState, step: -1 | 1, snap?: OwnershipSnap): number | null {
   const { worktreeNavHistory: history, worktreeNavHistoryIndex: cursor } = state
   for (let i = cursor + step; i >= 0 && i < history.length; i += step) {
-    if (isLiveEntry(history[i], state, snap) && !isSameHistoryEntry(history[cursor], history[i])) {
+    if (isNavigableEntry(history[i], state, snap)) {
       return i
     }
   }
@@ -375,6 +316,10 @@ export function taskHistoryDetail(
           : null
 }
 
+function isEntryOfView(entry: WorktreeNavHistoryEntry, view: AppState['activeView']): boolean {
+  return entry === view || (typeof entry === 'object' && 'view' in entry && entry.view === view)
+}
+
 /** Escape reveals the opener, which may be ahead of the composer after Back. */
 export function historyIndexAfterLeavingStartPage(
   state: AppState,
@@ -403,7 +348,7 @@ export function historyIndexAfterLeavingStartPage(
         ? entry === 'plugins'
         : typeof entry === 'object' && entry.kind === 'plugin-page' && entry.tabKey === openerPage
     }
-    return view === 'automations' ? isAutomationsHistoryEntry(entry) : entry === view
+    return view === 'automations' ? isAutomationsHistoryEntry(entry) : isEntryOfView(entry, view)
   }
   for (let distance = 1; distance < history.length; distance++) {
     if (cursor >= distance && matches(history[cursor - distance])) {
@@ -461,7 +406,7 @@ export function rewindHistoryIndexPastView(
     view === 'automations'
       ? isAutomationsHistoryEntry(entry)
       : view === 'plugins'
-        ? isPluginsHistoryEntry(entry)
+        ? entry !== undefined && viewOfHistoryEntry(entry) === view
         : entry === view
   if (!isView(state.worktreeNavHistory[state.worktreeNavHistoryIndex])) {
     return state.worktreeNavHistoryIndex
@@ -497,9 +442,35 @@ export const createWorktreeNavHistorySlice: StateCreator<
   recordWorktreeVisit: (id, executionHostId) =>
     set((s) => appendWorkspaceVisit(s, id, executionHostId) ?? s),
   recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
-  goBackWorktree: () => navigateToIndex(get, set, 'back'),
-  goForwardWorktree: () => navigateToIndex(get, set, 'forward')
+  recordScreenVisit: (screen, landed) =>
+    set((s) => recordWorkspaceScreen(s, screen, s, appendHistoryEntry, landed)),
+  hydrateNavHistory: (saved) =>
+    set((s) => {
+      const [first, second] = s.worktreeNavHistory
+      // A page this window was opened for stays the open one.
+      return second !== undefined
+        ? s
+        : typeof first === 'object' && first.kind === 'plugin-page'
+          ? appendHistoryEntry(saved, first)
+          : saved
+    }),
+  goBackWorktree: () => navigateAfterSettings(get, set, 'back'),
+  goForwardWorktree: () => navigateAfterSettings(get, set, 'forward')
 })
+
+function navigateAfterSettings(
+  get: () => AppState,
+  set: (partial: Partial<AppState>) => void,
+  direction: 'back' | 'forward'
+): void {
+  void leaveSettingsThen(
+    () => get().activeView === 'settings',
+    () => {
+      screenHooks?.capture()
+      navigateToIndex(get, set, direction)
+    }
+  )
+}
 
 function navigateToIndex(
   get: () => AppState,
@@ -543,11 +514,16 @@ function navigateToIndex(
         )
         return
       }
-      // Why: `false` is the activator's only failure signal — advance the index only on success.
+      const screen = typeof targetEntry === 'object' ? targetEntry : null
       const { worktreeId, executionHostId } = readWorkspaceHistoryEntry(targetEntry)
+      // Why: `false` is the activator's only failure signal — advance the index only on success.
       if (activator(worktreeId, executionHostId) !== false) {
-        const preview = previewWorkspaceHistory(get(), targetEntry, direction, targetIndex)
+        const visit = workspaceHistoryEntry(get(), worktreeId, executionHostId)
+        const preview = previewWorkspaceHistory(get(), visit, direction, targetIndex)
         set({ worktreeNavHistoryIndex: targetIndex, ...preview })
+        if (screen) {
+          screenHooks?.restore(screen)
+        }
       }
     }
   } finally {

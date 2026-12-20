@@ -161,26 +161,13 @@ describe('leaving a plugin page', () => {
     expect(place(store.getState())).toEqual(['plugins', 2])
   })
 
-  it('saves the view behind an open page, because history is not saved', () => {
-    const open = {
-      activeView: 'plugins' as const,
-      previousViewBeforePlugins: 'tasks' as const,
-      worktreeNavHistory: [page('a')],
-      worktreeNavHistoryIndex: 0
-    }
-    expect(selectPersistedActiveView(open)).toBe('tasks')
-    expect(selectPersistedActiveView({ ...open, worktreeNavHistory: ['plugins'] })).toBe('plugins')
-
-    // Back to an older page: the recorded opener belongs to a later one.
+  it('saves an open page as the Plugins view, because the screen history names the page', () => {
     const store = storeWith({
-      ...open,
-      worktreeNavHistory: ['artifacts', page('a'), 'tasks', page('b')],
+      activeView: 'plugins',
+      worktreeNavHistory: ['artifacts', page('a')],
       worktreeNavHistoryIndex: 1
     })
-    expect(selectPersistedActiveView(store.getState())).toBe('artifacts')
-    store.getState().setAppRailIntroStage('preview')
-    store.setState({ activeView: 'terminal', worktreeNavHistoryIndex: 2 })
-    expect(selectPersistedActiveView(store.getState())).toBe('artifacts')
+    expect(selectPersistedActiveView(store.getState())).toBe('plugins')
   })
 
   it('keeps history on the active workspace when closing a plugin page after going Back', () => {

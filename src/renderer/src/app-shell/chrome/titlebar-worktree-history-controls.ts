@@ -11,9 +11,7 @@ export function shouldShowWorktreeHistoryControls(activeView: UISlice['activeVie
   )
 }
 
-/** Back/forward act on the view behind; not while a modal is open over it. */
-export function canNavigateWorktreeHistory(
-  state: Pick<UISlice, 'activeView' | 'activeModal'>
-): boolean {
-  return state.activeModal === 'none' && shouldShowWorktreeHistoryControls(state.activeView)
+/** Back/forward work on every page, also those without the arrows; not while a modal is open over one. */
+export function canNavigateWorktreeHistory(state: Pick<UISlice, 'activeModal'>): boolean {
+  return state.activeModal === 'none'
 }

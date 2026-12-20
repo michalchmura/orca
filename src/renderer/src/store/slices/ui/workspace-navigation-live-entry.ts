@@ -10,6 +10,7 @@ import {
   type WorkspaceRecordState
 } from '../../workspaces/selection/workspace-host-target'
 import { readWorkspaceHistoryEntry } from './workspace-navigation-workspace-entry'
+import type { WorkspaceScreenEntry } from './workspace-screen-entry'
 import {
   selectFolderWorkspaces,
   selectWorktreesByRepo
@@ -19,7 +20,7 @@ export type WorkspaceNavigationCatalog = WorkspaceRecordState
 
 /** True when a workspace history entry still exists and is owned by the current window. */
 export function isLiveWorkspaceHistoryEntry(
-  entry: string,
+  entry: string | WorkspaceScreenEntry,
   state: WorkspaceNavigationCatalog,
   ownershipSnapshot?: WindowOwnershipSnapshot
 ): boolean {
@@ -27,11 +28,14 @@ export function isLiveWorkspaceHistoryEntry(
   if (executionHostId) {
     const target = hostWorktreeTarget({ id: worktreeId, hostId: executionHostId })
     const worktree = selectWorkspaceByHostTarget(state, target)
-    return (
-      worktree !== undefined &&
-      !isWorktreeRetiredByRemoval(worktree) &&
-      isWorkspaceOwnedByThisWindow(worktreeId, executionHostId, ownershipSnapshot)
-    )
+    // A screen names its host even when its row does not.
+    if (worktree || typeof entry === 'string') {
+      return (
+        worktree !== undefined &&
+        !isWorktreeRetiredByRemoval(worktree) &&
+        isWorkspaceOwnedByThisWindow(worktreeId, executionHostId, ownershipSnapshot)
+      )
+    }
   }
   const workspaceScope = parseWorkspaceKey(worktreeId)
   if (workspaceScope?.type === 'folder') {
@@ -41,12 +45,14 @@ export function isLiveWorkspaceHistoryEntry(
     )
     return (
       folder !== undefined &&
+      !(executionHostId && folder.executionHostId) &&
       isWorkspaceOwnedByThisWindow(worktreeId, folder.executionHostId ?? null, ownershipSnapshot)
     )
   }
   const worktree = findFirstIndexedWorktree(selectWorktreesByRepo(state), worktreeId)
   return (
     worktree !== undefined &&
+    !(executionHostId && worktree.hostId) &&
     !isWorktreeRetiredByRemoval(worktree) &&
     isWorkspaceOwnedByThisWindow(worktreeId, worktree.hostId ?? null, ownershipSnapshot)
   )

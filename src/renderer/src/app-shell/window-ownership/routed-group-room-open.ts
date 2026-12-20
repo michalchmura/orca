@@ -16,10 +16,23 @@ import { waitForWorkspaceSessionReady } from '@/lib/workspace/activation/worktre
 import { runFromOwnerRouting } from '@/lib/workspace/ownership/route-bot-open'
 import { teammateViewRevision } from '@/runtime/teammate-view/teammate-view-owner'
 import { useAppStore } from '@/store/index'
+import {
+  getHistoryEntryKey,
+  historyEntryWorkspaceId
+} from '@/store/slices/ui/workspace-navigation-history'
+import type { AppState } from '@/store/types'
 import { subscribeAppStoreKeys } from '@/store/use-app-store-keys'
 import { findBotGroupRoom } from '../../../../shared/bots/groups/bot-group'
 import type { BotOpenRequest } from '../../../../shared/window-ownership/bot-open-request'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
+
+/** The workspace or start page in front; null for a page, which `activeView` names. */
+function shownInFront(state: AppState): string | null {
+  const front = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
+  return typeof front === 'object' && front.kind === 'start-page'
+    ? getHistoryEntryKey(front)
+    : historyEntryWorkspaceId(front)
+}
 
 /** Opens the group room another window routed here, or with none named the one this window last showed,
  *  never sending it back; false when something newer came first. */
@@ -40,16 +53,26 @@ export async function openRoutedGroupRoom(
     ['worktreeNavHistory', 'worktreeNavHistoryIndex', 'startupSessionHydrated'],
     () => {
       const state = useAppStore.getState()
-      const front = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
+      // The saved history and the settled screen replace the front entry: only another workspace or page is a visit.
+      const front = shownInFront(state)
       movedOn ||=
         previous.startupSessionHydrated &&
-        !workspaceHistoryEntryMatches(state, front, request.homeWorkspaceKey, request.hostId) &&
-        front !== previous.worktreeNavHistory[previous.worktreeNavHistoryIndex]
+        (front === null
+          ? state.activeView !== previous.activeView
+          : !workspaceHistoryEntryMatches(
+              state,
+              state.worktreeNavHistory[state.worktreeNavHistoryIndex],
+              request.homeWorkspaceKey,
+              request.hostId
+            ) && front !== shownInFront(previous))
       previous = state
     }
   )
   const ready = await waitForWorkspaceSessionReady()
   stopWatching()
+  // A page records its visit before it shows.
+  movedOn ||=
+    previous.startupSessionHydrated && useAppStore.getState().activeView !== previous.activeView
   if (
     signal?.aborted ||
     movedOn ||

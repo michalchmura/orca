@@ -1,3 +1,4 @@
+import { returnToView } from './return-to-view'
 import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
 import type { UISlice } from './ui-slice-contract'
@@ -29,7 +30,7 @@ export function createUiSettingsActions(set: AppStoreSet, get: AppStoreGet): Par
           state.activeView === 'settings' ? state.previousViewBeforeSettings : state.activeView
       }))
     },
-    closeSettingsPage: () => set((state) => ({ activeView: state.previousViewBeforeSettings })),
+    closeSettingsPage: () => set((state) => returnToView(state, state.previousViewBeforeSettings)),
     settingsNavigationTarget: null,
     openSettingsTarget: (target) => {
       if (!isSettingsNavigationTarget(target)) {

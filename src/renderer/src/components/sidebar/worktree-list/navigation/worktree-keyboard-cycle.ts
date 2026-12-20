@@ -1,6 +1,5 @@
-import { readWorkspaceHistoryEntry } from '@/store/slices/ui/workspace-navigation-workspace-entry'
 import {
-  isViewEntry,
+  historyEntryWorkspaceId,
   type WorktreeNavHistoryEntry
 } from '@/store/slices/ui/workspace-navigation-history'
 import type { HostSectionRow } from '../../../../../../shared/sidebar-list/hosts/host-section-rows'
@@ -62,12 +61,9 @@ export function resolveCycleAnchorWorktreeId(args: {
     index >= 0;
     index--
   ) {
-    const entry = args.navHistory[index]
-    if (entry !== undefined && !isViewEntry(entry)) {
-      const { worktreeId } = readWorkspaceHistoryEntry(entry)
-      if (cyclable.has(worktreeId)) {
-        return worktreeId
-      }
+    const workspaceId = historyEntryWorkspaceId(args.navHistory[index])
+    if (workspaceId !== null && cyclable.has(workspaceId)) {
+      return workspaceId
     }
   }
   return null

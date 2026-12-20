@@ -7,6 +7,7 @@ import {
 } from '#shared/worktree/host-qualified-identity'
 import { worktreeOwnerHostIds } from '@/lib/workspace/ownership/workspace-catalog-owner-index'
 import { selectWorkspaceByHostTarget } from '@/store/workspaces/selection/workspace-host-target'
+import { isScreenEntry, type WorkspaceScreenEntry } from './workspace-screen-entry'
 import { findKnownWorktreeById } from '../worktrees/listing/detected-worktree-meta'
 
 type KnownWorktreeState = Parameters<typeof findKnownWorktreeById>[0]
@@ -31,11 +32,24 @@ export function workspaceHistoryEntry(
   return hostId ? composeWorktreeHostIdentity(hostId, worktreeId) : worktreeId
 }
 
+/** A screen as the visit of its workspace. */
+export function workspaceEntryText(entry: string | WorkspaceScreenEntry): string {
+  if (typeof entry === 'string') {
+    return entry
+  }
+  return entry.hostId
+    ? composeWorktreeHostIdentity(entry.hostId, entry.worktreeId)
+    : entry.worktreeId
+}
+
 /** An entry whose row names no host is a bare workspace ID. */
-export function readWorkspaceHistoryEntry(entry: string): {
+export function readWorkspaceHistoryEntry(entry: string | WorkspaceScreenEntry): {
   worktreeId: string
   executionHostId: ExecutionHostId | undefined
 } {
+  if (typeof entry === 'object') {
+    return { worktreeId: entry.worktreeId, executionHostId: entry.hostId ?? undefined }
+  }
   const executionHostId = getExecutionHostIdFromWorktreeHostIdentity(entry)
   return {
     worktreeId: executionHostId ? getWorktreeIdFromHostIdentity(entry) : entry,
@@ -49,7 +63,7 @@ export function workspaceHistoryEntryMatches(
   worktreeId: string | null,
   executionHostId?: ExecutionHostId | null
 ): boolean {
-  if (typeof entry !== 'string' || worktreeId === null) {
+  if ((typeof entry !== 'string' && !isScreenEntry(entry)) || worktreeId === null) {
     return false
   }
   const target = readWorkspaceHistoryEntry(entry)

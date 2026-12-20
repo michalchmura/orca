@@ -1,16 +1,27 @@
 import type { KeybindingDefinition } from './types'
-import { platformBindings } from './definitions-support'
+import { PREVIOUS_PANE_BINDINGS, platformBindings } from './definitions-support'
 
 const WINDOWS_LINUX_TOGGLE_BINDINGS = ['Mod+Shift+F11', 'Mod+Shift+J']
 
 export const KEYBINDING_DEFINITION_CORE_4: readonly KeybindingDefinition[] = [
+  {
+    id: 'app.toggleVisibility',
+    title: 'Show or Hide Orca (from any app)',
+    group: 'Global',
+    scope: 'global',
+    searchKeywords: ['shortcut', 'global', 'system', 'hotkey', 'show', 'hide', 'window', 'toggle'],
+    // Registered with the OS: Ctrl+` off Mac would take the terminal toggle from editors.
+    defaultBindings: { darwin: ['Mod+Backquote'], linux: [], win32: [] },
+    implicitDefaultYields: true,
+    allowInTerminal: true
+  },
   {
     id: 'terminal.focusPreviousPane',
     title: 'Focus previous pane',
     group: 'Terminal Panes',
     scope: 'terminal',
     searchKeywords: ['shortcut', 'pane', 'focus', 'previous'],
-    defaultBindings: platformBindings(['Mod+BracketLeft'])
+    defaultBindings: PREVIOUS_PANE_BINDINGS
   },
   {
     id: 'terminal.equalizePaneSizes',
