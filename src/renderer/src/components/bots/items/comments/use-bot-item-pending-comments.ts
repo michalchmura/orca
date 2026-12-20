@@ -25,7 +25,12 @@ import { useLatestHandler } from '@/lib/use-latest-handler'
 import { botErrorMessage } from '../../core/bot-presentation'
 import { botHostTakes } from '../../hosts/bot-host-capability'
 import { commentOnBotItem } from '../list/use-bot-items'
-import { botItemCommentDraftScope, returnBotItemCommentDraft } from './bot-item-comment-draft'
+import {
+  botItemCommentDraftScope,
+  clearDeliveredBotItemAskDraft,
+  returnBotItemCommentDraft,
+  wasBotItemAskDraftSent
+} from './bot-item-comment-draft'
 import {
   captureNativeChatStagedInput,
   hasNativeChatStagedFiles,
@@ -106,10 +111,11 @@ export function useBotItemPendingComments(
   uid: string,
   /** The item's Activity as read; null for a sender that reads none, such as a chat row. */
   events: readonly BotItemEvent[] | null,
-  attachSession?: BotItemPendingCommentAttachSession | null
+  attachSession?: BotItemPendingCommentAttachSession | null,
+  /** An ask's chat row sends from its own draft instead of the item's. */
+  scopeKey = botItemCommentDraftScope(bot, uid)
 ): BotItemPendingComments {
   const t = useTranslate()
-  const scopeKey = botItemCommentDraftScope(bot, uid)
   const { shareViewer } = bot
   const person = shareViewer
     ? {
@@ -171,6 +177,10 @@ export function useBotItemPendingComments(
     // An ask of several keeps its picks held for its card's recovery row; only the words they don't
     // keep go back to the box.
     returnText: (text, { intent, rewrittenTextPaths }) => {
+      if (wasBotItemAskDraftSent(scopeKey)) {
+        // Never left its row.
+        return
+      }
       const held = intent
         ? readNativeChatDraftCache(botItemHeldAnswersScope(bot, uid, intent.askId))
         : ''
@@ -191,11 +201,12 @@ export function useBotItemPendingComments(
     // Its answers leave the ask's held picks, skipped lines and drafts: the host has them.
     delivered: (entry) => {
       const { intent, skipped } = entry
+      clearDeliveredBotItemAskDraft(scopeKey)
       if (!intent) {
         return
       }
       // Rows of an ask with several questions name no single answer.
-      if (!entry.mayHaveArrived && intent.shape.decisions.length === 1) {
+      if (!entry.mayHaveArrived && intent.shape.decisions.length <= 1) {
         rememberTakenAnswer(bot, uid, intent.askId, botItemPendingCommentText(entry))
       }
       if (intent.shape.decisions.length > 1) {

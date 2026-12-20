@@ -57,7 +57,7 @@ import { BOT_ITEM_LIMITS, type BotItem } from '../../../../../../shared/bots/ite
 import { useBotItemCommentDraftScope } from './bot-item-comment-draft'
 import { useKeepFloatingTerminalTriggerClear } from '../../../floating-terminal/trigger/floating-terminal-trigger-keep-clear'
 import { BOT_ITEM_TOOL_ROW_TOUCH_FIT } from '../BotItemStepper'
-import { BOT_ITEM_BOX_INSET, BOT_ITEM_BOX_PADDING } from '../bot-item-gutter'
+import { BOT_ITEM_PAGE_BOX, BOT_ITEM_ROW_BOX } from '../bot-item-gutter'
 import {
   BotItemReplyingTo,
   useBotItemReplyMark,
@@ -99,6 +99,7 @@ function BotItemCommentField({
   replyMark = NO_REPLY_MARK,
   onShowQuestion,
   onHeld,
+  row,
   ref
 }: {
   bot: Bot
@@ -120,11 +121,18 @@ function BotItemCommentField({
   onHeld?: (askId: string) => void
   /** The item pane's previous / next arrows, between the attach and mic buttons. */
   nav?: React.ReactNode
+  /** Set on an ask's chat row: its own draft, which stays after a send until the host has it. */
+  row?: { scopeKey: string; placeholder: string; submitLabel: string; sendBlocked: boolean }
   ref?: Ref<BotItemCommentBoxHandle>
 }): React.JSX.Element {
   const t = useTranslate()
   const ime = useImeEnterGestureOwnership()
-  const { scopeKey, settleScope } = useBotItemCommentDraftScope(bot, item.uid, ime.isComposing)
+  const { scopeKey: itemScope, settleScope } = useBotItemCommentDraftScope(
+    bot,
+    item.uid,
+    ime.isComposing
+  )
+  const scopeKey = row?.scopeKey ?? itemScope
   const hangulChord = useMacHangulSendChord()
   const { draft, setDraft, flushDraftAppends } = useNativeChatDraft(scopeKey, ime.isComposing)
   const [caret, setCaret] = useState(draft.length)
@@ -248,8 +256,10 @@ function BotItemCommentField({
   const images = attachments.imageAttachments
   const leads = !reply.quote && images.length + mentions.notices.length === 0
   const layout = useBotItemCommentStacked(draft, field, reply.crowded, leads)
-  const empty = !draft.trim() && images.length === 0
-  const holdEscape = reply.selected || !empty || mentions.autocomplete.mode !== 'none'
+  const blank = !draft.trim() && images.length === 0
+  /** Nothing to send: a blank box, or a row that can't send now. */
+  const empty = blank || row?.sendBlocked === true
+  const holdEscape = reply.selected || !blank || mentions.autocomplete.mode !== 'none'
   const caretToEnd = useBotItemCommentBoxHandle(ref, {
     scopeKey,
     box,
@@ -284,6 +294,10 @@ function BotItemCommentField({
     }
     // Refused, the comment stays in the box, saying why.
     const result = onSend(text, paths, reply.quote?.id ?? null, skills)
+    if (row && !result) {
+      setNotice(null)
+      return
+    }
     if (result && !('heldAskId' in result)) {
       setNotice(botItemHeldAnswersLimitNotice(t, result))
       return
@@ -383,9 +397,8 @@ function BotItemCommentField({
         data-native-chat-composer-scope={scopeKey}
         onClick={(event) => focusBotItemCommentPaddingClick(event, input.current, caretToEnd)}
         className={cn(
-          BOT_ITEM_BOX_INSET,
-          BOT_ITEM_BOX_PADDING,
-          'mb-3 mt-2 flex shrink-0 cursor-text flex-col rounded-xl border border-chat-composer-border bg-chat-composer-surface shadow-xs',
+          row ? BOT_ITEM_ROW_BOX : BOT_ITEM_PAGE_BOX,
+          'flex shrink-0 cursor-text flex-col border border-chat-composer-border bg-chat-composer-surface',
           reply.boxClass
         )}
       >
@@ -430,10 +443,10 @@ function BotItemCommentField({
                 isComposing={ime.isComposing}
                 initialValue={draft}
                 disabled={false}
-                aria-label={t('bots.items.comment.label', 'Comment')}
+                aria-label={row?.placeholder ?? t('bots.items.comment.label', 'Comment')}
                 aria-expanded={mentions.autocomplete.mode !== 'none'}
                 aria-controls={mentions.autocomplete.mode !== 'none' ? picker.listboxId : undefined}
-                placeholder={reply.placeholder}
+                placeholder={row?.placeholder ?? reply.placeholder}
                 onChange={editorChange}
                 onSelect={editorSelect}
                 onPasteCapture={editorPaste}
@@ -466,7 +479,7 @@ function BotItemCommentField({
             />
           </span>
           <NativeChatComposerPrimaryButton
-            aria-label={t('bots.items.comment.submit', 'Comment')}
+            aria-label={row?.submitLabel ?? t('bots.items.comment.submit', 'Comment')}
             disabled={sendDisabled}
             onClick={offline ? undefined : send}
           >

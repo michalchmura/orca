@@ -1,4 +1,4 @@
-// Which asks a chat row can answer in place: one decision, one pick, and only while the host's own
+// Which asks a chat row can answer in place: a question in prose, or one decision with one pick, and only while the host's own
 // read says that very ask waits. Every other ask is answered on its item.
 import { useCallback } from 'react'
 import type { BotRef } from '@/lib/bot-hosts'
@@ -26,6 +26,20 @@ export type BotItemInlineAsk = {
   replies: readonly BotItemQuickReply[]
 }
 
+/** Whether the host's read says this row's question waits; a prose one is matched by its words. */
+export function isBotItemRowAskOpen(
+  item: NativeChatBotAskedItem,
+  live: Pick<BotItem, 'status' | 'question' | 'waitingAsk'>
+): boolean {
+  const asked = live.question
+  return (
+    asked !== undefined &&
+    asked !== null &&
+    (item.questionId ? asked.eventId === item.questionId : asked.text === item.question) &&
+    botItemHostWaitingAsk(live) === asked.eventId
+  )
+}
+
 export function botItemInlineAsk(
   item: NativeChatBotAskedItem,
   live: Pick<BotItem, 'status' | 'question' | 'waitingAsk'> | null
@@ -33,18 +47,27 @@ export function botItemInlineAsk(
   const asked = live?.question
   if (
     !asked ||
-    !item.questionId ||
-    asked.eventId !== item.questionId ||
-    botItemHostWaitingAsk(live) !== item.questionId ||
+    !isBotItemRowAskOpen(item, live) ||
     asked.images?.length ||
-    asked.decisions?.length !== 1
+    (asked.decisions?.length ?? 0) > 1
   ) {
     return null
+  }
+  if (!asked.decisions?.length) {
+    const [first = '', ...rest] = asked.text.trim().split('\n')
+    const line = botItemQuestionLine(first)
+    return {
+      askId: asked.eventId,
+      shape: { body: asked.text, decisions: [] },
+      question: line || botItemQuestionLine(asked.text) || asked.text,
+      context: line ? rest.join('\n').trim() : asked.text,
+      replies: []
+    }
   }
   const decision = asked.decisions[0]!
   const context = botItemAskContext(asked.text, asked.decisions)
   // Context that can't be told apart is never left out silently.
-  if (decision.multi || decision.replies.length === 0 || context === null) {
+  if (decision.multi || context === null) {
     return null
   }
   return {
