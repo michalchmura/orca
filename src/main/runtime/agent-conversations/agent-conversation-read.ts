@@ -1,12 +1,15 @@
 import {
   AGENT_CONVERSATION_REFUSAL_CODES as CODES,
   AGENT_READ_DEFAULT_LIMIT,
+  AGENT_READ_MAX_WINDOWS,
   type AgentReadEntry,
   type AgentReadResult
 } from '../../../shared/agent-conversations/agent-conversation-contracts'
 import type { NativeChatMessage } from '../../../shared/native-chat/native-chat-types'
 import type { AgentStatusState } from '../../../shared/agent-status/contracts/agent-status-types'
 import type { NativeChatTurnEvidence } from '../../native-chat/transcript-decoding/transcript-turn-evidence'
+import { AgentReadEntryNotFound } from '../../native-chat/agent-session-wire/publication/history/agent-read-journal-page'
+import { isZstdTranscriptPath } from '../../native-chat/transcript-streaming/transcript-zstd-decompression'
 import type { RpcContext } from '../rpc/core'
 import {
   requireInstalledStructuredHost,
@@ -15,7 +18,8 @@ import {
 import { resolveLineageRunningSession } from '../orchestration/addressing/session-lineage/structured-session-lineage'
 import {
   canReadWorkerTranscript,
-  readWorkerTranscript
+  readWorkerTranscript,
+  type WorkerTranscriptReadResult
 } from '../orchestration/workers/transcripts/worker-transcript-read'
 import { agentHookServer } from '../../agent-hooks/server/agent-hook-server'
 import type { TerminalAgentTranscriptSource } from '../../agent-hooks/server/rows/terminal-agent-directory'
@@ -29,7 +33,8 @@ import {
 import type { ResolvedAgentConversation } from './agent-conversation-address'
 import { AgentConversationRefusal } from './agent-conversation-refusal'
 
-type ReadRequest = { limit?: number }
+type ReadRequest = { limit?: number; messages?: boolean; before?: string }
+type PageRequest = ReadRequest & { limit: number }
 
 /** One page of what an agent said, by its conversation, never by a pane: a chat's own history,
  *  or a terminal agent's transcript. Reading needs no running agent and never starts one.
@@ -43,16 +48,23 @@ export async function readAgentConversation(
   resolved: ResolvedAgentConversation,
   request: ReadRequest
 ): Promise<AgentReadResult> {
-  const limit = request.limit ?? AGENT_READ_DEFAULT_LIMIT
+  const page = { ...request, limit: request.limit ?? AGENT_READ_DEFAULT_LIMIT }
   return resolved.kind === 'chat'
-    ? readChat(ctx, resolved, limit)
-    : readTerminalTranscript(ctx, resolved.orcaSessionId, limit)
+    ? readChat(ctx, resolved, page)
+    : readTerminalTranscript(ctx, resolved.orcaSessionId, page)
+}
+
+function messageNotFound(orcaSessionId: string): AgentConversationRefusal {
+  return new AgentConversationRefusal(
+    CODES.messageNotFound,
+    `Agent ${orcaSessionId}'s conversation no longer has that entry. Read it again without --before.`
+  )
 }
 
 async function readChat(
   ctx: RpcContext,
   resolved: Extract<ResolvedAgentConversation, { kind: 'chat' }>,
-  limit: number
+  { limit, messages, before }: PageRequest
 ): Promise<AgentReadResult> {
   const { record, store, orcaSessionId } = resolved
   requireStructuredAgentAudience(ctx, record.provider)
@@ -72,7 +84,11 @@ async function readChat(
   }
   const sessionId = running.sessionId
   const host = await requireInstalledStructuredHost(ctx, sessionId)
-  const page = await host.reads.agentReadPage(sessionId, limit)
+  const page = await host.reads
+    .agentReadPage(sessionId, limit, { messages, before })
+    .catch((error: unknown) => {
+      throw error instanceof AgentReadEntryNotFound ? messageNotFound(orcaSessionId) : error
+    })
   return {
     orcaSessionId,
     kind: 'chat',
@@ -80,6 +96,7 @@ async function readChat(
     source: 'chat',
     entries: page.entries,
     limited: page.limited,
+    nextBefore: page.nextBefore,
     ...(page.state ? { state: page.state } : {})
   }
 }
@@ -87,7 +104,7 @@ async function readChat(
 async function readTerminalTranscript(
   ctx: RpcContext,
   orcaSessionId: string,
-  limit: number
+  request: PageRequest
 ): Promise<AgentReadResult> {
   const locate = (
     known?: TerminalAgentTranscriptSource
@@ -130,14 +147,19 @@ async function readTerminalTranscript(
       `Orca can't read ${tuiAgentDisplayName(key.agent) ?? key.agent} agent ${orcaSessionId}'s transcript because its saved location doesn't identify which WSL distro holds it. Run \`orca agent show ${orcaSessionId}\` to find any open terminal for this agent and view it there.`
     )
   }
-  const transcript = await readWorkerTranscript({
-    agent: key.agent,
-    sessionId: providerSession.id,
-    transcriptPath: providerSession.transcriptPath,
-    // The key's own distro keeps a WSL agent's guest path on that guest.
-    ...(key.wslDistro ? { wslDistro: key.wslDistro } : {}),
-    limit
-  })
+  const transcript = await readTranscriptPage(
+    {
+      agent: key.agent,
+      sessionId: providerSession.id,
+      transcriptPath: providerSession.transcriptPath,
+      // The key's own distro keeps a WSL agent's guest path on that guest.
+      ...(key.wslDistro ? { wslDistro: key.wslDistro } : {})
+    },
+    request
+  )
+  if (!transcript) {
+    throw messageNotFound(orcaSessionId)
+  }
   if (!transcript.ok) {
     throw new AgentConversationRefusal(
       CODES.noTranscript,
@@ -158,8 +180,7 @@ async function readTerminalTranscript(
       `Agent ${orcaSessionId}'s transcript changed while Orca was reading it. Read it again.`
     )
   }
-  const entries = transcriptEntries(transcript.messages)
-  const state = transcriptTurnState(transcript.turn, transcript.messages, entries)
+  const { entries, state } = transcript
   return {
     orcaSessionId,
     kind: 'terminal',
@@ -167,8 +188,79 @@ async function readTerminalTranscript(
     source: 'transcript',
     entries,
     limited: transcript.limited,
+    nextBefore: transcript.nextBefore,
     ...(state ? { state } : {})
   }
+}
+
+/** A message and where its record starts, so paging back never scans for it. */
+const transcriptPosition = (messageId: string, offset: number): string => `${messageId}@${offset}`
+
+type TranscriptPage = Pick<AgentReadResult, 'entries' | 'state' | 'limited'> & {
+  ok: true
+  nextBefore: string | null
+}
+
+/** Null when `before` names no record of this transcript. */
+async function readTranscriptPage(
+  source: Parameters<typeof readWorkerTranscript>[0],
+  { limit, messages, before }: PageRequest
+): Promise<TranscriptPage | Extract<WorkerTranscriptReadResult, { ok: false }> | null> {
+  let beforeOffset: number | undefined
+  if (before !== undefined) {
+    const [, messageId, offset] = /^(.+)@(\d{1,15})$/s.exec(before) ?? []
+    beforeOffset = Number(offset)
+    const named = offset
+      ? await readWorkerTranscript({ ...source, offset: beforeOffset, limit: 1 })
+      : null
+    if (!named?.ok || named.messages[0]?.id !== messageId) {
+      return null
+    }
+  }
+  const page: TranscriptPage = { ok: true, entries: [], limited: false, nextBefore: null }
+  for (let window = 0; window < AGENT_READ_MAX_WINDOWS; window++) {
+    const read = await readWorkerTranscript({
+      ...source,
+      beforeOffset,
+      limit: limit - page.entries.length
+    })
+    if (!read.ok) {
+      return read
+    }
+    const offsets = read.messageOffsets ?? []
+    const entries = transcriptEntries(read.messages).map(notTypedInOrca)
+    if (window === 0 && before === undefined) {
+      page.state = transcriptTurnState(read.turn, read.messages, entries)
+    }
+    page.entries.unshift(...(messages ? entries.flatMap(withoutTools) : entries))
+    page.limited = page.limited || read.limited
+    const oldest = read.messages[0]
+    beforeOffset = offsets[0]
+    // A compressed transcript has no record starts to check an ID against, so it reads one page.
+    const pages = read.hasOlder && !isZstdTranscriptPath(read.filePath)
+    page.nextBefore =
+      pages && oldest && beforeOffset !== undefined
+        ? transcriptPosition(oldest.id, beforeOffset)
+        : null
+    // Only leaving tool calls out, or an older page of nothing but them, reads on.
+    const enough = messages ? limit : before === undefined ? 0 : 1
+    if (page.nextBefore === null || page.entries.length >= enough) {
+      return page
+    }
+  }
+  return page
+}
+
+/** Terminals record no sender, and mail is typed into them like a person's words. */
+const notTypedInOrca = (entry: AgentReadEntry): AgentReadEntry =>
+  entry.authorType === 'human' ? { ...entry, typedInOrca: false } : entry
+
+function withoutTools(entry: AgentReadEntry): AgentReadEntry[] {
+  if (entry.kind !== 'message' || !entry.tools) {
+    return [entry]
+  }
+  const { tools: _tools, ...message } = entry
+  return message.text ? [message] : []
 }
 
 /** The newest turn marker in the bytes read: a prompt with no end after it is `working`; `done`
