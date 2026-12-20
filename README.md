@@ -1,13 +1,37 @@
 # michalchmura/orca — NovaQuantis patch line for Orca
 
 This fork carries a small patch series on top of [stablyai/orca](https://github.com/stablyai/orca).
-The series adds the plugin host on headless `orca serve` (orcad), ported from upstream PR
-[#54680](https://github.com/stablyai/orca/pull/54680), and a loopback panel gateway that shows a
-server plugin's panel in a paired desktop's browser tab (patch 0003, see
-[Server plugin panels on the desktop](#server-plugin-panels-on-the-desktop)). Patch 0004 answers a
-bot's Needs you ask from its chat row ([#70416](https://github.com/stablyai/orca/issues/70416)); it
-takes effect only in the fork's [Mac app](#mac-app). The fork publishes headless `orca-server`
-tarballs and that Mac app, built from upstream releases plus these patches.
+It publishes headless `orca-server` tarballs and a [Mac app](#mac-app), built from upstream releases
+plus the patches below.
+
+## Changes on top of upstream
+
+One row per patch file. "Server" includes the server that the fork's Mac app installs on SSH hosts.
+Upstream states are as of 2026-12-20.
+
+| What changes for you | Applies to | Code | Added in | Upstream |
+| --- | --- | --- | --- | --- |
+| Plugins run on a headless `orca serve`: their workers, hooks, events and the `orca plugin` commands work there without the desktop app. | Server | [0001](patches/0001-feat-orcad-host-plugins-on-headless-orca-serve.patch) | [`05aa634`](https://github.com/michalchmura/orca/commit/05aa634536fc40a5b16551e63793e359e301a8e3) | PR [#54680](https://github.com/stablyai/orca/pull/54680), open (this is a port of it) |
+| When a plugin hook set to deny on error fails, the refusal you see is one short line instead of a stack trace with the host's file paths. | Both | [0002](patches/0002-fix-plugins-keep-a-fail-closed-hook-s-reason-short-a.patch) | [`05aa634`](https://github.com/michalchmura/orca/commit/05aa634536fc40a5b16551e63793e359e301a8e3) | None |
+| `orca plugin open` on a server prints a single-use link that opens the plugin's panel in a browser tab on your paired desktop ([details](#server-plugin-panels-on-the-desktop)). | Server | [0003](patches/0003-feat-orcad-open-a-server-plugin-s-panel-in-a-paired-.patch) | [#8](https://github.com/michalchmura/orca/pull/8) | Issues [#52269](https://github.com/stablyai/orca/issues/52269) and [#30852](https://github.com/stablyai/orca/issues/30852), both open |
+| You can answer a bot's Needs you ask with buttons in its chat row, when it has one decision and a single pick. | Mac app | [0004](patches/0004-feat-bots-answer-a-Needs-you-ask-from-its-chat-row.patch) | [#10](https://github.com/michalchmura/orca/pull/10) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open; PR [#74338](https://github.com/stablyai/orca/pull/74338), open |
+| The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
+| Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
+
+The fork also adds these, which are not patches:
+
+- **Hourly sync and release**: [`nq-sync-release.yml`](.github/workflows/nq-sync-release.yml) follows
+  upstream, applies the patches and publishes the server tarballs
+  ([details](#how-the-hourly-job-works)).
+- **Hourly trigger**: [`nq-tick.yml`](.github/workflows/nq-tick.yml) starts that sync every hour,
+  because GitHub's cron skips runs ([details](#the-hourly-trigger)).
+- **Version stamp**: the **Stamp the fork version** step in
+  [`nq-sync-release.yml`](.github/workflows/nq-sync-release.yml) makes builds report
+  `<upstream version>+nq.<n>`, so you can tell them from official ones.
+- **Mac app build**: [`nq-mac-app.yml`](.github/workflows/nq-mac-app.yml) builds the patched desktop
+  app and attaches it to each release ([details](#how-it-is-built)).
+- **Mac updater script**: [`orca-nq.sh`](scripts/orca-nq.sh) installs the Mac app, keeps it up to date
+  and can go back to the official one ([details](#install-update-go-back)).
 
 ## Branches
 
@@ -292,6 +316,9 @@ git format-patch -o /tmp/p v1.4.315..HEAD
 
 Keep the series rebaseable: one commit per concern, as few desktop files as possible. Upstream
 authorship stays on the ported commit.
+
+A PR that adds, changes or drops a patch also updates the table in
+[Changes on top of upstream](#changes-on-top-of-upstream).
 
 ## Pick up a release
 
