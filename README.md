@@ -28,7 +28,7 @@ Upstream states are as of 2026-12-20.
 | `orca repo list --icons --json` adds each project's icon, ready for a web page: a picture, an emoji, one of Orca's drawings as SVG with its color, or letters. It also works for paired servers that run official Orca ([details](#project-icons-for-pages)). | Both | [0015](patches/0015-feat-cli-list-each-project-s-icon-ready-to-draw-with.patch) | [#36](https://github.com/michalchmura/orca/pull/36) | None; issue [#49255](https://github.com/stablyai/orca/issues/49255), open, asks to set icons |
 | A plugin can show a number on its own icon in the left app rail, and on the Dock icon, where it is added to Orca's own unread count. It goes away at zero and when the plugin stops ([details](#plugin-badges)). | Mac app; the rail also on Linux and Windows | [0016](patches/0016-feat-plugins-let-a-plugin-show-a-count-on-its-rail-i.patch) | [#37](https://github.com/michalchmura/orca/pull/37) | Issues [#45812](https://github.com/stablyai/orca/issues/45812) (the same call), [#49269](https://github.com/stablyai/orca/issues/49269), [#47354](https://github.com/stablyai/orca/issues/47354) and [#72211](https://github.com/stablyai/orca/issues/72211), open |
 | Cmd+[ and Cmd+] also step through what you opened inside a view: a bot's items, panel tabs and settings, Settings sections, and the tabs of Tasks, Skills and Plugins. A plugin page or panel can add its own steps ([details](#steps-inside-a-plugin-page)). | Mac app | [0017](patches/0017-feat-navigation-Back-and-Forward-step-through-what-w.patch) | [#38](https://github.com/michalchmura/orca/pull/38) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PR [#58599](https://github.com/stablyai/orca/pull/58599) by others, open, covers Settings sections |
-| Links in a chat to GitHub and GitLab issues, pull and merge requests, and to Orca agents, bots and bot items show as pills with their state. Hover or focus shows more, a click opens the same thing as before. Agents can also link to one comment on an item or one message in a chat ([details](#links-in-a-chat)). | Mac app; a paired server adds the pipeline of merge requests and the review state of pull requests | [0018](patches/0018-feat-native-chat-show-chat-links-to-issues-agents-bo.patch) | [#39](https://github.com/michalchmura/orca/pull/39) | Issues [#47036](https://github.com/stablyai/orca/issues/47036) and [#41211](https://github.com/stablyai/orca/issues/41211), open; PR [#75344](https://github.com/stablyai/orca/pull/75344), open, without links to comments and messages; PRs by others, open: [#41212](https://github.com/stablyai/orca/pull/41212) covers GitHub and GitLab, [#72557](https://github.com/stablyai/orca/pull/72557) chat links |
+| Links in a chat, in item text and comments to GitHub and GitLab issues, pull and merge requests, and to Orca agents, bots, items and workspaces show as one-line pills with their state in GitHub's and GitLab's own icons and colors, kept fresh while in view. Hover or focus shows more, a click opens the same thing as before ([details](#links-in-a-chat)). | Mac app; a paired server adds the pipeline of merge requests and the review state of pull requests | [0018](patches/0018-feat-native-chat-show-chat-links-to-issues-agents-bo.patch) | [#39](https://github.com/michalchmura/orca/pull/39) | Issues [#47036](https://github.com/stablyai/orca/issues/47036) and [#41211](https://github.com/stablyai/orca/issues/41211), open; PR [#75344](https://github.com/stablyai/orca/pull/75344), open, without links to comments and messages; PRs by others, open: [#41212](https://github.com/stablyai/orca/pull/41212) covers GitHub and GitLab, [#72557](https://github.com/stablyai/orca/pull/72557) chat links |
 | An agent's permission prompt, plan or question in a chat is answered from a person's window: Orca's own, a paired desktop or phone, or the browser page. Calls from programs get a message, and the prompt stays open. A paired app without this patch answers as before ([details](#who-answers-a-prompt)). | Both | [0019](patches/0019-feat-native-chat-answering-a-prompt-requires-a-perso.patch) | [#41](https://github.com/michalchmura/orca/pull/41) | None |
 | `orca agent read --json` shows what an open prompt in a chat asks: its message, the command or plan, the questions and the choices ([details](#what-an-open-prompt-asks)). It cannot answer. | Both | [0020](patches/0020-feat-agent-show-an-open-prompt-s-text-and-choices-in.patch) | [#42](https://github.com/michalchmura/orca/pull/42) | None |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
@@ -636,32 +636,80 @@ example.
 
 Patch 0018. No plugin can change how a chat message looks, so this is a patch.
 
-| Link | Example | Its icon | Its state |
-| --- | --- | --- | --- |
-| GitHub issue or pull request | any web address, or `#123` | GitHub | open, draft, merged, closed |
-| GitLab issue or merge request | any web address | GitLab | the same |
-| Agent or chat | `orca_session_id:<id>`, `dispatch:ctx_<id>` | the bot's picture, else the agent's icon | working, done, needs you, and the rest the sidebar shows |
-| Bot | `orca://bot/<bot id>` | its picture | the same |
-| Bot item | `[words](item:100)`, `orca://bot/<bot id>?botItem=100` | the bot's picture | planned, in progress, waiting, needs you, done, canceled |
-| One comment on an item | `[words](item:100#e1503)` | the bot's picture | the item's |
-| One message in a chat | `[words](chat:<session uuid>#<message id>)`; without `#…`, the chat | the chat's | none |
+A link becomes a pill in chat replies, user messages, item text and comments, and questions and notes on
+items. Each pill is one line of one height on the text's baseline: its state's icon, a short reference,
+the title, and the state in words. A long title ends in an ellipsis, the state word never does, and a pill
+is never wider than the message. The full project name and the rest are in the card that hover or focus
+opens. A click opens the same thing as before.
 
-- A link keeps the words it was given. A bare address shows as a short reference such as `orca#12`, or as the
-  agent's name. Copying a message still gives the address.
+| Link | Example | Reference | State |
+| --- | --- | --- | --- |
+| GitHub issue or pull request | any web address | `#123`, or `repo#123` for another project | as GitHub shows it |
+| GitLab issue or merge request | any web address | `!43` or `#12`, or `project!43` | as GitLab shows it |
+| Bare number | `#123`, `!43` | the same | the same, once read |
+| Agent or chat | `orca_session_id:<id>`, `dispatch:ctx_<id>`, `chat:<session uuid>` | the bot's picture, else the agent's icon | working, done, needs you, and the rest the sidebar shows |
+| Bot | `orca://bot/<bot id>` | its picture | the same |
+| Bot item | `[words](item:100)`, `orca://bot/<bot id>?botItem=100` | `#100` | planned, in progress, waiting, needs you, done, canceled |
+| One comment on an item | `[words](item:100#e1503)` | `#100` | the item's |
+| One message in a chat | `[words](chat:<session uuid>#<message id>)` | the chat's | none |
+| Workspace | `worktree:<repo id>::<path>`, `folder:<id>` (`orca worktree current --json` prints the id) | its name | the sidebar's |
+
+### State colors
+
+Pills, their cards and the item link chips draw states as GitHub and GitLab do. Values are light / dark.
+CI is a separate small mark (check, cross, dot) after the state word and never changes the state's color.
+
+| Forge | State | Icon | Color |
+| --- | --- | --- | --- |
+| GitHub | open pull request, open issue | `git-pull-request`, `issue-opened` | `#1a7f37` / `#3fb950` |
+| GitHub | merged, issue closed as completed | `git-merge`, `issue-closed` | `#8250df` / `#ab7df8` |
+| GitHub | closed pull request | `git-pull-request-closed` | `#d1242f` / `#f85149` |
+| GitHub | draft, issue not planned or duplicate | `git-pull-request-draft`, `skip` | `#59636e` / `#9198a1` |
+| GitLab | open merge request, open issue | `merge-request`, `issue-open-m` | `#0d8070` / `#35b597` |
+| GitLab | merged, closed issue | `merge`, `issue-close` | `#1f73ca` / `#64a7e9` |
+| GitLab | closed merge request | `merge-request-close` | `#de1d4b` / `#fc7988` |
+| GitLab | draft merge request | `merge-request` | `#c74816` / `#fb8017` |
+| Both | not known | the type's open icon | `#59636e` / `#9198a1` |
+
+Sources: `@primer/primitives` 11.10.1 and `@primer/octicons` 19.44.0 for GitHub; `@gitlab/ui` 147.1.1
+tokens, `@gitlab/svgs` 3.177.0 and GitLab's `status_badge.vue` for GitLab. All are MIT licensed. GitLab
+shows a merged merge request blue, not purple. GitLab's own Draft badge (orange) sits behind a flag that is
+off by default; elsewhere GitLab shows a draft as open, with "Draft:" in its title. The pill shows Draft in
+orange and leaves "Draft:" out of the title.
+
+- A link keeps the words it was given as its title. A bare address, or words such as `PR #12`, show the
+  real title. Copying a message gives the link's own text, not what the pill adds.
 - `orca bot item show 100` prints the event ids, and `orca agent read <id> --messages --json` the message
   ids. A message id is used exactly as written: do not decode a `%3A` in it.
 - Links mean the computer the chat runs on.
 - Code, and links to hosts Orca does not know, stay as they are.
 
-**What it asks for.** Only links on screen, two at a time for all chats, through the `gh` and `glab` sign-in
-of the chat's computer, and only for a host that one of its projects uses. An answer is kept for a minute.
-A link that cannot be read (signed out, offline, private, deleted) shows a dash for its state, still opens,
-and is asked again after five minutes or on hover. Agents and bots cost no request.
+**Bare numbers.** `#12` and `!43` become links only when their project is certain: in a chat whose
+workspace is a checkout of a gitlab.com project (`origin` only, not a fork's `upstream`), and where the
+same message gives one full address with that number. A number two projects of the message share stays
+text. So does any number in a bot's chat without such an address. A bare number shows as a pill once it is
+read, and as a plain link until then. GitHub projects keep upstream's own `#123` links.
+
+**How fresh.** Only pills in view in a visible window are read, two at a time for all chats, through the
+`gh` and `glab` sign-in of the chat's computer, and only for a host one of its projects uses. A pill in
+view is read again every minute while it can still change, more slowly when many are in view (about ten
+reads a minute in all), every ten minutes once closed, and never again once merged. Coming back into view
+reads it at once if its answer is older than that.
+
+**When a read fails** (signed out of GitHub or GitLab, offline, private, deleted): the pill shows its
+type's icon in grey and no state word, still opens, and is asked again after five minutes or on hover.
+Its card says "Preview unavailable" with Retry. A state no read has confirmed for ten minutes (twenty once
+closed) turns grey too, so an old "Open" never stays green. Agents, bots and workspaces cost no request.
 
 **Mixed versions.** A paired server without the patch works. It then leaves out the pipeline and the review
 state, and adds the GitLab projects it looked up to its recent projects. Official Orca shows `item:100#e1503`
-and `chat:` links as plain words. The phone app is not changed. A comment link in a message that goes out to
-Slack or another app becomes a link to its item; other Orca links go out as they were written.
+and `chat:` links as plain words. A comment link in a message that goes out to Slack or another app becomes
+a link to its item; other Orca links go out as they were written.
+
+**Left out.** The phone app (its own React Native renderer; the fork does not build it). GitHub and GitLab
+comment threads, Linear and Jira text, plugin pages, automation output and terminal links, which use other
+renderers. The "Opened orca#3" row keeps its own look, with the same colors for GitHub. Self-hosted GitLab
+bare numbers, since Orca cannot be sure a host is GitLab; full links to it are pills.
 
 ## Server plugin panels on the desktop
 
