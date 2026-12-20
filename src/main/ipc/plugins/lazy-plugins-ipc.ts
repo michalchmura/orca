@@ -29,6 +29,7 @@ const CORE_PLUGIN_IPC_CHANNELS = [
   'plugins:openPanelPush',
   'plugins:closePanelPush',
   'plugins:statusBarState',
+  'plugins:badgeCounts',
   'plugins:editorSaveHook',
   'plugins:getSettings',
   'plugins:setSetting',
@@ -64,6 +65,7 @@ function fastPathResultWhenPluginRuntimeUnloaded(
     case 'plugins:loadSyntax':
       return { hit: true, value: null }
     case 'plugins:statusBarState':
+    case 'plugins:badgeCounts':
     case 'plugins:getInstallCounts':
       return { hit: true, value: {} }
     case 'plugins:getAutoUpdateState':

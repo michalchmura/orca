@@ -6,6 +6,8 @@ import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu
 import { lazyWithRetry } from '@/app-shell/startup/lazy-with-retry'
 import { useLatchedOpen } from '@/app-shell/root-surfaces/use-latched-open'
 import { APP_RAIL_ICON_SIZE, APP_RAIL_ICON_STROKE_WIDTH, AppRailButton } from './AppRailButton'
+import { AppRailCountBadge } from './AppRailCountBadge'
+import { railCountLabel } from './app-rail-count-label'
 import { appRailSlotCapacity } from './app-rail-overflow'
 import type { AppRailCustomizeRow } from './app-rail-menu-focus'
 import type { AppRailMoreDestination } from './AppRailMoreMenuContent'
@@ -42,6 +44,7 @@ export function AppRailMoreMenu({
   const [menuOpen, setMenuOpen] = useState(false)
   const hasOpenedMenu = useLatchedOpen(menuOpen)
   const current = destinations.find((destination) => destination.current)?.label
+  const count = destinations.reduce((sum, destination) => sum + (destination.count ?? 0), 0)
   return (
     <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
       <Tooltip>
@@ -50,15 +53,19 @@ export function AppRailMoreMenu({
             <AppRailButton
               ref={triggerRef}
               itemId="more"
-              label={current ? `${label}, ${current}` : label}
+              className="relative"
+              label={railCountLabel(current ? `${label}, ${current}` : label, count, t)}
               active={current !== undefined}
               tabStop={tabStop}
               icon={
-                <Ellipsis
-                  size={APP_RAIL_ICON_SIZE}
-                  strokeWidth={APP_RAIL_ICON_STROKE_WIDTH}
-                  aria-hidden
-                />
+                <>
+                  <Ellipsis
+                    size={APP_RAIL_ICON_SIZE}
+                    strokeWidth={APP_RAIL_ICON_STROKE_WIDTH}
+                    aria-hidden
+                  />
+                  <AppRailCountBadge count={count} />
+                </>
               }
             />
           </DropdownMenuTrigger>

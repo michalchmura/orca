@@ -6,6 +6,7 @@ import { isOrcaRailName } from '@/components/plugins/rail-pages/orca-rail-names'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
+import { usePluginBadgeStore } from '@/store/plugins/badge/plugin-badge-counts'
 import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
 import { setPluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 import { getDefaultSettings } from '../../../../shared/orca-profiles/constants'
@@ -67,6 +68,7 @@ afterEach(() => {
   vi.useRealTimers()
   useAppStore.setState(useAppStore.getInitialState(), true)
   usePluginPanelsStore.setState(usePluginPanelsStore.getInitialState(), true)
+  usePluginBadgeStore.setState({ counts: {} })
   setPluginPageRoute(null)
 })
 
@@ -152,4 +154,24 @@ it("knows the name of each of the rail's own buttons", () => {
   rerender(railView())
   expect(item('more')).not.toBeNull()
   expect(unknown()).toEqual([])
+})
+
+it("shows a plugin's count on its first page only, and on More when that page is folded", () => {
+  const badge = (id: string): string | undefined =>
+    item(id)?.querySelector('[data-app-rail-count]')?.textContent ?? undefined
+  const second = { ...ONE.panels[0]!, id: 'second', tabKey: 'plugin:acme.one/second' } as const
+  setPlugins([{ ...ONE, panels: [...ONE.panels, second] }, TWO])
+  act(() => usePluginBadgeStore.setState({ counts: { 'acme.one': 120, 'acme.gone': 4 } }))
+  const { rerender } = render(railView())
+  expect(badge('plugin:acme.one/home')).toBe('99+')
+  expect(item('plugin:acme.one/home')?.getAttribute('aria-label')).toBe(
+    'one: Home, needs attention: 120'
+  )
+  expect(badge('plugin:acme.one/second')).toBeUndefined()
+  expect(badge('plugin:acme.two/home')).toBeUndefined()
+  rail.capacity = 3
+  rerender(railView())
+  expect(badge('more')).toBe('99+')
+  act(() => usePluginBadgeStore.setState({ counts: {} }))
+  expect(document.querySelector('[data-app-rail-count]')).toBeNull()
 })
