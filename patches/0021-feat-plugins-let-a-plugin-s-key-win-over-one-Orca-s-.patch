@@ -1,4 +1,4 @@
-From 27feb92254b743385f57e4dcf208d6b7595d9170 Mon Sep 17 00:00:00 2001
+From b69cf872a3b1a0240bcbf0d1a00a583e93034061 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 21:35:47 +0000
 Subject: [PATCH] feat(plugins): let a plugin's key win over one Orca's main
@@ -11,17 +11,17 @@ and from a focused page or plugin frame.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../browser-guest-shortcut-dispatch.ts        | 28 +++++----
- .../plugins/commands/plugin-chord-claims.ts   | 52 +++++++++++++++++
+ .../browser-guest-shortcut-dispatch.ts        | 26 +++----
+ .../plugins/commands/plugin-chord-claims.ts   | 52 ++++++++++++++
  .../plugin-content-pack-registry.ts           |  3 +
- .../main-window-shortcut-routing.test.ts      | 57 +++++++++++++++++++
- .../main-window-shortcut-routing.ts           | 10 ++++
+ .../main-window-shortcut-routing.test.ts      | 72 +++++++++++++++++++
+ .../main-window-shortcut-routing.ts           | 17 +++++
  .../browser-page-command-target.ts            |  5 ++
- 6 files changed, 143 insertions(+), 12 deletions(-)
+ 6 files changed, 163 insertions(+), 12 deletions(-)
  create mode 100644 src/main/plugins/commands/plugin-chord-claims.ts
 
 diff --git a/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts b/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
-index 45838f1b3a0..7e787511f3a 100644
+index 45838f1b3a0..3b8a7832a4f 100644
 --- a/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
 +++ b/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
 @@ -8,7 +8,8 @@ import type { KeybindingOverrides } from '../../../../../shared/keybindings/type
@@ -34,27 +34,32 @@ index 45838f1b3a0..7e787511f3a 100644
  import type { ResolveRenderer } from '../../browser-guest-renderer-target'
  import {
    matchesGuestTabShortcut,
-@@ -87,6 +88,19 @@ export function forwardGuestShortcutInput(
-       const renderer = resolveRenderer(browserTabId)
-       return renderer !== null && isLocalRenderer?.(renderer) === true
-     })()
-+  // Why: Orca takes this chord from the page anyway, and a plugin bound to it wins as in Orca's own UI.
-+  const pluginClaims =
+@@ -142,6 +143,15 @@ export function forwardGuestShortcutInput(
+   if (!renderer) {
+     return false
+   }
++  // Why: only a key Orca would take from the page as its own action; a plugin's key on it wins, as in Orca's own UI.
++  const pluginClaims = (): boolean =>
 +    action !== null &&
++    (action.type !== 'dictationKeyDown' || forwardsDictation) &&
++    !(page && action.type === 'toggleRightSidebar') &&
++    action.type !== 'forceReload' &&
 +    !mayBeAltGraph &&
 +    !textInputOwnsComposition(input) &&
 +    pluginClaimsChord(input, process.platform, keybindings, { context: 'app' })
-+  if (pluginClaims) {
-+    event.preventDefault()
-+    if (!input.isAutoRepeat) {
-+      resolveRenderer(browserTabId)?.send('ui:browserPageTabShortcut', replayableShortcut(input))
-+    }
-+    return true
-+  }
-   if (action?.type === 'zoom') {
-     if (!page && !ctx.ownsPageZoom) {
-       // Why: a plugin frame has no page zoom; Orca zooms what it would with focus outside a pane.
-@@ -262,17 +276,7 @@ export function forwardGuestShortcutInput(
+   // Route floating guests to their own workspace for tab-number shortcuts.
+   const isFloatingGuest = resolveWorktreeId?.(browserTabId) === FLOATING_TERMINAL_WORKTREE_ID
+   if (
+@@ -210,6 +220,8 @@ export function forwardGuestShortcutInput(
+     keybindingMatchesAction('sidebar.projects.toggleCollapse', input, process.platform, keybindings)
+   ) {
+     renderer.send('ui:toggleProjectsCollapse')
++  } else if (pluginClaims()) {
++    renderer.send('ui:browserPageTabShortcut', replayableShortcut(input))
+   } else if (action?.type === 'toggleLeftSidebar') {
+     // Why: Orca takes Mod+B over page shortcuts, as it does in terminals and editors.
+     renderer.send('ui:toggleLeftSidebar')
+@@ -262,17 +274,7 @@ export function forwardGuestShortcutInput(
      matchesGuestReboundWorktreeChord(input, process.platform, keybindings)
    ) {
      // Why: replay into the renderer's own shortcut owners so a page answers these chords exactly as the rest of Orca does.
@@ -153,7 +158,7 @@ index 5991ffc09d4..95b2098ad73 100644
  
    async reconcile(
 diff --git a/src/main/window/main-window/main-window-shortcut-routing.test.ts b/src/main/window/main-window/main-window-shortcut-routing.test.ts
-index 7a3dbc6c983..2525069d63b 100644
+index 7a3dbc6c983..a711e4ef9fc 100644
 --- a/src/main/window/main-window/main-window-shortcut-routing.test.ts
 +++ b/src/main/window/main-window/main-window-shortcut-routing.test.ts
 @@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron'
@@ -164,18 +169,22 @@ index 7a3dbc6c983..2525069d63b 100644
  
  vi.mock('electron', async () => {
    const { EventEmitter } = await import('node:events')
-@@ -57,3 +58,59 @@ it('still opens the palette on Ctrl+K outside a Markdown editor', () => {
+@@ -57,3 +58,74 @@ it('still opens the palette on Ctrl+K outside a Markdown editor', () => {
    expect(preventDefault).toHaveBeenCalled()
    expect(send).toHaveBeenCalledWith('ui:toggleWorktreePalette')
  })
 +
-+function pressCtrlN(commands: Parameters<typeof setPluginChordCommands>[0]) {
++function pressCtrl(
++  commands: Parameters<typeof setPluginChordCommands>[0],
++  letter = 'n',
++  floatingTerminalInputFocused = false
++) {
 +  setPluginChordCommands(commands)
 +  const mainWindow = new BrowserWindow()
 +  const focus: MainWindowFocusLifecycle = {
 +    dispose: () => {},
 +    isFloatingPanelFocused: () => false,
-+    isFloatingTerminalInputFocused: () => false,
++    isFloatingTerminalInputFocused: () => floatingTerminalInputFocused,
 +    isMarkdownEditorFocused: () => false,
 +    isRendererProcessGone: () => false,
 +    isShortcutRecorderFocused: () => false,
@@ -183,13 +192,14 @@ index 7a3dbc6c983..2525069d63b 100644
 +    notifySystemResume: () => {}
 +  }
 +  installMainWindowShortcutRouting({ focus, mainWindow, nativeSettings: null })
++  const preventDefault = vi.fn()
 +  mainWindow.webContents.emit(
 +    'before-input-event',
-+    { preventDefault: vi.fn() },
++    { preventDefault },
 +    {
 +      type: 'keyDown',
-+      key: 'n',
-+      code: 'KeyN',
++      key: letter,
++      code: `Key${letter.toUpperCase()}`,
 +      control: true,
 +      meta: false,
 +      alt: false,
@@ -197,19 +207,23 @@ index 7a3dbc6c983..2525069d63b 100644
 +    }
 +  )
 +  setPluginChordCommands(() => [])
-+  return vi.mocked(mainWindow.webContents.send)
++  return Object.assign(vi.mocked(mainWindow.webContents.send), { preventDefault })
 +}
++const pressCtrlN = (commands: Parameters<typeof setPluginChordCommands>[0]) => pressCtrl(commands)
 +
-+const newTask = (context: 'global' | 'workspace') => () => [
-+  {
-+    pluginKey: 'local.bot-fleet',
-+    id: 'bot-fleet.newTask',
-+    title: 'New task',
-+    context,
-+    handler: { type: 'worker' as const },
-+    keybindings: [{ key: 'Mod+N', when: context }]
-+  }
-+]
++const bound =
++  (key: string, context: 'global' | 'workspace' = 'global') =>
++  () => [
++    {
++      pluginKey: 'local.bot-fleet',
++      id: 'bot-fleet.newTask',
++      title: 'New task',
++      context,
++      handler: { type: 'worker' as const },
++      keybindings: [{ key, when: context }]
++    }
++  ]
++const newTask = (context: 'global' | 'workspace') => bound('Mod+N', context)
 +
 +it('hands a main-routed chord a plugin is bound to back to the renderer', () => {
 +  const send = pressCtrlN(newTask('global'))
@@ -224,8 +238,14 @@ index 7a3dbc6c983..2525069d63b 100644
 +  expect(pressCtrlN(() => [])).toHaveBeenCalledWith('ui:openNewWorkspace')
 +  expect(pressCtrlN(newTask('workspace'))).toHaveBeenCalledWith('ui:openNewWorkspace')
 +})
++
++it('leaves a key Orca passes to the floating terminal there, plugin or not', () => {
++  const send = pressCtrl(bound('Mod+B'), 'b', true)
++  expect(send.preventDefault).not.toHaveBeenCalled()
++  expect(send).not.toHaveBeenCalled()
++})
 diff --git a/src/main/window/main-window/main-window-shortcut-routing.ts b/src/main/window/main-window/main-window-shortcut-routing.ts
-index 480cc70fa51..fe6bc008d99 100644
+index 480cc70fa51..38e9f5102b2 100644
 --- a/src/main/window/main-window/main-window-shortcut-routing.ts
 +++ b/src/main/window/main-window/main-window-shortcut-routing.ts
 @@ -27,6 +27,8 @@ import {
@@ -237,21 +257,28 @@ index 480cc70fa51..fe6bc008d99 100644
  
  export function installMainWindowShortcutRouting(args: {
    focus: MainWindowFocusLifecycle
-@@ -206,6 +208,14 @@ export function installMainWindowShortcutRouting(args: {
-       return
+@@ -62,6 +64,21 @@ export function installMainWindowShortcutRouting(args: {
+     if (dispatch === 'consume') {
+       return true
      }
- 
-+    if (pluginClaimsChord(input, process.platform, keybindings, terminalShortcutContext)) {
-+      event.preventDefault()
-+      if (!input.isAutoRepeat) {
-+        mainWindow.webContents.send('ui:browserPageTabShortcut', replayableShortcut(input))
++    // Why here: a plugin's key replaces only what Orca would run, and Force Reload must not need the renderer.
++    if (
++      action.type !== 'forceReload' &&
++      pluginClaimsChord(
++        options.input,
++        process.platform,
++        options.keybindings,
++        focusedShortcutContext
++      )
++    ) {
++      if (!isAutoRepeat) {
++        mainWindow.webContents.send('ui:browserPageTabShortcut', replayableShortcut(options.input))
 +      }
-+      return
++      return true
 +    }
-+
-     dispatchResolvedWindowShortcutAction(event, action, {
-       isAutoRepeat: Boolean(input.isAutoRepeat),
-       focusedShortcutContext: terminalShortcutContext,
+     if (
+       focusedShortcutContext.context === 'terminal' &&
+       focusedShortcutContext.terminalShortcutPolicy === 'orca-first' &&
 diff --git a/src/shared/browser/guest-lifecycle/browser-page-command-target.ts b/src/shared/browser/guest-lifecycle/browser-page-command-target.ts
 index 691531ed65c..1054affcd52 100644
 --- a/src/shared/browser/guest-lifecycle/browser-page-command-target.ts
