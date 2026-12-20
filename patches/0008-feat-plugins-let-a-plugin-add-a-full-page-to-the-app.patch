@@ -1,4 +1,4 @@
-From cb19b8ee63cd30b815bd10b9aeba585f6d36f71f Mon Sep 17 00:00:00 2001
+From 69c009702e762b8a102a76083ba8f6b94e721133 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
 Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
@@ -9,6 +9,7 @@ own icon in the app rail, below Orca's pages, and opens over the whole main area
 - Declaration: the same shape and rules as a panel, in a file of its own, because
   an Orca without pages refuses a manifest with a key it does not know and loads a
   plugin with an extra file. A page that breaks a rule is left out, never the plugin.
+- Pages need manifest format 2, whose approval covers the plugin's exact files.
 - A page is a panel to the main process: same frame, permissions and API. An update
   that adds one asks for approval before it replaces the running version.
 - The Plugins view shows it, so there is no new view id: the workspace list, right
@@ -27,29 +28,29 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  examples/plugins/hello-page/orca-plugin.json  |  14 ++
  examples/plugins/hello-page/page.html         |  99 +++++++++++++
  examples/plugins/hello-page/panel.html        |  23 +++
- .../authoring/plugin-folder-validation.ts     |   2 +
+ .../authoring/plugin-folder-validation.ts     |   4 +-
  src/cli/plugins/view/plugin-open-reply.ts     |   2 +-
  .../artifacts/plugin-artifact-validation.ts   |   3 +
  .../plugins/discovery/plugin-discovery.ts     |   6 +-
  .../discovery/plugin-list-projection.ts       |   4 +-
  .../installation/plugin-install-staging.ts    |   4 +-
- .../plugins/pages/plugin-pages-file.test.ts   | 109 ++++++++++++++
+ .../plugins/pages/plugin-pages-file.test.ts   | 132 +++++++++++++++++
  src/main/plugins/pages/plugin-pages-file.ts   |  60 ++++++++
  .../app-shell/AppWorkspaceShellLazyHosts.tsx  |   8 +-
  .../src/app-shell/plugin-page-entry.test.tsx  | 137 ++++++++++++++++++
- .../src/components/app-rail/AppRail.tsx       |   7 +-
- .../src/components/app-rail/AppRailButton.tsx |   2 +-
+ .../src/components/app-rail/AppRail.tsx       |   9 +-
+ .../src/components/app-rail/AppRailButton.tsx |   8 +-
  .../components/app-rail/AppRailMoreMenu.tsx   |   6 +-
  .../app-rail/app-rail-destinations.ts         |   3 +-
  .../src/components/plugins/PluginsPage.tsx    |   5 +-
  .../page/PluginContributionActionPanel.tsx    |  11 +-
- .../plugins/rail-pages/PluginPageHost.tsx     |  42 ++++++
- .../plugins/rail-pages/PluginPageSurface.tsx  |  61 ++++++++
- .../plugins/rail-pages/PluginRailPages.tsx    |  71 +++++++++
+ .../plugins/rail-pages/PluginPageHost.tsx     |  54 +++++++
+ .../plugins/rail-pages/PluginPageSurface.tsx  |  52 +++++++
+ .../plugins/rail-pages/PluginRailPages.tsx    |  88 +++++++++++
  .../rail-pages/plugin-page-navigation.ts      |  34 +++++
  .../rail-pages/plugin-page-presence.ts        |  33 +++++
  .../rail-pages/plugin-page-quick-actions.ts   |  41 ++++++
- .../rail-pages/plugin-page-view-request.ts    |  43 ++++++
+ .../rail-pages/plugin-page-view-request.ts    |  47 ++++++
  .../view/plugin-view-request-handler.ts       |   5 +
  .../declarative/PluginDeclarativePanel.tsx    |   5 +-
  .../plugin-panel-activity-items.ts            |   3 +-
@@ -57,10 +58,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../open-app-view-in-main-window.ts           |   5 +
  .../plugins/navigation/plugin-page-route.ts   |  41 ++++++
  .../store/slices/ui/ui-slice-view-actions.ts  |   2 +
- src/shared/plugins/pages/plugin-pages.ts      |  75 ++++++++++
+ src/shared/plugins/pages/plugin-pages.ts      |  80 ++++++++++
  src/shared/plugins/plugin-list-entry.ts       |   2 +
  .../main-window-view-request.ts               |   8 +-
- 37 files changed, 973 insertions(+), 18 deletions(-)
+ 37 files changed, 1032 insertions(+), 21 deletions(-)
  create mode 100644 examples/plugins/hello-page/orca-pages.json
  create mode 100644 examples/plugins/hello-page/orca-plugin.json
  create mode 100644 examples/plugins/hello-page/page.html
@@ -250,7 +251,7 @@ index 00000000000..5283e7a373e
 +  </body>
 +</html>
 diff --git a/src/cli/plugins/authoring/plugin-folder-validation.ts b/src/cli/plugins/authoring/plugin-folder-validation.ts
-index 99bb49c921e..4a4e0118360 100644
+index 99bb49c921e..9c11063481d 100644
 --- a/src/cli/plugins/authoring/plugin-folder-validation.ts
 +++ b/src/cli/plugins/authoring/plugin-folder-validation.ts
 @@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -261,11 +262,18 @@ index 99bb49c921e..4a4e0118360 100644
    validateDeclaredPluginArtifacts,
    validatePluginInstallContent
  } from '../../../main/plugins/artifacts/plugin-artifact-validation'
-@@ -124,6 +125,7 @@ export async function validatePluginTarget(target: string): Promise<PluginValida
+@@ -118,12 +119,13 @@ export async function validatePluginTarget(target: string): Promise<PluginValida
+   if (!parsed?.ok) {
+     return { path: root, file, kind, valid: errors.length === 0, errors }
+   }
+-  const { manifest } = parsed
++  const { manifest, warnings: pageWarnings } = await readPluginPages(root, parsed.manifest)
+   const hostCalls = await validatePluginHostCalls(root, manifest)
+   errors.push(...(await contentErrors(root, manifest)), ...hostCalls.errors)
    const warnings = [
      ...strictPluginArtifactWarnings(manifest, manifestTextReader(root)),
      ...hostCalls.warnings,
-+    ...(await readPluginPages(root, manifest)).warnings,
++    ...pageWarnings,
      ...(parsed.warnings ?? [])
    ]
    return {
@@ -373,10 +381,10 @@ index f92b79d4bea..9c6cb1c8151 100644
      consentFingerprint: fingerprintPluginConsent(manifest, treeHash.hash)
 diff --git a/src/main/plugins/pages/plugin-pages-file.test.ts b/src/main/plugins/pages/plugin-pages-file.test.ts
 new file mode 100644
-index 00000000000..db64c2f0c4c
+index 00000000000..ac4e7fe5987
 --- /dev/null
 +++ b/src/main/plugins/pages/plugin-pages-file.test.ts
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,132 @@
 +import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -440,13 +448,10 @@ index 00000000000..db64c2f0c4c
 +})
 +
 +it('leaves out only the pages that break a panel rule, and never the plugin', async () => {
-+  await writeFile(join(root, 'secret.html'), 'outside')
-+  await symlink(join(root, 'secret.html'), join(dir, 'link.html'))
 +  await declare({
 +    pages: [
 +      { id: 'side', title: 'Takes a panel id', entry: 'page.html' },
 +      { id: 'up', title: 'Up', entry: '../secret.html' },
-+      { id: 'linked', title: 'Linked', entry: 'link.html' },
 +      { id: 'absent', title: 'Absent', entry: 'absent.html' },
 +      { id: 'more', title: 'More', entry: 'page.html', capabilities: ['secrets:own'] },
 +      { id: 'good', title: 'Good', entry: 'page.html' }
@@ -458,6 +463,32 @@ index 00000000000..db64c2f0c4c
 +  ])
 +  await declare('{ "pages": [')
 +  expect(await loadedPanels()).toEqual([SIDE])
++})
++
++it.skipIf(process.platform === 'win32')(
++  'refuses a page a symlink takes outside the plugin',
++  async () => {
++    await writeFile(join(root, 'secret.html'), 'outside')
++    await symlink(join(root, 'secret.html'), join(dir, 'link.html'))
++    await declare({ pages: [{ id: 'linked', title: 'Linked', entry: 'link.html' }] })
++    expect(await loadedPanels()).toEqual([SIDE])
++  }
++)
++
++it('gives no page to a plugin whose approval may not cover its code', async () => {
++  // Format 1 binds the files to the approval only when the manifest lists a panel, editor or worker.
++  await writeFile(
++    join(dir, 'orca-plugin.json'),
++    JSON.stringify({
++      ...manifest,
++      manifestVersion: 1,
++      execution: undefined,
++      pluginApi: 1,
++      contributes: {}
++    })
++  )
++  await declare({ pages: [{ id: 'home', title: 'Home', entry: 'page.html' }] })
++  expect(await loadedPanels()).toEqual([])
 +})
 +
 +it('gives no page to a plugin that may not show a panel', async () => {
@@ -722,7 +753,7 @@ index 00000000000..1d16e1f2924
 +  expect(useAppStore.getState().activeView).toBe('terminal')
 +}, 60_000)
 diff --git a/src/renderer/src/components/app-rail/AppRail.tsx b/src/renderer/src/components/app-rail/AppRail.tsx
-index 7020980cdd6..4cd5ebed570 100644
+index 7020980cdd6..1710bb976b7 100644
 --- a/src/renderer/src/components/app-rail/AppRail.tsx
 +++ b/src/renderer/src/components/app-rail/AppRail.tsx
 @@ -44,6 +44,7 @@ import { AppRailAccountMenu } from './AppRailAccountMenu'
@@ -751,11 +782,20 @@ index 7020980cdd6..4cd5ebed570 100644
      Math.max(0, capacity - fixedExtraSlots)
    )
    const railDestinations = shownDestinations.slice(0, partition.shownDestinations)
+@@ -146,7 +147,7 @@ export function AppRail({
+   const renderedItems: AppRailItemId[] = [
+     'workspaces',
+     ...(activityInbox ? (['activity'] as const) : []),
+-    ...railDestinations,
++    ...pages.items(partition, shownDestinations),
+     partition.more ? 'more' : 'customize',
+     ...(revealCurrentShown ? (['revealCurrent'] as const) : []),
+     ...(workspaceBoardShown ? (['workspaceBoard'] as const) : []),
 @@ -398,8 +399,10 @@ export function AppRail({
                />
              </RailItem>
            ))}
-+          {pages.buttons(partition, shownDestinations)}
++          {pages.buttons(partition, shownDestinations, tabStopItem)}
            {partition.more ? (
              <AppRailMoreMenu
 +              pluginPages={pages.folded(partition, shownDestinations)}
@@ -763,18 +803,26 @@ index 7020980cdd6..4cd5ebed570 100644
                customizeRows={customizeRows}
                destinations={foldedDestinations.map((id) => ({
 diff --git a/src/renderer/src/components/app-rail/AppRailButton.tsx b/src/renderer/src/components/app-rail/AppRailButton.tsx
-index e8111ffb5dd..8e2869a88fc 100644
+index e8111ffb5dd..3625f313cc9 100644
 --- a/src/renderer/src/components/app-rail/AppRailButton.tsx
 +++ b/src/renderer/src/components/app-rail/AppRailButton.tsx
-@@ -29,7 +29,7 @@ export function isAppRailItemId(value: unknown): value is AppRailItemId {
+@@ -22,10 +22,14 @@ const APP_RAIL_ITEM_IDS = [
+   'revealCurrent',
+   'account'
+ ] as const
+-export type AppRailItemId = (typeof APP_RAIL_ITEM_IDS)[number]
++/** `plugin:` ids are plugin pages. */
++export type AppRailItemId = (typeof APP_RAIL_ITEM_IDS)[number] | `plugin:${string}`
+ 
+ export function isAppRailItemId(value: unknown): value is AppRailItemId {
+-  return APP_RAIL_ITEM_IDS.some((id) => id === value)
++  return (
++    APP_RAIL_ITEM_IDS.some((id) => id === value) ||
++    (typeof value === 'string' && value.startsWith('plugin:'))
++  )
  }
  
  type AppRailButtonProps = Omit<React.ComponentProps<'button'>, 'id'> & {
--  itemId: AppRailItemId
-+  itemId: AppRailItemId | `plugin:${string}`
-   icon: React.ReactNode
-   label: string
-   active?: boolean
 diff --git a/src/renderer/src/components/app-rail/AppRailMoreMenu.tsx b/src/renderer/src/components/app-rail/AppRailMoreMenu.tsx
 index 8cc0190b22e..594a604a46d 100644
 --- a/src/renderer/src/components/app-rail/AppRailMoreMenu.tsx
@@ -877,14 +925,16 @@ index f191fb320e8..cb8205c0d8f 100644
        {unavailableReason ? (
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx b/src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx
 new file mode 100644
-index 00000000000..17449391ea4
+index 00000000000..4477cdc2084
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,54 @@
 +import { Suspense, useState } from 'react'
 +import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 +import { RecoverableRenderErrorBoundary } from '@/components/error-boundaries/RecoverableRenderErrorBoundary'
 +import { useTranslate } from '@/i18n/use-translate'
++import { cn } from '@/lib/class-names'
++import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
 +import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 +import { useAppStoreKey } from '@/store/use-app-store-keys'
 +
@@ -899,6 +949,8 @@ index 00000000000..17449391ea4
 +  const route = usePluginPageRoute((state) => state.tabKey)
 +  const pluginsViewOpen = useAppStoreKey('activeView', (view) => view === 'plugins')
 +  const shown = pluginsViewOpen ? route : null
++  // `orca plugin shot --width` sizes the page for one capture.
++  const captureWidth = usePluginViewCaptureStore((state) => state.panelWidth)
 +  const [opened, setOpened] = useState(shown !== null)
 +  if (shown !== null && !opened) {
 +    setOpened(true)
@@ -907,35 +959,42 @@ index 00000000000..17449391ea4
 +    return null
 +  }
 +  return (
-+    <Suspense fallback={null}>
-+      <RecoverableRenderErrorBoundary
-+        boundaryId="page.plugin-page"
-+        surface="page"
-+        resetKey={shown ?? ''}
-+        title={t('auto.App.b7a714db1e', 'This page hit an error.')}
-+        description={t(
-+          'auto.App.03a14f6b5b',
-+          'Retry the page or navigate to another Orca surface.'
-+        )}
-+      >
-+        <PluginPageSurface tabKey={shown} />
-+      </RecoverableRenderErrorBoundary>
-+    </Suspense>
++    // Around the error boundary too, so a hidden page's error never shows beside a workspace.
++    <div
++      inert={shown === null}
++      data-plugin-page={shown ?? undefined}
++      className={cn('min-h-0 min-w-0 flex-1 flex-col', shown === null ? 'hidden' : 'flex')}
++      style={captureWidth === null ? undefined : { flexShrink: 0, width: captureWidth }}
++    >
++      <Suspense fallback={null}>
++        <RecoverableRenderErrorBoundary
++          boundaryId="page.plugin-page"
++          surface="page"
++          resetKey={shown ?? ''}
++          title={t('auto.App.b7a714db1e', 'This page hit an error.')}
++          description={t(
++            'auto.App.03a14f6b5b',
++            'Retry the page or navigate to another Orca surface.'
++          )}
++        >
++          <PluginPageSurface tabKey={shown} />
++        </RecoverableRenderErrorBoundary>
++      </Suspense>
++    </div>
 +  )
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx b/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx
 new file mode 100644
-index 00000000000..8743268bd15
+index 00000000000..8042d047820
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,52 @@
 +import { useLayoutEffect } from 'react'
 +import { useMobilePageEscape } from '@/components/mobile/use-mobile-page-escape'
 +import { RailPage } from '@/components/rail-page/RailPage'
 +import { RailPageHeader } from '@/components/rail-page/RailPageHeader'
 +import { RetainedPluginPanels } from '@/components/right-sidebar/plugin-panels/RetainedPluginPanels'
 +import { useTranslate } from '@/i18n/use-translate'
-+import { cn } from '@/lib/class-names'
 +import {
 +  usePluginPanels,
 +  usePluginPanelsStore
@@ -969,33 +1028,25 @@ index 00000000000..8743268bd15
 +  }, [gone])
 +  useMobilePageEscape(tabKey === null ? null : closePluginPage)
 +  const title = panel?.title ?? ''
++  // Without naming Esc: a press inside the page stays in the page.
++  const closeLabel = t('auto.components.plugins.railPages.close', 'Close page')
 +  return (
-+    <div
-+      inert={tabKey === null}
-+      data-plugin-page={tabKey ?? undefined}
-+      className={cn('min-h-0 min-w-0 flex-1 flex-col', tabKey === null ? 'hidden' : 'flex')}
-+    >
-+      <RailPage as="main" aria-label={title}>
-+        <RailPageHeader
-+          title={title}
-+          meta={panel && panel.pluginName !== title ? panel.pluginName : undefined}
-+          close={{
-+            label: t('auto.components.plugins.railPages.close', 'Close page'),
-+            tooltip: t('auto.components.skills.SkillsPage.closeTooltip', 'Close · Esc'),
-+            onClose: closePluginPage
-+          }}
-+        />
-+        <RetainedPluginPanels shownTabKey={gone ? null : tabKey} />
-+      </RailPage>
-+    </div>
++    <RailPage as="main" aria-label={title}>
++      <RailPageHeader
++        title={title}
++        meta={panel && panel.pluginName !== title ? panel.pluginName : undefined}
++        close={{ label: closeLabel, tooltip: closeLabel, onClose: closePluginPage }}
++      />
++      <RetainedPluginPanels shownTabKey={gone ? null : tabKey} />
++    </RailPage>
 +  )
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx b/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx
 new file mode 100644
-index 00000000000..ab762eebe42
+index 00000000000..19813d973d8
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,88 @@
 +import { useMemo } from 'react'
 +import { APP_RAIL_ICON_SIZE, AppRailButton, RailItem } from '@/components/app-rail/AppRailButton'
 +import type { AppRailMoreDestination } from '@/components/app-rail/AppRailMoreMenuContent'
@@ -1014,7 +1065,16 @@ index 00000000000..ab762eebe42
 +  currentDestination: Id | null
 +  /** Counted after Orca's own pages, so a short rail folds plugin pages first. */
 +  count: number
-+  buttons: (partition: AppRailPartition, builtIns: readonly unknown[]) => React.ReactNode
++  /** What the rail shows of both, in order, for its arrow keys and focus. */
++  items: <Item>(
++    partition: AppRailPartition,
++    builtIns: readonly Item[]
++  ) => (Item | `plugin:${string}`)[]
++  buttons: (
++    partition: AppRailPartition,
++    builtIns: readonly unknown[],
++    tabStop: string | undefined
++  ) => React.ReactNode
 +  /** The pages that did not fit, as rows of the rail's More menu. */
 +  folded: (partition: AppRailPartition, builtIns: readonly unknown[]) => AppRailMoreDestination[]
 +}
@@ -1042,7 +1102,15 @@ index 00000000000..ab762eebe42
 +      }))
 +    return {
 +      count: pages.length,
-+      buttons: (partition: AppRailPartition, builtIns: readonly unknown[]) =>
++      items: <Item,>(partition: AppRailPartition, builtIns: readonly Item[]) => [
++        ...builtIns.slice(0, partition.shownDestinations),
++        ...pages.slice(0, pagesShown(partition, builtIns)).map(({ tabKey }) => tabKey)
++      ],
++      buttons: (
++        partition: AppRailPartition,
++        builtIns: readonly unknown[],
++        tabStop: string | undefined
++      ) =>
 +        pages.slice(0, pagesShown(partition, builtIns)).map(({ tabKey, label, Icon, current }) => (
 +          <RailItem key={tabKey} tooltip={label}>
 +            <AppRailButton
@@ -1050,7 +1118,7 @@ index 00000000000..ab762eebe42
 +              icon={<Icon size={APP_RAIL_ICON_SIZE} className="stroke-[1.75]" />}
 +              label={label}
 +              active={current}
-+              tabStop={false}
++              tabStop={tabStop === tabKey}
 +              onClick={() => openPluginPage(tabKey)}
 +            />
 +          </RailItem>
@@ -1195,10 +1263,10 @@ index 00000000000..b921bcf0203
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts
 new file mode 100644
-index 00000000000..84f96587b25
+index 00000000000..899d41b10cc
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,47 @@
 +import {
 +  PLUGIN_VIEW_NOT_SHOWN_CODE,
 +  type PluginViewCapture,
@@ -1227,15 +1295,19 @@ index 00000000000..84f96587b25
 +    return null
 +  }
 +  const { requestId, capture } = request
-+  if (capture?.ifShown) {
-+    const shown =
-+      useAppStore.getState().activeView === 'plugins' &&
-+      usePluginPageRoute.getState().tabKey === tabKey
-+    const message = shown ? null : 'Orca is not showing this page'
-+    if (message) {
-+      return Promise.resolve({ requestId, ok: false, code: PLUGIN_VIEW_NOT_SHOWN_CODE, message })
-+    }
-+  } else {
++  const { activeView } = useAppStore.getState()
++  const shown = activeView === 'plugins' && usePluginPageRoute.getState().tabKey === tabKey
++  // A capture never leaves Settings: its unsaved edits would be lost without asking.
++  const message =
++    capture && activeView === 'settings'
++      ? 'Orca is showing Settings; close it, then run this again'
++      : capture?.ifShown && !shown
++        ? 'Orca is not showing this page'
++        : null
++  if (message) {
++    return Promise.resolve({ requestId, ok: false, code: PLUGIN_VIEW_NOT_SHOWN_CODE, message })
++  }
++  if (!shown) {
 +    showPluginPage(tabKey)
 +  }
 +  return capture
@@ -1426,10 +1498,10 @@ index d8361544bc1..5828c81af2b 100644
          previousViewBeforePlugins:
 diff --git a/src/shared/plugins/pages/plugin-pages.ts b/src/shared/plugins/pages/plugin-pages.ts
 new file mode 100644
-index 00000000000..a2d2be4c05d
+index 00000000000..e298b01d80d
 --- /dev/null
 +++ b/src/shared/plugins/pages/plugin-pages.ts
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,80 @@
 +import { z } from 'zod'
 +import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 +import type { PluginPanelContribution } from '../contributions/plugin-panel-contribution'
@@ -1467,6 +1539,11 @@ index 00000000000..a2d2be4c05d
 +    manifest,
 +    warnings: [`${PLUGIN_PAGES_FILENAME} isn't used: ${reason}`]
 +  })
++  // Approval of a format 1 plugin with no panel or worker does not cover its files, so a page
++  // could add or change code unasked. Format 2 declares a profile, and approval follows that.
++  if (manifest.manifestVersion !== 2) {
++    return refuse('pages need manifest format 2')
++  }
 +  let raw: unknown
 +  try {
 +    raw = JSON.parse(text)

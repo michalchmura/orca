@@ -310,9 +310,9 @@ Patch 0008. A plugin declares its pages in `orca-pages.json`, next to `orca-plug
 ```
 
 An entry has the shape and rules of one in `contributes.panels`. Its `id` must differ from the
-plugin's panel ids, and the plugin needs `sandboxed-ui` or `trusted-worker`. It is a file of its own
-because official Orca refuses a manifest with a field it does not know, but ignores a file it does
-not know. So `engines.orca` stays as it is. A page that breaks a rule is left out and the plugin still
+plugin's panel ids. The plugin needs manifest format 2 with `sandboxed-ui` or `trusted-worker`,
+because only then does its approval always cover the page's code. It is a file of its own because
+official Orca refuses a manifest with a field it does not know, but ignores a file it does not know. So `engines.orca` stays as it is. A page that breaks a rule is left out and the plugin still
 loads; `orca plugin validate` says why. The patch brings a sample, `examples/plugins/hello-page`.
 
 | | |
@@ -320,7 +320,7 @@ loads; `orca plugin validate` says why. The patch brings a sample, `examples/plu
 | Where it opens | In the main window, over everything right of the rail and above the status bar. Orca draws the title above it. Workspaces brings back what was open. |
 | Ways in | Its icon in the rail, its name in the command palette, and `orca plugin open <plugin-key> --panel <page id>`. On a short rail, plugin pages fold into More before any of Orca's own. |
 | What it may do | What a panel of that plugin may do: same frame, permissions and API. |
-| Updates | An update that adds a page asks for approval once, as for a new panel. The installed version keeps running until then. |
+| Updates | An update that adds a page asks for approval once, as for a new panel. The installed version keeps running until then. A plugin approved on an Orca without pages keeps running when that Orca gains them, and its page appears: the approval covered these exact files. |
 | The plugin goes away | Turned off or removed: Orca goes back to the view before the page. Crashed: the page reloads by itself, and after three crashes in a minute it shows an error until you open it again. |
 | While you work elsewhere | With `"whenHidden": "keep"` the page stays loaded. It gets no event when it is hidden or shown again. |
 
