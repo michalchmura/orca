@@ -22,6 +22,7 @@ Upstream states are as of 2026-12-20.
 | `orca agent read --json` gives every entry an id, a time and who wrote it: a human, the bot, another agent, or Orca itself ([details](#reading-and-opening-messages)). | Both | [0009](patches/0009-feat-cli-expose-per-message-id-timestamp-and-authorT.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | PR [#70590](https://github.com/stablyai/orca/pull/70590), open (this is a port of it) |
 | The plugin call `workspace.open` can open one chat at one message, also a closed chat and a chat on a paired server. It says when the message is gone ([details](#reading-and-opening-messages)). | Mac app | [0010](patches/0010-feat-plugins-open-a-chat-at-a-message-with-workspace.patch) | [#28](https://github.com/michalchmura/orca/pull/28) | Issue [#72818](https://github.com/stablyai/orca/issues/72818), open; PR [#75139](https://github.com/stablyai/orca/pull/75139), open |
 | `orca agent read --messages` leaves out tool calls, and `--before` reads older pages, back to the chat's latest `/clear`. `typedInOrca` marks the messages Orca recorded its user typing. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0011](patches/0011-feat-agent-page-agent-read-back-leave-out-tool-calls.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | Issue [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, pages with `--cursor` |
+| `orca orchestration send --file` also works with `--chat new`, so a new chat with a bot starts with your images. `--no-reply` lets a plugin or script mail a bot on a paired server with `--on`, with files. A server without this patch refuses the whole message ([details](#sending-files-to-a-bot)). | Both | [0012](patches/0012-feat-orchestration-send-files-with-a-new-chat-and-to.patch) | [#32](https://github.com/michalchmura/orca/pull/32) | Issues [#60436](https://github.com/stablyai/orca/issues/60436) and [#57079](https://github.com/stablyai/orca/issues/57079), open; PRs [#60557](https://github.com/stablyai/orca/pull/60557) and [#51348](https://github.com/stablyai/orca/pull/51348) by others, open, refuse `--chat new` |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -362,6 +363,36 @@ A plugin worker opens a chat with
 app; the server does not need patch 0010. Official Orca refuses the new fields with `invalid_params`.
 The patch calls itself host API 1.11, and official Orca may give that number to something else, so
 check for the error, not the number.
+
+## Sending files to a bot
+
+Patch 0012.
+
+```sh
+# A bot on this computer
+orca orchestration send --to bot:<name> --chat new --type handoff --from <name> \
+  --subject <text> --body <text> --file <path> --json
+# A bot on a paired server, from a plugin or script
+orca orchestration send --on <server> --no-reply --to bot:<name> --chat new --type handoff \
+  --from <name> --subject <text> --body <text> --file <path> --json
+```
+
+Both take `--item <n>` instead of `--chat new`, and `--file` more than once. Images reach the bot as
+images, other files as `@path` in the text. The limits are Orca's own: 20 images, 10 other files, 50 MB
+for each file.
+
+| Part | What it does |
+| --- | --- |
+| `--on <server>` | Reads the files on this computer and uploads them. `--environment` still reads them on the server. |
+| `--no-reply` | For a sender with no terminal or chat. It takes `--type handoff` and `--type status`. The bot is offered no reply, and one it writes is refused. |
+| `--retry-request <id>` | The same id again does not deliver the message twice. |
+
+When a send fails, no message is left without its files. Orca's own cleanup deletes the files. It runs
+every six hours and takes files that are older than one hour.
+
+**Mixed versions.** With `--on`, both this computer and the server need the patch for `--chat new` and
+`--no-reply`. An unpatched server gives `server_mail_unsupported` and nothing is sent. An Orca that is too
+old for any files used to get the text without them; now that send is refused too.
 
 ## Server plugin panels on the desktop
 
