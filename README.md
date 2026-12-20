@@ -50,9 +50,10 @@ registers, and cancels their runs. It leaves the fork's own workflows alone: tho
 
 `.github/workflows/nq-pr-check.yml` runs on every PR into `nq/automation` and on every push to it.
 Its one job, `pr-check`, takes about a minute and builds nothing. It runs actionlint (with
-shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, and `git am --3way patches/*.patch`
-on upstream `main` and on the latest upstream release. Branch protection on `nq/automation`
-requires `pr-check`.
+shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, shellcheck on `scripts/*.sh`, and
+`git am --3way` of `patches/*.patch`, then `patches/mac/*.patch`, on upstream `main` and on the latest
+upstream release. A patch that does not apply fails the check, except that `patches/mac/` only warns
+on `main`. Branch protection on `nq/automation` requires a PR and a passing `pr-check`.
 
 ## How the hourly job works
 
@@ -61,8 +62,8 @@ every hour, with cron as the fallback. It also runs on `workflow_dispatch`, whic
 group makes runs queue instead of overlapping.
 
 1. **plan**: picks the latest stable upstream release (`gh release view -R stablyai/orca`). It
-   hashes `patches/*.patch` to get the series hash and finds the next free `<tag>-nq.<n>`. It
-   stops if a release for this tag and series hash already exists.
+   hashes `patches/*.patch` and `patches/mac/*.patch` to get the series hash and finds the next free
+   `<tag>-nq.<n>`. It stops if a release for this tag and series hash already exists.
 2. **track-main**: fast-forwards `main` from upstream, then applies `patches/` to upstream `main`
    and pushes `nq/main`.
 3. **build** (x64 and arm64, on GitHub-hosted runners): checks out the upstream tag, runs
@@ -123,9 +124,10 @@ Cron on `nq-tick` and on the sync only restarts a broken chain. To restart it by
 - `NQ_PUSH_TOKEN` (optional, recommended): a fine-grained PAT for this repo only, with Contents
   read/write and Workflows read/write. Without it, the job pushes with `GITHUB_TOKEN`. That works
   until the new upstream commits change `.github/workflows/`: GitHub refuses those pushes from
-  `GITHUB_TOKEN`. The job then only warns. The release is still published, with its tag on the
-  `nq/automation` commit that built it, and its notes name the exact upstream tag and patch hash,
-  so it stays reproducible. `GITHUB_TOKEN` pushes start no workflows. Pushes with the PAT do, so
+  `GITHUB_TOKEN`. The job then only warns. The release is still published. Its tag, with or
+  without the PAT, marks a parentless commit that holds only the release record (`NQ-RELEASE`). The
+  record names the upstream tag, the patch hash and the `nq/automation` commit that built it, so the
+  release stays reproducible. `GITHUB_TOKEN` pushes start no workflows. Pushes with the PAT do, so
   the quarantine step disables upstream workflows once a push has registered them.
 
 ## Mac app
@@ -311,7 +313,8 @@ git am --3way ../path/to/nq/automation/patches/*.patch   # resolve, git am --con
 # for the Mac app, do the same with patches/mac/*.patch on top, and export it separately
 pnpm install && pnpm tc:node                              # plus the patch tests
 git format-patch -o /tmp/p v1.4.315..HEAD
-# replace patches/ on nq/automation with /tmp/p/*.patch, commit, push; then run the workflow
+# on a branch from nq/automation, replace patches/*.patch with /tmp/p/*.patch and open a PR into
+# nq/automation; once it is merged, run the workflow
 ```
 
 Keep the series rebaseable: one commit per concern, as few desktop files as possible. Upstream
@@ -370,7 +373,7 @@ check `remoteUpdateSupport` in `orca-ide status --json` after switching to a new
 The desktop app on the Mac can stay the official build. Plugin RPC, hooks, events and MCP sync run
 on the server. Manage the server's plugins from the Mac with `orca plugin … --environment <server>`,
 or on the box with `orca-ide plugin …`. A server plugin's panel opens in a browser tab on the Mac
-through the panel gateway (below); it does not join the Mac's sidebar (upstream #52269).
+through the [panel gateway](#server-plugin-panels-on-the-desktop); it does not join the Mac's sidebar (upstream #52269).
 
 A cleaner long-term setup: give `nq orca install|update` a release-repo option, such as
 `--repo michalchmura/orca`. The fork's asset names and checksum file already match upstream's.
