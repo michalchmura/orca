@@ -34,6 +34,7 @@ Upstream states are as of 2026-12-20.
 | A plugin's key on a shortcut Orca's main process takes first, such as Cmd+N (Create worktree), runs the plugin's command, from the window, a browser tab or a plugin's page. Orca's action keeps its other keys, and Settings > Shortcuts still changes the plugin's ([details](#a-plugins-own-keys)). | Mac app | [0021](patches/0021-feat-plugins-let-a-plugin-s-key-win-over-one-Orca-s-.patch) | [#45](https://github.com/michalchmura/orca/pull/45) | PR [#75418](https://github.com/stablyai/orca/pull/75418), open |
 | `orca plugin open <key> --panel <id> --focus` gives the panel or page the keyboard, so a plugin's shortcut can open it ready to type. The window stays where it is ([details](#a-plugins-own-keys)). | Mac app | [0022](patches/0022-feat-plugins-open-a-plugin-panel-with-the-keyboard-i.patch) | [#45](https://github.com/michalchmura/orca/pull/45) | PR [#75422](https://github.com/stablyai/orca/pull/75422), open |
 | When a plugin updates, its running worker first finishes the requests, hooks and events it already took, for at most five minutes. Before, an update cut them off. A plugin that is turned off or loses its approval still stops at once. | Both | [0023](patches/0023-fix-plugins-let-a-worker-finish-its-requests-before-.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | Issue [#75403](https://github.com/stablyai/orca/issues/75403); PR [#75404](https://github.com/stablyai/orca/pull/75404), open |
+| Only a person's window gives agents more access: a chat's permission mode, a new chat's mode, the new-chat and terminal defaults, terminal arguments, command and environment, and a bot's mode. Programs, plugins and the CLI can still lower it. With **Let coordinators approve worker permissions** on, an agent's approval counts only from that worker's coordinator, proven by its own launch secret ([details](#who-gives-agents-more-access)). | Both | [0024](patches/0024-feat-permissions-only-a-person-widens-agent-permissi.patch) | PRLINK | None |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | When the [updater](#install-update-go-back) has downloaded a new version, Orca offers to restart for it: **Restart when safe** (chosen by itself after a 10-second countdown), **Restart now** or **Dismiss**. It also asks about plugin updates that want more access ([details](#updates-reach-every-computer)). | Mac app | [mac/0003](patches/mac/0003-nq-offer-to-restart-for-a-downloaded-nq-build-and-as.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | None, fork only |
@@ -473,10 +474,48 @@ Patch 0019. The computer that runs the chat decides, by how the answer reached i
 | The `orca` command line, scripts, agents, hooks and plugins | no: `Only a person can answer an agent's prompt`, and the prompt stays open |
 
 Unchanged: a coordinator denies its worker's permission prompt with `orca orchestration deny`, and allows
-it with `orca orchestration approve` only when the owner turned that on in Settings (off by default).
+it with `orca orchestration approve` only when the owner turned that on in Settings (off by default);
+patch 0024 holds that approve to [the worker's own coordinator](#coordinators-that-approve).
 Connected chat apps such as Slack pass on a person's answer.
 
 A Mac needs the patch only for chats that run on the Mac itself. For a server's chats, the server needs it.
+
+## Who gives agents more access
+
+Patch 0024. The computer that runs the chat decides, by how the call reached it, as for [answers to a
+prompt](#who-answers-a-prompt). Orca's window, a paired desktop app of any version, a paired phone
+and the browser page may do everything below. The `orca` command line, scripts, agents and plugins
+may only lower access: to Ask, or below what is set now.
+
+| Change | From a program |
+| --- | --- |
+| A chat's permission mode (Ask, Accept edits, Approve for me, Full access, the agent's own settings) | lower only |
+| The mode a new chat is created with | not above the default |
+| The permission for new chats and terminals, for all agents or one | Ask only |
+| Terminal arguments, command and environment of an agent | refused: they can carry a permission flag |
+| A bot's mode | refused, as before for agents; plugins too now |
+
+Message: `Only a person can give agents more access ... Nothing was changed. Lowering it to Ask works
+from anywhere.` (code `invalid_argument`).
+
+Not changed, on purpose: a worker starts in its coordinator's mode and never above it; a queued agent
+switch never widens a chat; `orca terminal create --command` and automations with
+`--extra-agent-args` run what they are given, as a terminal does.
+
+### Coordinators that approve
+
+With **Let coordinators approve worker permissions** on (off by default), `orca orchestration
+approve` counts only when it comes from the coordinator of that worker: the chat or terminal that
+started it, or the Run's coordinator. Never from the worker itself or another chat. A chat proves
+who it is with its agent process's launch secret, which Orca's CLI sends along with the session id,
+and a terminal with its launch token. The secret goes only to the computer the CLI talks to, never to
+a paired server, and is masked in logs.
+
+Limit: a process of the same OS user that reads another process's environment or Orca's data folder
+can still pose as the coordinator. Only a person's answer is a hard boundary.
+
+A coordinator whose tools run in a process several chats share (Hermes, Antigravity) has no launch
+secret of its own to send, so its approve is refused and the prompt waits for the person.
 
 ## What an open prompt asks
 
