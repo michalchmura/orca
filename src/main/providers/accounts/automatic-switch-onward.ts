@@ -22,6 +22,8 @@ import {
 import type { UsageLimitContinueDeps } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-continue-deps'
 import { usageLimitCutLaunch } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-relaunch'
 import * as codec from '#shared/agent-accounts/account-cooldown-codec'
+import { CLAUDE_SYSTEM_SIGN_IN } from '../../../shared/bots/bot-claude-account'
+import { claudeChatPin } from '../../claude-accounts/profiles/routing/claude-account-pins'
 import { cutMarks, renewals } from './automatic-switch-adapter'
 import { hostSelectionId } from './host-account-mutation-queue'
 import type { AccountSwitchSettings } from './automatic-switch-reason'
@@ -154,7 +156,10 @@ export function onwardAdapterMethods(
         authAt: (rawId ? AGY_HOST_SELECTION.updatedAt(rawId) : undefined) ?? 0
       }
     }
-    const id = hostSelectionId(provider, s)
+    // Judged by the host selection, a signed-out bot account would restart without end.
+    const pin = claudeChatPin(record)
+    const id =
+      pin === undefined ? hostSelectionId(provider, s) : pin === CLAUDE_SYSTEM_SIGN_IN ? null : pin
     const accounts = provider === 'claude' ? s.claudeManagedAccounts : s.codexManagedAccounts
     return {
       id,

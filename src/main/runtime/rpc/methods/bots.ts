@@ -2,6 +2,7 @@ import { isWorkerSession } from '../../../bots/chats/bot-session-instructions'
 import { botActivityForClient } from '../automation-rules-for-client'
 import { SHARE_BY_BOT, SHARE_SCOPED } from '../../../../shared/bots/sharing/bot-share-rpc-methods'
 import type { BotRosterEntry } from '../../../../shared/bot-roster'
+import { botClaudeAccountFields } from '../../../../shared/bots/bot-claude-account'
 import { yieldToEventLoop } from '../../../../shared/concurrency/event-loop-yield'
 import {
   BotActivityRead,
@@ -117,6 +118,8 @@ export const BOT_METHODS = [
         await runtime.parts.chatHost.ensureStructuredAgentSessionHost().catch(() => undefined)
       }
       const own: BotRosterEntry[] = []
+      const store = runtime.parts.host.peekStore()
+      const claudeAccounts = botClaudeAccountFields(store?.getBots?.() ?? [], store?.getSettings())
       for (const rosterEntry of roster) {
         const bot = records?.get(rosterEntry.id)
         let chats: BotRosterEntry['chats'] | null = null
@@ -129,7 +132,11 @@ export const BOT_METHODS = [
             chats = null
           }
         }
-        const entry = chats ? { ...rosterEntry, chats } : rosterEntry
+        const entry = {
+          ...rosterEntry,
+          ...claudeAccounts.get(rosterEntry.id),
+          ...(chats ? { chats } : {})
+        }
         own.push(
           entry.id === caller?.id ? { ...entry, self: true as const, ...callerChoices } : entry
         )

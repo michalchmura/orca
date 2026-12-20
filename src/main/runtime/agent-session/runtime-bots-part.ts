@@ -8,6 +8,7 @@ import {
   LOCAL_EXECUTION_HOST_ID,
   type ExecutionHostId
 } from '#shared/execution-host/execution-host'
+import { BotClaudeAccounts } from '../../bots/bot-claude-account'
 import type { BotAccessRequestWatch } from '../../bots/access/bot-access-request-watch'
 import type { BotChangeNotices } from '../../bots/core/bot-change-notices'
 import type { WaitCancelRuntime } from '../../bots/automations/bot-wait-cancel'
@@ -96,6 +97,7 @@ export class RuntimeBotsPart implements RuntimeBots, BotMessagingHosts {
     on: () => teamSharingOn() && isBotLevelsReleased(),
     cloud: () => this.getConnectorCloud()
   })
+  readonly botClaudeAccounts: BotClaudeAccounts
   readonly unsettledBotSessions = new UnsettledBotSessions()
   readonly lookAround: BotLookAroundStore
   readonly pairedBotRosters: RuntimeBots['pairedBotRosters']
@@ -141,6 +143,11 @@ export class RuntimeBotsPart implements RuntimeBots, BotMessagingHosts {
       servedProfileId: () => this.servedOrcaProfileId,
       teamBotReports: this.teamBotReports
     })
+    this.botClaudeAccounts = new BotClaudeAccounts(
+      host.service,
+      () => this.wiredBots(),
+      () => host.store
+    )
     this.announcements = new BotAnnouncements(deps, this.records, () =>
       this.botItems.needsYouCounts(Date.now())
     )

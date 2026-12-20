@@ -14,6 +14,7 @@ import { normalizeRuntimePathForComparison } from '../../../../shared/file-acces
 import type { StructuredAgentSessionHostDeps } from '../host/structured-agent-session-host-types'
 import type { AgentSessionRecordStore } from '../../../runtime/agent-session/records/agent-session-record-store'
 import type { UsageLimitAccountScope } from './structured-agent-session-usage-limit-account-types'
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { switchFreeIdentity, type SwitchReset } from './structured-agent-session-usage-limit-chain'
 import type { NativeChatUsageLimitCut } from '../../../../shared/native-chat/transcript/continuation/native-chat-usage-limit-cut'
 
@@ -73,6 +74,16 @@ type AttributionHost = Pick<StructuredAgentSessionHostDeps, 'usageLimitAutoConti
   store: Pick<AgentSessionRecordStore, 'getRecord'>
 }
 
+/** The witness of what decides a chat's account: the host's sources and its bot's own account. */
+export function usageLimitAccountWitness(
+  host: AttributionHost,
+  record: AgentSessionRecord
+): string | undefined {
+  const witness = host.usageLimitAutoContinue?.accountWitness?.(record.provider)
+  const pin = claudeChatPin(record)
+  return pin === undefined ? witness : `${witness}:${pin}`
+}
+
 export function usageLimitAttributionBindingHolds(
   id: string,
   host: AttributionHost,
@@ -82,7 +93,7 @@ export function usageLimitAttributionBindingHolds(
   return (
     binding !== undefined &&
     record !== null &&
-    host.usageLimitAutoContinue?.accountWitness?.(record.provider) === binding.witness &&
+    usageLimitAccountWitness(host, record) === binding.witness &&
     record.lease?.runtimeFence === binding.runtimeFence &&
     record.launchedAccount?.fence === binding.launchFence
   )

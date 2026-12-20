@@ -2,6 +2,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { AgentSessionRecord } from '#shared/agent-session/lifecycle/agent-session-record'
 import { agentSessionProviderHandleChainHead } from '#shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 import { findCodexThreadRollout } from '../../../codex/history/rollouts/codex-store-rollout'
 import { agentSessionPinnedLaunchDirectory } from '../records/agent-session-record-launch-directory'
@@ -117,7 +118,12 @@ export async function structuredSessionRecoveryOptions(
     }
     const router = getClaudeProfileRouter()
     let canSwitchAccount = false
-    if (router && record.provider === 'claude' && record.location.wslDistro === null) {
+    if (
+      router &&
+      record.provider === 'claude' &&
+      claudeChatPin(record) === undefined &&
+      record.location.wslDistro === null
+    ) {
       try {
         const roots = await Promise.all(
           [

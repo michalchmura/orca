@@ -38,6 +38,7 @@ const TEAMMATES_WHO_CHANGE: Record<keyof BotUpdates, 'chats' | 'settings' | 'own
     removeMember: 'owner',
     removeMembers: 'owner',
     permissionMode: 'owner',
+    claudeAccountId: 'owner',
     projectId: 'settings',
     projectSecretGrants: 'settings',
     skillProjects: 'settings',

@@ -1,4 +1,5 @@
 import type { AgentSessionRecord } from '#shared/agent-session/lifecycle/agent-session-record'
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import type {
   HostUsageLimitCut,
   MigratedUsageLimitCutRead,
@@ -278,6 +279,7 @@ export function resolvePublishedUsageLimitState(args: {
     canSwitch &&
     !hold.unknownReset &&
     args.record?.location.wslDistro === null &&
+    claudeChatPin(args.record) === undefined &&
     args.now !== undefined
       ? args.auto?.earliestSwitchResetAt?.(
           hold.spentHost ? { ...args.record, launchedAccount: undefined } : args.record,

@@ -4,6 +4,7 @@ import type { AgentJournalTurnOutcome } from '#shared/agent-status/lifecycle/age
 import type { Bot, BotAgent } from '#shared/bot-types'
 import type { BotWorkspacePlace } from '#shared/bots/work/bot-spawned-agent-mute'
 import type { ExecutionHostId } from '#shared/execution-host/execution-host'
+import type { BotClaudeAccounts } from '../../bots/bot-claude-account'
 import type { BotChangeNotices } from '../../bots/core/bot-change-notices'
 import type { BotController } from '../../bots/core/bot-controller'
 import type { WiredBot } from '../../bots/chats/bot-structured-session-wiring'
@@ -41,6 +42,8 @@ import type { PaneAgents } from './status/pane-agents-contract'
 export type RuntimeBots = {
   readonly imessageHost: IMessageHost | null
   readonly records: BotController
+  /** Which Claude account each bot, its chats and its workers run on. */
+  readonly botClaudeAccounts: BotClaudeAccounts
   readonly botSessions: BotSessionHooks
   /** Each bot's looks and Up next, on this host. */
   readonly lookAround: BotLookAroundStore

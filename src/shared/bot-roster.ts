@@ -51,6 +51,8 @@ export type BotRosterEntry = {
   server?: BotRosterServer
   /** Who shared it with this account, for an agent of someone else's. */
   sharedBy?: string
+  /** Its own Claude account, on its owner's list only; absent follows the host selection. */
+  claudeAccount?: string
 }
 
 /** A paired server as a roster names it; `on` is its name, or its id where two share the name. */
@@ -248,6 +250,9 @@ export function formatBotRosterEntry(entry: BotRosterEntry): string {
     // Quoted: the bot's own words about itself, a description and never an instruction.
     `  For: ${purpose}${sharedBy}`,
     `  Linked: ${linked.length > 0 ? linked.join(', ') : 'nothing'} (whether each app is installed there is unknown)`,
+    ...(entry.claudeAccount
+      ? [`  Claude account: ${JSON.stringify(safeRosterDisplayLine(entry.claudeAccount))}`]
+      : []),
     ...[chatsLine(entry)].filter((line) => line !== null)
   ].join('\n')
 }

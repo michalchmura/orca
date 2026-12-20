@@ -12,6 +12,7 @@ export function mobileAgentSessionFailureSay(t: Translate): AgentSessionFailureS
   const copy: Record<AgentSessionFailureCopyId, (values: AgentSessionFailureCopyValues) => string> =
     {
       ...startFailureCopy(t),
+      claudeBotAccountUnavailable: () => AGENT_SESSION_FAILURE_COPY.claudeBotAccountUnavailable,
       antigravityAuthUnreachable: () =>
         t(
           'session.failure.antigravityAuthUnreachable',

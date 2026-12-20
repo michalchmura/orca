@@ -13,7 +13,7 @@ import { getObservedAccountUsage } from '#shared/agent-usage/rate-limits/account
 import { normalizeRuntimePathForLocalPlatform } from '#shared/file-access/cross-platform-path'
 import { nativeChatShellEnvironmentPolicy } from '#shared/native-chat/settings/native-chat-shell-environment'
 import type { ClaudeProfileRouter } from '../../../../../claude-accounts/profiles/routing/claude-profile-router'
-import { getClaudeProfileRouter } from '../../../../../claude-accounts/profiles/routing/claude-profile-installed-router'
+import { claudeRouterFor } from '../../../../../claude-accounts/profiles/routing/claude-account-pins'
 import { withoutEndlessClaudeWait } from '../../../../../claude-accounts/runtime-auth/claude-saved-login-use'
 import {
   claudeStateFileAsync,
@@ -79,7 +79,7 @@ async function readUsage(
     structuredAgentSettingsEnv('claude', settings),
     process.platform
   )
-  const router = getClaudeProfileRouter()
+  const router = claudeRouterFor(record)
   if (!router) {
     const home = requireLegacyAgentSessionAccountHome(record.accountHome).path
     const guestEnv = withClaudeConfigDirEnv(env, home)

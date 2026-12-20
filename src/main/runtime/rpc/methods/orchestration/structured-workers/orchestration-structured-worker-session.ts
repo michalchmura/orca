@@ -121,7 +121,7 @@ async function stampWorkerChat(
     .getOrchestrationDb()
     .dispatches.getDispatchContextById(dispatchId)
   if (dispatch) {
-    await runtime.parts.chatHost.ensureStructuredAgentSessionHost()
+    await runtime.parts.bots.botClaudeAccounts.noteWorkerStarted(sessionId, dispatchId)
     stampWorkerChatActsFor(runtime, worktreeId, sessionId, dispatch.starter_person ?? 'owner')
   }
 }

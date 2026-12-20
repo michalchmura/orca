@@ -245,6 +245,9 @@ export const BotSchema = lazyZodSchema(() =>
     // A malformed value reads as unset rather than losing the whole bot.
     launch: BotLaunchSchema.optional().catch(undefined),
     launchRevision: z.number().int().nonnegative().optional().catch(undefined),
+    /** The saved Claude account (its id, or `system`) the bot and its workers run on, whatever the
+     *  host selects; absent follows the host selection. Older hosts drop it. */
+    claudeAccountId: z.string().min(1).max(256).optional().catch(undefined),
     notifications: BotNotificationsSchema,
     members: z.array(BotMemberSchema),
     shares: BotSharesSchema.optional().catch(undefined), // Orca accounts and invites; members: Slack/GitHub/Linear-only

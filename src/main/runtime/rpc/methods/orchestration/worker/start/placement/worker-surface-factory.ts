@@ -86,6 +86,7 @@ export function workerSurfaceFactory(
       }
     },
     createTerminalAgent: async ({ worktreeId }) => {
+      args.runtime.parts.bots.botClaudeAccounts.refuseTerminalWorker(args.dispatchId, agent)
       if (await worksAwayFromComputersGitHub(args.runtime.parts, args.db, args.dispatchId)) {
         throw cannotKeepGitHubApart(agent)
       }

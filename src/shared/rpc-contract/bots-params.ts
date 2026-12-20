@@ -263,6 +263,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
   const {
     permissionMode,
     launch,
+    claudeAccountId,
     projectId,
     removeMember,
     removeMembers,
@@ -282,6 +283,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
     ...rest,
     ...(codeWork !== undefined ? { codeWork: codeWork ?? undefined } : {}),
     ...(questions !== undefined ? { questions: questions ?? undefined } : {})
+  }
+  if (claudeAccountId === null) {
+    delete next.claudeAccountId
+  } else if (claudeAccountId !== undefined) {
+    next.claudeAccountId = claudeAccountId
   }
   if (projectId === null) {
     delete next.projectId

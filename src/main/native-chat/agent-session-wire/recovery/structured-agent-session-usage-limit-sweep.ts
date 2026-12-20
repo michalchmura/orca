@@ -1,6 +1,7 @@
 import type { SelectedAccountChats } from './structured-agent-session-usage-limit-selected'
 import type { AgentSessionStatusSummary } from '#shared/agent-session/agent-session-wire'
 import * as disp from './structured-agent-session-usage-limit-disposition'
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import type { NativeChatResetContinueTracker } from '../../../telemetry/native-chat-reset-continue-telemetry'
 import type { UsageLimitSweepDeps } from './structured-agent-session-host-background'
 import {
@@ -76,7 +77,8 @@ export async function updateUsageLimitCancel(args: {
       !allowSwitch && (cut.resetsAt === undefined || cut.resetFromSwitch) ? 0 : input.resetsAt
     await write(input.sessionId, { turnItemId: input.turnItemId, resetsAt })
     if (allowSwitch) {
-      const provider = deps.host.store.getRecord(input.sessionId)?.provider
+      const record = deps.host.store.getRecord(input.sessionId)
+      const provider = claudeChatPin(record) === undefined ? record?.provider : undefined
       deps.host.usageLimitAutoContinue?.allowSwitchForCut?.(provider, cut.turnEndedAt)
     }
     deps.publish(input.sessionId)

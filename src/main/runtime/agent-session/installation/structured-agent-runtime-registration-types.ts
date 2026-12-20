@@ -48,6 +48,8 @@ export type StructuredAgentAccountHomeRequest = {
   launchEnv: NodeJS.ProcessEnv
   /** Where the chat runs; null for a read with no workspace (the model catalog). */
   location: AgentSessionExecutionLocation | null
+  /** The chat, when it is one: a bot's chat or worker can have an account of its own. */
+  sessionId?: string
   /** A `read` has no side effects: it syncs no home, starts no bridge, clears no selection.
    *  `identity` is a read that names the selected account before its folder exists. `catalog`
    *  is a read of the account a new chat would launch on, so its models match that chat's. */

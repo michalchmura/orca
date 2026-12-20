@@ -131,6 +131,7 @@ const PIECES: Record<AgentSessionFailureCopyId, (values: AgentSessionFailureCopy
         'components.native-chat.failureWords.claudeAccountSetupFailed',
         COPY.claudeAccountSetupFailed
       ),
+    claudeBotAccountUnavailable: () => COPY.claudeBotAccountUnavailable,
     codexSystemHomeMissing: () =>
       translate(
         'components.native-chat.failureWords.codexSystemHomeMissing',

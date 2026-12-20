@@ -50,6 +50,7 @@ const FIELDS: Record<keyof Bot, TeamBotSetting | 'app' | 'no'> = {
   pluginAccounts: 'app',
   google: 'app',
   shares: 'no',
+  claudeAccountId: 'no',
   // A picture is also set where no edit is saved, so some of its changes would be missing.
   avatar: 'no',
   avatarColor: 'no',

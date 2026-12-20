@@ -58,13 +58,15 @@ export class StructuredAgentAccountHomes {
     return async (
       {
         launchEnv,
-        location
-      }: Pick<StructuredAgentAccountHomeRequest, 'launchEnv'> &
+        location,
+        sessionId
+      }: Pick<StructuredAgentAccountHomeRequest, 'launchEnv' | 'sessionId'> &
         Partial<Pick<StructuredAgentAccountHomeRequest, 'location'>>,
       permissionMode?: string
     ) =>
       registration.resolveAccountHome(
         {
+          ...(sessionId ? { sessionId } : {}),
           launchEnv,
           location: location ?? null,
           purpose,
@@ -108,7 +110,7 @@ export class StructuredAgentAccountHomes {
     record: AgentSessionRecord,
     purpose: 'read' | 'identity' = 'read'
   ): Promise<AgentSessionAccountHome | null> {
-    const { provider, location } = record
+    const { provider, location, sessionId } = record
     const metadata = structuredAgentRuntimeMetadata(provider)
     // A chat with no conversation yet starts wherever the selection now points (its catalog read).
     const beforeFirstTurn =
@@ -121,7 +123,7 @@ export class StructuredAgentAccountHomes {
       return null
     }
     const read = this.resolverFor(provider, '', beforeFirstTurn ? 'catalog' : purpose)
-    return (await read?.({ launchEnv, location })) ?? null
+    return (await read?.({ launchEnv, location, sessionId })) ?? null
   }
 
   /** This desktop selects the real System Default for Codex now: no managed account, and the

@@ -15,6 +15,7 @@ import {
   isUsageLimitChatOpen
 } from './structured-agent-session-usage-limit-disposition'
 import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-relaunch'
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { automaticSwitchCutIdentity } from '../../../providers/accounts/automatic-account-switch'
 import { buildOnwardSwitchCut } from '../../../providers/accounts/automatic-switch-onward-cuts'
 import type {
@@ -95,7 +96,9 @@ export function eligibleAccountSwitchCut(
     cut.fence === undefined ||
     (record.provider === 'antigravity' && cut.chain !== 0) ||
     record.location.executionHostId !== store.hostId ||
-    record.location.wslDistro !== null
+    record.location.wslDistro !== null ||
+    // Its bot's own account: the host's selection never moves for it.
+    claudeChatPin(record) !== undefined
   ) {
     skip(cut.chain >= USAGE_LIMIT_CONTINUE_CHAIN_LIMIT ? 'chain_limit' : 'not_eligible')
     return null

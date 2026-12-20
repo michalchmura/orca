@@ -7,6 +7,7 @@ import type {
 } from '../../shared/agent-accounts/managed-account-types'
 import { getWslAccountTarget } from './account-wsl-location'
 import { getManagedAccountLookupNames } from '../../shared/agent-accounts/managed-account-display-names'
+import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
 import { formatAccountsBlock, formatDataAccounts } from './account-list-format'
 import { antigravityAccounts } from './antigravity-account-commands'
 import { assertDataAccountsSupported, listDataAccounts } from './data-account-commands'
@@ -254,4 +255,22 @@ export async function listAgentAccounts(ctx: HandlerContext, agentFlag: unknown)
     throw new RuntimeClientError('invalid_argument', AGENT_FLAG_HINT)
   }
   await providerAccounts(ctx, agentFlag).list()
+}
+
+/** The `claudeAccountId` that `bot set --claude-account` names: null follows the host selection. */
+export async function resolveBotClaudeAccount(
+  client: HandlerContext['client'],
+  query: string
+): Promise<string | null> {
+  if (query === 'none' || query === CLAUDE_SYSTEM_SIGN_IN) {
+    return query === 'none' ? null : query
+  }
+  const { result } = await client.call('accounts.list', {
+    refreshUsage: false
+  })
+  return resolveSavedAccountId(
+    'Claude',
+    getManagedAccountLookupNames(result.claude.accounts),
+    query
+  )
 }
