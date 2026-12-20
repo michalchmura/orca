@@ -1,4 +1,4 @@
-From fd2622a1eb90f853e1e167b3ab5091b6614f96bf Mon Sep 17 00:00:00 2001
+From 086873e778e756e52d07ec7bb7b51ab4969bb590 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 20:55:12 +0000
 Subject: [PATCH] feat(native-chat): show chat links to issues, agents, bots
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../gitlab-work-item-handlers.ts              |   3 +-
  .../gitlab/runtime-gitlab-query-commands.ts   |   5 +-
  .../methods/source-control/gitlab/gitlab.ts   |   3 +-
- .../startup/main-process-ipc-bootstrap.ts     |  31 ++-
+ .../startup/main-process-ipc-bootstrap.ts     |  35 +++-
  src/preload/api/bot-link-event-api.ts         |   2 +
  src/preload/api/gitlab/gitlab-api.ts          |   1 +
  src/preload/api/gitlab/gitlab.ts              |   1 +
@@ -60,7 +60,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../native-chat-link-peek-context.tsx         |  22 +-
  .../links/previews/use-url-peek-body.tsx      |  13 ++
  .../links/references/NativeChatAgentPill.tsx  | 191 ++++++++++++++++++
- .../links/references/NativeChatBotPill.tsx    | 142 +++++++++++++
+ .../links/references/NativeChatBotPill.tsx    | 152 ++++++++++++++
  .../links/references/NativeChatForgePill.tsx  | 177 ++++++++++++++++
  .../links/references/NativeChatItemPill.tsx   | 149 ++++++++++++++
  .../references/NativeChatReferencePill.tsx    |  82 ++++++++
@@ -89,7 +89,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../references/orca-reference-links.test.ts   |  81 ++++++++
  .../references/orca-reference-links.ts        |  91 +++++++++
  .../source-control/gitlab-params.ts           |   4 +-
- 63 files changed, 2772 insertions(+), 179 deletions(-)
+ 63 files changed, 2786 insertions(+), 179 deletions(-)
  create mode 100644 src/renderer/src/components/bots/items/BotItemGitLabChip.tsx
  create mode 100644 src/renderer/src/components/bots/items/bot-item-linked-comment.ts
  create mode 100644 src/renderer/src/components/forge-state/ForgeState.tsx
@@ -276,7 +276,7 @@ index 48058771157..61bb9605520 100644
    })
  ]
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index 43991661bf2..61dbffbf714 100644
+index 43991661bf2..62e8bbeae77 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
 @@ -1,3 +1,4 @@
@@ -302,7 +302,7 @@ index 43991661bf2..61dbffbf714 100644
    ipcMain.handle('ui:consumePendingBotLink', async () => {
      const { areHostBotsEnabled } = await import('../bots/bot-team-policy')
      // Bots off: the link only brings Orca forward.
-@@ -125,15 +137,16 @@ export function registerMainProcessIpcHandlers(): void {
+@@ -125,15 +137,20 @@ export function registerMainProcessIpcHandlers(): void {
      if (!state.store) {
        return { kind: 'missing' }
      }
@@ -318,7 +318,11 @@ index 43991661bf2..61dbffbf714 100644
 +    return resolveBotLink(link)
 +  })
 +  // A chat's own `orca://bot` link: where this computer's records say it leads, as from outside.
-+  ipcMain.handle('ui:resolveBotLink', async (_event, url: unknown) => {
++  ipcMain.handle('ui:resolveBotLink', async (event, url: unknown) => {
++    // Local chat ids are the main window's to see; other windows fall back to the bot's Home.
++    if (!isFullTrustRendererSender(event.sender)) {
++      return null
++    }
 +    const { areHostBotsEnabled } = await import('../bots/bot-team-policy')
 +    const { parseBotDeepLink } = await import('../../shared/bot-deep-link')
 +    const link = typeof url === 'string' ? parseBotDeepLink(url) : null
@@ -1844,10 +1848,10 @@ index 00000000000..a1d4a63bec0
 +}
 diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatBotPill.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatBotPill.tsx
 new file mode 100644
-index 00000000000..0ac9393fc73
+index 00000000000..c9d50f0b32f
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/links/references/NativeChatBotPill.tsx
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,152 @@
 +import { useMemo, type ReactNode } from 'react'
 +import { Bot as BotIcon } from 'lucide-react'
 +import { AgentStateDot, agentStateLabel } from '@/components/agent/status/AgentStateDot'
@@ -1859,6 +1863,7 @@ index 00000000000..0ac9393fc73
 +import { openBotLinkHome } from '@/lib/bot-link-open'
 +import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-target'
 +import type { Bot } from '../../../../../../shared/bot-types'
++import { LOCAL_EXECUTION_HOST_ID } from '../../../../../../shared/execution-host/execution-host'
 +import type { OrcaReference } from '../../../../../../shared/native-chat/references/orca-reference-links'
 +import { folderWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
 +import { useNativeChatVisualOwner } from '../../media/visuals/native-chat-visual-owner'
@@ -1878,15 +1883,24 @@ index 00000000000..0ac9393fc73
 +  }, [bots, botId, hostId])
 +}
 +
-+/** A thread's chat on this computer opens as a link from outside opens it, with its worker and item;
-+ *  any other link opens the pill's bot. */
++// The newest pill click; an older one whose lookup answers after it opens nothing.
++let latestClick = 0
++
++/** A thread's chat on this computer opens as a link from outside opens it, with its worker and item,
++ *  when the pill's bot is this computer's; any other link opens the pill's bot. */
 +async function openBotReference(
 +  reference: Extract<OrcaReference, { kind: 'bot' }>,
 +  bot: Bot | null
 +): Promise<void> {
-+  const outcome = reference.conversation
-+    ? await window.api.ui.resolveBotLink(reference.url).catch(() => null)
-+    : null
++  const click = ++latestClick
++  const isLocalBot = !bot || bot.hostId === LOCAL_EXECUTION_HOST_ID
++  const outcome =
++    reference.conversation && isLocalBot
++      ? await window.api.ui.resolveBotLink(reference.url).catch(() => null)
++      : null
++  if (click !== latestClick) {
++    return
++  }
 +  if (outcome?.kind === 'chat') {
 +    const { openBotLink } = await import('@/hooks/ipc-events/bot-deep-link-open')
 +    openBotLink(outcome)
@@ -3336,7 +3350,7 @@ index db216b18c19..7173ab7e748 100644
    return {
 diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-orca-references.tsx b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-orca-references.tsx
 new file mode 100644
-index 00000000000..72cc9bfd0c6
+index 00000000000..89bd5dc7bcc
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-orca-references.tsx
 @@ -0,0 +1,161 @@
@@ -3374,19 +3388,19 @@ index 00000000000..72cc9bfd0c6
 +  hProperties: { [REFERENCE_PROPERTY]: target }
 +})
 +
-+/** Orca destinations of `[label]: orca://…` definitions, by identifier, for `[words][label]`. */
-+function orcaDefinitions(
++/** Each label's first definition, as CommonMark resolves `[words][label]`; only Orca ones make pills. */
++function firstDefinitions(
 +  node: MarkdownNode,
 +  found = new Map<string, string>()
 +): Map<string, string> {
-+  if (node.type === 'definition' && node.identifier && parseOrcaReference(node.url)) {
++  if (node.type === 'definition' && node.identifier) {
 +    const identifier = node.identifier.toUpperCase()
 +    if (!found.has(identifier)) {
 +      found.set(identifier, node.url ?? '')
 +    }
 +  }
 +  for (const child of node.children ?? []) {
-+    orcaDefinitions(child, found)
++    firstDefinitions(child, found)
 +  }
 +  return found
 +}
@@ -3493,7 +3507,7 @@ index 00000000000..72cc9bfd0c6
 +  return {
 +    remarkPlugins: [
 +      ...items.remarkPlugins,
-+      () => (tree: MarkdownNode) => markReferences(tree, orcaDefinitions(tree))
++      () => (tree: MarkdownNode) => markReferences(tree, firstDefinitions(tree))
 +    ],
 +    sanitizeAttributes: {
 +      span: [...(items.sanitizeAttributes.span ?? []), REFERENCE_PROPERTY]
