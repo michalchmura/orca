@@ -16,6 +16,7 @@ Upstream states are as of 2026-12-20.
 | `orca plugin open` on a server prints a single-use link that opens the plugin's panel in a browser tab on your paired desktop ([details](#server-plugin-panels-on-the-desktop)). | Server | [0003](patches/0003-feat-orcad-open-a-server-plugin-s-panel-in-a-paired-.patch) | [#8](https://github.com/michalchmura/orca/pull/8) | Issues [#52269](https://github.com/stablyai/orca/issues/52269) and [#30852](https://github.com/stablyai/orca/issues/30852), both open |
 | You can answer a bot's Needs you ask with buttons in its chat row, when it has one decision and a single pick. | Mac app | [0004](patches/0004-feat-bots-answer-a-Needs-you-ask-from-its-chat-row.patch) | [#10](https://github.com/michalchmura/orca/pull/10) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open; PR [#74338](https://github.com/stablyai/orca/pull/74338), open |
 | `orca bot avatar --bot <id> --environment <server> --json` prints a bot's avatar: its kind, reference, revision and uploaded image. It only reads, and works with paired servers that run official Orca. | Both | [0005](patches/0005-feat-cli-read-a-bot-s-avatar-with-orca-bot-avatar.patch) | [#20](https://github.com/michalchmura/orca/pull/20) | Issue [#53278](https://github.com/stablyai/orca/issues/53278), open; PR [#75000](https://github.com/stablyai/orca/pull/75000), open |
+| While a workspace or bot of a paired server has the focus, a plugin's sidebar panel shows that server's own copy of the plugin, in Orca's window. Its file editors open in the main area. Plugins opt in; `michalchmura.ensemble` does ([details](#server-plugin-panels-in-the-window)). | Both | [0006](patches/0006-feat-plugins-show-a-paired-server-s-plugin-panel-in-.patch) | [#23](https://github.com/michalchmura/orca/pull/23) | Issue [#52269](https://github.com/stablyai/orca/issues/52269), open |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -227,12 +228,59 @@ The build sets none of upstream's telemetry, diagnostics or release variables, s
 telemetry. The server it deploys to SSH hosts covers Linux x64 and arm64 (glibc 2.28 or newer) and
 the Mac's own architecture. Alpine, older Linux and Windows hosts need the official app.
 
+## Server plugin panels in the window
+
+Patch 0006. It needs a fork build on both sides: the [Mac app](#mac-app) and the server. The plugin
+must be installed on both too: the Mac's copy provides the sidebar tab, the server's copy the page.
+
+When a workspace or bot of a paired server has the focus, the plugin's tab shows the server's panel
+under a line Orca draws: "Running on nq-spark-2". A local workspace shows the Mac's own copy again.
+Moving between workspaces of one server keeps the page and tells it about the new one. A file of
+that server whose editor opts in is edited by the server's copy of the editor, in a normal tab.
+
+| The line says | What you see below it |
+| --- | --- |
+| Running on X, version A. This computer has B. | The server's panel. Versions may differ. |
+| Not connected to X. Trying again… | The page stays, with what you typed, and goes on when X answers. |
+| X does not have this plugin / it is turned off / it has an older version | The Mac's own copy, as without this patch. |
+| The Orca on X cannot show its plugins here | The Mac's own copy. X runs official Orca or a fork build without 0006. |
+
+With the official Mac app nothing changes: use the [browser route](#server-plugin-panels-on-the-desktop).
+
+### Opt a plugin in
+
+Put `<meta name="orca-paired-server" content="1">` in the first 4096 characters of the panel's or
+editor's HTML. It is not a manifest field because official Orca refuses manifests with unknown
+fields. The page must be one self-contained HTML file: other files of the plugin are not served.
+Panels with `ui: "components"` are not supported.
+
+- `<meta name="orca-server" content="nq-spark-2">` is added to the page, so it can tell where it runs.
+- `workspace.readContext` and `workspace.changed` give the server's workspace the Mac shows.
+- The worker's `orca.panels.handle` context has `panel.viewer.workspaceId`, that workspace's id.
+- `editor.open` and `terminal.focus` work from the page and show the server's file or tab in the
+  Mac's window, if the plugin has `workspace:write` on the server.
+
+### How it stays safe
+
+- **Transport:** the paired server's existing authenticated connection (`plugins.pairedFrame.*`).
+  Nothing listens on loopback and there is no link. Only servers you paired are asked, never a
+  teammate's shared agent, and only for a plugin whose local copy opts in.
+- **Page:** it runs in the same isolated guest as local panels: its own process, no network, no
+  permissions, no downloads. Each server and plugin has its own partition, apart from the Mac's copy.
+  The page is kept in memory, and what it stores is cleared at each app start.
+- **Calls:** main routes them by session token. A server's page has no token of the Mac's plugin
+  host, so it can only reach the server's, with the permissions approved there. Methods that need
+  your click (`shell.openExternal`, `files.saveAs`) are refused.
+- **Server side:** the plugin session's token stays on the server. Only the device that opened a
+  page can call through it.
+- **Opening files:** the Mac opens a file only in the workspace of that server you are looking at.
+
 ## Server plugin panels on the desktop
 
-Patch 0003. The desktop app draws panels, custom editors and status items only for plugins
-installed on the desktop itself: its frames load from local files over IPC
-(`orca-plugin-frame://`), and the web client turns plugins off. Putting a server plugin into the
-Mac's sidebar needs more desktop patches (see [What is left](#what-is-left)). This patch uses what the stock desktop already does instead: it forwards a
+Patch 0003, for the official Mac app. The official desktop app draws panels, custom editors and
+status items only for plugins installed on the desktop itself: its frames load from local files over
+IPC (`orca-plugin-frame://`), and the web client turns plugins off. This patch uses what that app
+already does instead: it forwards a
 paired server's loopback ports over the authenticated runtime connection (`network.portForward.v1`)
 and opens a server terminal's `http://127.0.0.1:<port>` links through that forward.
 
@@ -292,11 +340,10 @@ there by itself:
 
 ### What is left
 
-- **Custom editors**: they open files from the desktop's editor, so they still need the desktop
-  app. `orca plugin open --editor` on a fork server refuses with that reason.
-- **Sidebar panels and live status items in the Mac's status bar**: they need desktop patches. The
-  [Mac app](#mac-app) can carry them; nobody has written them. The real fix belongs upstream
-  (#52269, #30852, #37788).
+- **Custom editors**: they open files from the desktop's editor, so `orca plugin open --editor` on a
+  fork server refuses with that reason. The fork's Mac app [shows them](#server-plugin-panels-in-the-window).
+- **A server plugin's status items in the Mac's status bar**: nobody has written that patch. The real
+  fix belongs upstream (#52269, #30852, #37788).
 - **Theme and workspace context**: the tab follows the browser's light or dark preference with
   no Orca design tokens, so panels fall back to their own colours. A panel that reads "the current
   workspace" has none in a tab. Panels built as TSX components (`ui: "components"`) need the
@@ -417,7 +464,8 @@ check `remoteUpdateSupport` in `orca-ide status --json` after switching to a new
 The desktop app on the Mac can stay the official build. Plugin RPC, hooks, events and MCP sync run
 on the server. Manage the server's plugins from the Mac with `orca plugin … --environment <server>`,
 or on the box with `orca-ide plugin …`. A server plugin's panel opens in a browser tab on the Mac
-through the [panel gateway](#server-plugin-panels-on-the-desktop); it does not join the Mac's sidebar (upstream #52269).
+through the [panel gateway](#server-plugin-panels-on-the-desktop). With the fork's Mac app it shows
+[in the sidebar](#server-plugin-panels-in-the-window).
 
 A cleaner long-term setup: give `nq orca install|update` a release-repo option, such as
 `--repo michalchmura/orca`. The fork's asset names and checksum file already match upstream's.
