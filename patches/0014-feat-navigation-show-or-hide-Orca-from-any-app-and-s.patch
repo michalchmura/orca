@@ -1,4 +1,4 @@
-From 3f479a8e8fe6d379e9afe180fa6b1950db5ad341 Mon Sep 17 00:00:00 2001
+From 7d3eac843617194658da50e8838d9ebda736c54c Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -12,7 +12,7 @@ Back/Forward (now also Cmd+[ and Cmd+] on Mac) records workspace screens instead
 tab, the tabs of the other splits, focus, both sidebars and the item open in a bot's panel, plus
 Settings and the other pages. Closed tabs and deleted workspaces are skipped, and a screen passed
 through in under 0.4 s is no step. The last 50 steps are kept in this computer's localStorage as ids,
-so they survive a restart.
+so they survive a restart. Terminal panes get Ctrl+Cmd+[ and Ctrl+Cmd+] in place of the keys taken.
 
 Builds on the ideas of stablyai/orca#7203 (global hotkey) and #58599 (tab switches in history).
 
@@ -51,12 +51,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../slices/ui/workspace-screen-entry.test.ts  | 209 +++++++++++++++++
  .../store/slices/ui/workspace-screen-entry.ts | 135 +++++++++++
  src/shared/keybindings/definitions-core-2.ts  |  25 +-
- src/shared/keybindings/definitions-core-4.ts  |  11 +
- src/shared/keybindings/definitions-support.ts |  13 ++
+ src/shared/keybindings/definitions-core-3.ts  |   4 +-
+ src/shared/keybindings/definitions-core-4.ts  |  15 +-
+ src/shared/keybindings/definitions-support.ts |  26 +++
  src/shared/keybindings/effective.ts           |   2 +
- .../history-shortcut-defaults.test.ts         |  39 ++++
+ .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 38 files changed, 1523 insertions(+), 167 deletions(-)
+ 39 files changed, 1558 insertions(+), 171 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -2265,11 +2266,34 @@ index 8b85b8851b0..60cdec10712 100644
    },
    {
      id: 'tab.newTerminal',
+diff --git a/src/shared/keybindings/definitions-core-3.ts b/src/shared/keybindings/definitions-core-3.ts
+index b57bf29accd..e5a338ce0a2 100644
+--- a/src/shared/keybindings/definitions-core-3.ts
++++ b/src/shared/keybindings/definitions-core-3.ts
+@@ -1,5 +1,5 @@
+ import type { KeybindingDefinition } from './types'
+-import { platformBindings } from './definitions-support'
++import { NEXT_PANE_BINDINGS, platformBindings } from './definitions-support'
+ 
+ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
+   {
+@@ -304,6 +304,6 @@ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
+     group: 'Terminal Panes',
+     scope: 'terminal',
+     searchKeywords: ['shortcut', 'pane', 'focus', 'next'],
+-    defaultBindings: platformBindings(['Mod+BracketRight'])
++    defaultBindings: NEXT_PANE_BINDINGS
+   }
+ ]
 diff --git a/src/shared/keybindings/definitions-core-4.ts b/src/shared/keybindings/definitions-core-4.ts
-index 9b157787c18..a38b148d4e9 100644
+index 9b157787c18..d7bda9f771d 100644
 --- a/src/shared/keybindings/definitions-core-4.ts
 +++ b/src/shared/keybindings/definitions-core-4.ts
-@@ -4,6 +4,17 @@ import { platformBindings } from './definitions-support'
+@@ -1,16 +1,27 @@
+ import type { KeybindingDefinition } from './types'
+-import { platformBindings } from './definitions-support'
++import { PREVIOUS_PANE_BINDINGS, platformBindings } from './definitions-support'
+ 
  const WINDOWS_LINUX_TOGGLE_BINDINGS = ['Mod+Shift+F11', 'Mod+Shift+J']
  
  export const KEYBINDING_DEFINITION_CORE_4: readonly KeybindingDefinition[] = [
@@ -2287,11 +2311,19 @@ index 9b157787c18..a38b148d4e9 100644
    {
      id: 'terminal.focusPreviousPane',
      title: 'Focus previous pane',
+     group: 'Terminal Panes',
+     scope: 'terminal',
+     searchKeywords: ['shortcut', 'pane', 'focus', 'previous'],
+-    defaultBindings: platformBindings(['Mod+BracketLeft'])
++    defaultBindings: PREVIOUS_PANE_BINDINGS
+   },
+   {
+     id: 'terminal.equalizePaneSizes',
 diff --git a/src/shared/keybindings/definitions-support.ts b/src/shared/keybindings/definitions-support.ts
-index fb969cb49da..c7253a152b6 100644
+index fb969cb49da..e282e4f1095 100644
 --- a/src/shared/keybindings/definitions-support.ts
 +++ b/src/shared/keybindings/definitions-support.ts
-@@ -23,3 +23,16 @@ export function isDigitIndexActionId(actionId: KeybindingActionId): boolean {
+@@ -23,3 +23,29 @@ export function isDigitIndexActionId(actionId: KeybindingActionId): boolean {
  export function getKeybindingPlatform(platform: NodeJS.Platform): 'darwin' | 'linux' | 'win32' {
    return platform === 'darwin' ? 'darwin' : platform === 'win32' ? 'win32' : 'linux'
  }
@@ -2308,6 +2340,19 @@ index fb969cb49da..c7253a152b6 100644
 +  linux: ['Mod+Alt+Equal', 'Mod+Alt+ArrowRight'],
 +  win32: ['Mod+Alt+ArrowRight', 'Mod+Alt+Equal']
 +}
++
++// Back/Forward take ⌘[ and ⌘] on Mac; panes keep them for when those are turned off.
++export const PREVIOUS_PANE_BINDINGS: PlatformBindings = {
++  darwin: ['Cmd+Ctrl+BracketLeft', 'Mod+BracketLeft'],
++  linux: ['Mod+BracketLeft'],
++  win32: ['Mod+BracketLeft']
++}
++
++export const NEXT_PANE_BINDINGS: PlatformBindings = {
++  darwin: ['Cmd+Ctrl+BracketRight', 'Mod+BracketRight'],
++  linux: ['Mod+BracketRight'],
++  win32: ['Mod+BracketRight']
++}
 diff --git a/src/shared/keybindings/effective.ts b/src/shared/keybindings/effective.ts
 index 3fea3cce4ef..b26de1af5d2 100644
 --- a/src/shared/keybindings/effective.ts
@@ -2323,13 +2368,15 @@ index 3fea3cce4ef..b26de1af5d2 100644
    'floatingTerminal.toggle': 'beforeBrowserChords',
 diff --git a/src/shared/keybindings/history-shortcut-defaults.test.ts b/src/shared/keybindings/history-shortcut-defaults.test.ts
 new file mode 100644
-index 00000000000..79ea9d14b48
+index 00000000000..4678a6e21fd
 --- /dev/null
 +++ b/src/shared/keybindings/history-shortcut-defaults.test.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,57 @@
 +import { describe, expect, it } from 'vitest'
++import { KEYBINDING_DEFINITIONS } from './definitions'
 +import { getEffectiveKeybindingsForAction } from './effective'
 +import { findKeybindingConflicts } from './formatting'
++import { keybindingMatchesAction } from './matching'
 +import { resolveWindowShortcutAction } from './window-shortcut-policy'
 +
 +const CMD_BRACKET = { type: 'keyDown', key: '[', code: 'BracketLeft', meta: true }
@@ -2347,8 +2394,24 @@ index 00000000000..79ea9d14b48
 +    const off = { 'worktree.history.back': [], 'worktree.history.forward': [] }
 +    expect(resolveWindowShortcutAction(CMD_BRACKET, 'darwin', off)).toBeNull()
 +    expect(getEffectiveKeybindingsForAction('terminal.focusPreviousPane', 'darwin', off)).toEqual([
++      'Cmd+Ctrl+BracketLeft',
 +      'Mod+BracketLeft'
 +    ])
++  })
++
++  it('keeps ⌃⌘[ and ⌃⌘] for terminal panes, which no other action uses', () => {
++    for (const [key, code, action] of [
++      ['[', 'BracketLeft', 'terminal.focusPreviousPane'],
++      [']', 'BracketRight', 'terminal.focusNextPane']
++    ] as const) {
++      const input = { type: 'keyDown', key, code, meta: true, control: true }
++      expect(resolveWindowShortcutAction(input, 'darwin')).toBeNull()
++      expect(
++        KEYBINDING_DEFINITIONS.filter((definition) =>
++          keybindingMatchesAction(definition.id, input, 'darwin')
++        ).map((definition) => definition.id)
++      ).toEqual([action])
++    }
 +  })
 +
 +  it('yields to a key the user already gave to another action', () => {

@@ -489,7 +489,7 @@ on this computer. It holds ids, no titles or chat text.
 
 | Was | Use instead |
 | --- | --- |
-| Focus the previous or next terminal pane | Set another key under **Terminal Panes**, for example Ctrl+Cmd+[ and Ctrl+Cmd+] |
+| Focus the previous or next terminal pane | Ctrl+Cmd+[ and Ctrl+Cmd+], set as the new Mac defaults |
 | Back and forward in a browser tab | The arrows in its toolbar, or set another key under **Browser** |
 | **Back to Items** in a bot's panel | Esc, or set another key under **Bots** |
 | Back on a plugin's page in **Plugins** | Option+Left |
