@@ -12,6 +12,7 @@ import {
   getOptionalStringFlag,
   getRequiredStringFlag
 } from '../arguments/flags'
+import { withRepoListIcons } from './repo-list-icons'
 import { resolveRepoPathArgument } from './repo-path-arguments'
 import { RuntimeClientError } from '../runtime/connection/types'
 import { attachCliErrorData } from '../workspaces/worktree-setup-decision-recovery'
@@ -49,8 +50,12 @@ async function setRepoHidden(
 }
 
 export const REPO_HANDLERS: Record<string, CommandHandler> = {
-  'repo list': async ({ client, json }) => {
-    const result = await client.call<RuntimeRepoList>('repo.list')
+  'repo list': async ({ flags, client, json }) => {
+    const listed = await client.call<RuntimeRepoList>('repo.list')
+    const result =
+      json && flags.has('icons')
+        ? { ...listed, result: await withRepoListIcons(client, listed.result) }
+        : listed
     printResult(result, json, formatRepoList)
   },
   'repo add': async ({ flags, client, cwd, json }) => {

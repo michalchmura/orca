@@ -5,8 +5,13 @@ export const REPO_COMMAND_SPECS: CommandSpec[] = [
   {
     path: ['repo', 'list'],
     summary: 'List repos registered in Orca',
-    usage: 'orca repo list [--json]',
-    allowedFlags: [...GLOBAL_FLAGS]
+    usage: 'orca repo list [--icons] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'icons'],
+    notes: [
+      '--icons with --json adds `icon` to each repo, ready to draw: image (a data URL of at most 64 KiB), emoji, drawing (an SVG in currentColor, with its color) or letters (with their color). A null color is the text color around it.',
+      'A repo has no `icon` when its picture cannot be read, is too large, or its server is too old to send it.'
+    ],
+    examples: ['orca repo list --icons --json']
   },
   {
     path: ['repo', 'add'],
