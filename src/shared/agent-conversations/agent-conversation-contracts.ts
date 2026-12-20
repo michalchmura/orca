@@ -61,11 +61,56 @@ export type AgentReadEntry = AgentReadEntryBody & {
   shortened?: true
 }
 
+export type AgentReadPromptOption = {
+  label: string
+  description?: string
+  /** A mockup or snippet the choice shows. */
+  preview?: string
+  /** Approvals only: what the choice does to this one request; absent when it does neither. */
+  intent?: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
+}
+
+/** What an open prompt shows its reader, to show and never to answer with: it carries no IDs of the
+ *  choices. Every text has dispatch capability tokens masked. */
+export type AgentReadPrompt = {
+  /** The card's heading, such as `Allow Bash?`. */
+  title?: string
+  tool?: string
+  /** The request's own message, such as an MCP server's, or what the agent says the command does. */
+  description?: string
+  /** Why it needs an answer. */
+  reason?: string
+  /** The command or other tool input; JSON when the tool takes several fields. */
+  detail?: string
+  plan?: string
+  url?: string
+  /** The path that needs access. */
+  path?: string
+  /** An approval's choices, in the card's order. */
+  options?: AgentReadPromptOption[]
+  /** A question prompt's questions, each with its own choices. */
+  questions?: {
+    question: string
+    header?: string
+    multiSelect: boolean
+    /** It also takes typed text. */
+    freeText?: true
+    options: AgentReadPromptOption[]
+  }[]
+  /** A text was cut; it then ends in `\u2026`. */
+  shortened?: true
+}
+
+/** A prompt's text limits in UTF-16 units: one text, and all texts of one prompt. */
+export const AGENT_READ_PROMPT_TEXT_MAX = 16_000
+export const AGENT_READ_PROMPT_TOTAL_MAX = 64_000
+
 type AgentReadEntryBody =
   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
   | { kind: 'message'; role: string; text: string; tools?: AgentReadTool[] }
   | ({ kind: 'tool' } & AgentReadTool)
-  | { kind: 'approval' | 'question'; text: string; pending: boolean }
+  /** `prompt`: only while `pending`, and absent from hosts that predate it. */
+  | { kind: 'approval' | 'question'; text: string; pending: boolean; prompt?: AgentReadPrompt }
   | { kind: 'error'; text: string }
 
 export type AgentReadResult = {

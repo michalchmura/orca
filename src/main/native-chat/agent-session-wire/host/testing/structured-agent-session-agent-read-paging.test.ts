@@ -121,3 +121,23 @@ it('never reads what /clear put away, also by an id read before it', async () =>
     chat.host.reads.agentReadPage(SESSION, 10, { before: 'orca:gone' })
   ).rejects.toBeInstanceOf(AgentReadEntryNotFound)
 })
+
+it('shows an open prompt whole and a closed one as its masked line, without a token in either', async () => {
+  const token = `dcap_${'Ab3_'.repeat(8)}`
+  const approval = (state: 'pending' | 'cancelled'): AgentJournalItemBody => ({
+    kind: 'approval',
+    title: `Allow ${token}?`,
+    detail: `echo ${token}`,
+    options: [{ id: 'allow', label: 'Allow', intent: 'allow_once' }],
+    resolution: { state, selectedOptionId: null, resolvedBy: null, resolvedAt: null }
+  })
+  const chat = await chatWith([approval('cancelled'), approval('pending')])
+  const { entries } = await chat.host.reads.agentReadPage(SESSION, 5)
+  const text = 'Allow [dispatch capability redacted]?'
+  expect(entries).toMatchObject([
+    { kind: 'approval', text, pending: false },
+    { text, pending: true, prompt: { title: text, detail: 'echo [dispatch capability redacted]' } }
+  ])
+  expect(entries[0]).not.toHaveProperty('prompt')
+  expect(JSON.stringify(entries)).not.toContain('Ab3_')
+})
