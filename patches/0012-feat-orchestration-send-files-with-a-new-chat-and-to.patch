@@ -1,0 +1,1667 @@
+From cb3aa73d03b725efe7a3411243ae6d0df067b1d6 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 13:47:44 +0000
+Subject: [PATCH] feat(orchestration): send files with a new chat, and to a
+ paired server from a plugin
+
+`orchestration send --to bot:<name> --chat new --file <path>` starts the chat
+with its files: images as images, other files as @path. They are checked and
+stored first, claimed for the chat once it is made, then the mail is stored.
+A send that stores no mail gives its claims back, for --item too, so the
+store's sweep removes the files.
+
+`send --on <server> --no-reply --from <name>` lets a plugin or script with no
+terminal or chat mail a bot there, with files for --item <n> or --chat new.
+The bot is offered no reply, one it writes is refused, and no notice is queued.
+
+A server whose Orca can't take the files or the flag refuses the whole message.
+Before, mail with files to an Orca from before files went without them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../messages/message-send-handler.ts          |  10 +-
+ src/cli/skills/bundled-skill-guides.ts        |   5 +
+ .../references/messaging-and-gates.md         |   5 +
+ src/cli/specs/orchestration-send-flags.ts     |   1 +
+ src/cli/specs/orchestration-send-spec.ts      |   7 +-
+ src/main/bots/bot-item-comment-attachments.ts |  14 +-
+ src/main/bots/bot-request-payload.ts          |  17 +
+ src/main/bots/bot-request-view.ts             |  20 +-
+ .../team-share/mail-files-new-chat.test.ts    | 306 ++++++++++++++++++
+ ...agent-session-attachment-store-registry.ts |  18 +-
+ .../journal-writer-effects.ts                 |  11 +
+ ...uctured-agent-session-attachment-wiring.ts |  21 +-
+ .../peer-mail/peer-mail-delivery.ts           |  17 +-
+ .../mailbox/formatting/message-formatting.ts  |   2 +-
+ .../passed-on-question-reconcile.test.ts      |   3 +-
+ .../federation/peer-mail-bot-delivery.ts      |   3 +-
+ .../messaging/bot-chat-address.ts             |  54 +++-
+ .../messaging/bot-item-mail-files.ts          |  75 ++++-
+ .../orchestration/messaging/bot-recipient.ts  |   5 +-
+ .../messaging/bot-request-conversation.ts     |   2 +
+ .../messaging/bot-request-record.ts           |   8 +-
+ .../messaging/bot-request-send-args.ts        |  16 +-
+ .../messaging/bot-request-send.ts             |  11 +-
+ .../messaging/bot-request-sender-notice.ts    |  11 +-
+ .../messaging/peer-mail-files.ts              |  75 +++--
+ .../messaging/peer-mail-no-reply.ts           |  57 ++++
+ .../messaging/peer-mail-reply.ts              |   8 +
+ .../orchestration/messaging/peer-mail-send.ts |  34 +-
+ .../orchestration/messaging/send-params.ts    |   4 +-
+ .../structured-agent-session-attachments.ts   |  12 +
+ .../agent-session-attachments.ts              |  10 +-
+ src/shared/cli/cli-argument-boundary.ts       |   1 +
+ .../mailbox/background-wake-sender.ts         |  11 +-
+ .../mailbox/orchestration-check-output.ts     |   2 +-
+ .../orchestration-runtime-capabilities.ts     |   5 +
+ .../orchestration-peer-mail-params.ts         |  10 +-
+ .../agent-session-attachment-params.ts        |   3 +-
+ 37 files changed, 743 insertions(+), 131 deletions(-)
+ create mode 100644 src/main/bots/bot-request-payload.ts
+ create mode 100644 src/main/bots/team-share/mail-files-new-chat.test.ts
+ create mode 100644 src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts
+
+diff --git a/src/cli/orchestration/messages/message-send-handler.ts b/src/cli/orchestration/messages/message-send-handler.ts
+index bb4b8f4b190..845201338db 100644
+--- a/src/cli/orchestration/messages/message-send-handler.ts
++++ b/src/cli/orchestration/messages/message-send-handler.ts
+@@ -117,9 +117,12 @@ export const ORCHESTRATION_SEND_HANDLER: Record<string, CommandHandler> = {
+     // Preserve the env handle across remints for older runtimes' lifecycle ownership checks.
+     // A background job's wake keeps its sender name; the host still binds the session it runs as.
+     const declared = getOptionalStringFlag(flags, 'from')
+-    const from = isBackgroundWakeSender(declared)
+-      ? declared
+-      : await resolveOrchestrationTerminalHandle(flags, cwd, client, 'from')
++    const noReply = flags.get('no-reply') === true
++    // A sender that reads no replies is no terminal, so none is guessed for it.
++    const from =
++      isBackgroundWakeSender(declared) || noReply
++        ? declared
++        : await resolveOrchestrationTerminalHandle(flags, cwd, client, 'from')
+     const sendParams = {
+       from,
+       to,
+@@ -129,6 +132,7 @@ export const ORCHESTRATION_SEND_HANDLER: Record<string, CommandHandler> = {
+       ...files,
+       run,
+       on,
++      ...(noReply ? { noReply: true } : {}),
+       onClient,
+       subject: getRequiredStringFlag(flags, 'subject'),
+       body,
+diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
+index 4845c4c89d7..9bcd11287bd 100644
+--- a/src/cli/skills/bundled-skill-guides.ts
++++ b/src/cli/skills/bundled-skill-guides.ts
+@@ -5196,6 +5196,11 @@ const ORCHESTRATION_MESSAGING_AND_GATES_REFERENCE_MARKDOWN = [
+   "from another server needs no flag. See",
+   "[Placement and remote execution](placement-and-remote.md).",
+   "",
++  "`--file <path>` (repeat it) sends files with mail to `bot:<name>`, with",
++  "`--item <n>` or `--chat new`. With `--on` they are read here and copied to that",
++  "server. `--no-reply` with `--on` is only for a plugin or script that reads no",
++  "replies; as an agent, leave it out.",
++  "",
+ ].join('\n')
+ 
+ // oxfmt-ignore
+diff --git a/src/cli/skills/guides/orchestration/references/messaging-and-gates.md b/src/cli/skills/guides/orchestration/references/messaging-and-gates.md
+index 6840971af67..d903dd5017c 100644
+--- a/src/cli/skills/guides/orchestration/references/messaging-and-gates.md
++++ b/src/cli/skills/guides/orchestration/references/messaging-and-gates.md
+@@ -9,3 +9,8 @@ for deliberate fan-out.
+ To reach an agent on a paired server, use `send --on <server>`; a reply to mail
+ from another server needs no flag. See
+ [Placement and remote execution](placement-and-remote.md).
++
++`--file <path>` (repeat it) sends files with mail to `bot:<name>`, with
++`--item <n>` or `--chat new`. With `--on` they are read here and copied to that
++server. `--no-reply` with `--on` is only for a plugin or script that reads no
++replies; as an agent, leave it out.
+diff --git a/src/cli/specs/orchestration-send-flags.ts b/src/cli/specs/orchestration-send-flags.ts
+index 5bb9b92bfff..8b2908a867f 100644
+--- a/src/cli/specs/orchestration-send-flags.ts
++++ b/src/cli/specs/orchestration-send-flags.ts
+@@ -7,6 +7,7 @@ export const ORCHESTRATION_SEND_FLAGS = [
+   'file',
+   'on',
+   'on-client',
++  'no-reply',
+   'run',
+   'from',
+   'subject',
+diff --git a/src/cli/specs/orchestration-send-spec.ts b/src/cli/specs/orchestration-send-spec.ts
+index b47000b54e2..66b0710f61f 100644
+--- a/src/cli/specs/orchestration-send-spec.ts
++++ b/src/cli/specs/orchestration-send-spec.ts
+@@ -10,7 +10,7 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
+   path: ['orchestration', 'send'],
+   summary: 'Send an inter-agent message',
+   usage:
+-    'orca orchestration send --subject <text> [--to <run:id|dispatch:id|bot:name|legacy_handle>] [--interrupt | --delivery <queue|immediate>] [--for <message_id>] [--chat <id|new> | --item <n> [--file <path>]...] [--on <server> | --on-client <computer>] [--run <run_id>] [--from <handle>] [--body <text> | --body-file <path|->] [--type <type>] [--priority <level>] [--thread-id <id>] [--payload <json>] [--task-id <id>] [--dispatch-id <id>] [--outcome <succeeded|failed>] [--files-modified <csv>] [--report-path <path>] [--phase <text>] [--retry-request <id>] [--json]',
++    'orca orchestration send --subject <text> [--to <run:id|dispatch:id|bot:name|legacy_handle>] [--interrupt | --delivery <queue|immediate>] [--for <message_id>] [--chat <id|new> | --item <n>] [--file <path>]... [--on <server> [--no-reply] | --on-client <computer>] [--run <run_id>] [--from <handle>] [--body <text> | --body-file <path|->] [--type <type>] [--priority <level>] [--thread-id <id>] [--payload <json>] [--task-id <id>] [--dispatch-id <id>] [--outcome <succeeded|failed>] [--files-modified <csv>] [--report-path <path>] [--phase <text>] [--retry-request <id>] [--json]',
+   allowedFlags: [...GLOBAL_FLAGS, ...ORCHESTRATION_SEND_FLAGS],
+   identityFlagRoles: { from: 'caller' },
+   repeatableFlags: ['file'],
+@@ -21,7 +21,7 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
+     'Run groups exclude their owning coordinator; send to run:<id> to raise something with yours. Nested coordinators receive group mail in their child Run mailbox; @worktree:<id> includes workspace coordinators. On Windows PowerShell, quote group addresses such as --to "@all" or --to "@worktree:<id>".',
+     "--to bot:<name> (or bot:<id>) mails another bot on this computer with --type handoff (it takes over), --type question (it answers you by mail) or --type status. A bot's status to a bot on this computer (another bot or its own other chat) is recorded on an item instead of delivered, so it wakes no one: the item --item names, else the one linking your worker, else the item request that woke your turn, else your chat's one open item; it is refused, with nothing sent, while the other bot waits on your answer (24 hours after its question or handoff to you, unless the item it is about is closed), so you answer with orchestration reply --id <msg>, which wakes it. A question or handoff can take more than one reply (an acceptance, then the result), and each wakes the asker (an older Orca still delivers it as mail, and the receipt says Sent); `orca bot list` prints each command. It carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner.",
+     'With --to bot:<name>, --chat <id> (from `orca bot chats`) lands it in that chat of the bot instead of its Home Chat, and --chat new starts a new chat on the bot for a handoff or question, titled from --subject. Without --chat it lands in the Home Chat, whoever your turn is for. All three work for your own bot too; only the chat you send from is refused, and nothing is sent.',
+-    "Mail about one of a bot's items goes to the chat that owns it: --item <n> with --to bot:<name> (yours too) lands it there, or in the Home Chat once that chat is gone. --file <path> (repeat it) sends files with it (not with a bot's --type status, which refuses --file), copied to that bot's computer. With --to dispatch:<id> of a worker that has finished, --item <n> starts its follow-up for that item, as worker-start --item does, so its report names the item.",
++    "Mail about one of a bot's items goes to the chat that owns it: --item <n> with --to bot:<name> (yours too) lands it there, or in the Home Chat once that chat is gone. --file <path> (repeat it) sends files with --item <n> or --chat new (not with a bot's --type status, which refuses --file), copied to that bot's computer. With --to dispatch:<id> of a worker that has finished, --item <n> starts its follow-up for that item, as worker-start --item does, so its report names the item.",
+     "worker_done is an exact-Dispatch signal and cannot target groups; omit --to to use the Dispatch's Run mailbox. worker_done requires --outcome succeeded or --outcome failed. failed means only that the worker could not finish (e.g. no access to the repo); finished work is succeeded even when results are bad (e.g. tests found bugs), with the problems listed in the body.",
+     'From a worker, an omitted recipient defaults to its coordinator, also after it finished; mail sent after finishing, worker_done included, leaves the finished task unchanged.',
+     'Use --to dispatch:<id> for attempt-specific coordinator guidance; Orca durably relays it to a connected worker server.',
+@@ -32,7 +32,8 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
+     'Prefer --task-id/--dispatch-id/etc. over raw --payload JSON in worker commands; PowerShell strips JSON quotes easily.',
+     AGENT_MAIL_QUOTING_RULE,
+     'For a long or multi-line body, write it to a file and pass --body-file <path> (or - for stdin); the CLI reads it on this computer, so no shell quoting applies.',
+-    '--on <server> mails a terminal, chat agent or bot on a paired server (--to term_…, orca_session_id:… or bot:<name>). Your own Orca carries it, and replies come back to your own check. From an agent, --environment runs the command on that server and delivers no mail.',
++    '--on <server> mails a terminal, chat agent or bot on a paired server (--to term_…, orca_session_id:… or bot:<name>). Your own Orca carries it, and replies come back to your own check. From an agent, --environment runs the command on that server and delivers no mail. --file paths are read on this computer with --on, and on that server with --environment. A server whose Orca is too old for the files refuses the whole message.',
++    '--no-reply, with --on <server> --to bot:<name> --from <name>, is for a plugin or script that has no terminal or chat here and reads no replies: it takes --type handoff or status, and the bot is offered no reply.',
+     "--on-client <computer> mails a bot on a computer paired to this Orca (--to bot:<id>), as `orca bot list` or its mention in your chat names it; its reply comes back to your own check. Until that computer's owner turns on always-allow (Settings → Bots → Messages from other computers there), each send asks the owner. The send fails at once if Orca cannot identify that computer."
+   ]
+ }
+diff --git a/src/main/bots/bot-item-comment-attachments.ts b/src/main/bots/bot-item-comment-attachments.ts
+index 1393cd6cc9b..73351b13bfb 100644
+--- a/src/main/bots/bot-item-comment-attachments.ts
++++ b/src/main/bots/bot-item-comment-attachments.ts
+@@ -37,8 +37,9 @@ export type BotItemCommentAttachmentDeps = {
+    *  the store holds every comment image. A paired client names store paths only. */
+   local: boolean
+   claim: AgentSessionAttachmentClaimer | null
+-  /** The item's chat's live session and title; null when that chat is gone. */
+-  chat: () => Promise<{ sessionId: string; title: string | null } | null>
++  /** The item's chat's live session and title; null when that chat is gone. 'later': the chat isn't
++   *  made yet, so the uploads are claimed by `claimFor` once it is. */
++  chat: 'later' | (() => Promise<{ sessionId: string; title: string | null } | null>)
+ }
+ 
+ export type BotItemCommentAttached = {
+@@ -46,6 +47,8 @@ export type BotItemCommentAttached = {
+   images: BotItemCommentImage[]
+   /** The uploads claimed for the item's chat, when the comment names any. */
+   claimed?: AdmittedCommentClaim
++  /** With `chat: 'later'`, when the text or images name any upload: claims them for that chat. */
++  claimFor?: (sessionId: string) => Promise<void>
+ }
+ 
+ /** The comment's text and images, named and sized on this host, once each upload it names is claimed
+@@ -95,6 +98,13 @@ export async function admitBotItemCommentAttachments(
+   if (uploadIds.size === 0) {
+     return { text, images }
+   }
++  if (deps.chat === 'later') {
++    return {
++      text,
++      images,
++      claimFor: (sessionId) => claimBotItemCommentAttachments(deps.claim, sessionId, body)
++    }
++  }
+   const chat = await deps.chat()
+   if (!chat) {
+     throw refused(botFailure('commentChatDeleted'))
+diff --git a/src/main/bots/bot-request-payload.ts b/src/main/bots/bot-request-payload.ts
+new file mode 100644
+index 00000000000..e2df294aa76
+--- /dev/null
++++ b/src/main/bots/bot-request-payload.ts
+@@ -0,0 +1,17 @@
++import { botRequestView, type BotRequestRecord } from './bot-request-view'
++
++/** A bot request's mail payload: its view, and any store images the receiving chat claims
++ *  (`send --file`), delivered as that chat's image blocks. */
++export function botRequestPayload(
++  record: BotRequestRecord,
++  messageId: string,
++  from: string,
++  images: readonly string[] = [],
++  questionLinked = false
++): string {
++  return JSON.stringify({
++    botRequest: botRequestView(record, messageId, from, questionLinked),
++    ...(images.length > 0 ? { images } : {}),
++    ...(record.noReply ? { noReply: true } : {})
++  })
++}
+diff --git a/src/main/bots/bot-request-view.ts b/src/main/bots/bot-request-view.ts
+index 990342f1d73..7b4405a635e 100644
+--- a/src/main/bots/bot-request-view.ts
++++ b/src/main/bots/bot-request-view.ts
+@@ -36,6 +36,8 @@ export type BotRequestRecord = {
+   /** The asking chat has no card for it (a paired computer's `send --on` leaves none), so its
+    *  sender passes the answer on. */
+   cardless?: true
++  /** Its sender is a plugin or script that reads no replies, so nothing goes back to it. */
++  noReply?: true
+   toBotId: string
+   toBotName: string
+   purpose: BotRequestPurpose
+@@ -223,6 +225,9 @@ export function botRequestView(
+       ? 'handoff: the job is yours now'
+       : 'question: answer it; the job stays theirs'
+   const base = { from: sender, for: askers, ...originLine(record), kind }
++  if (record.noReply) {
++    return { ...base, answer: `none: ${sender} reads no replies, so finish the job in this chat` }
++  }
+   const ref = questionLinked ? null : botRequestAnswerRef(record)
+   if (ref) {
+     return {
+@@ -358,18 +363,3 @@ export function botRequestUnansweredText(
+     ? `${what}, so do it yourself or tell ${record.fromBotName} that ${bot} couldn't take it.`
+     : `${what}, so do it yourself or tell ${askersOf(record)} that ${bot} couldn't take it.`
+ }
+-
+-/** A bot request's mail payload: its view, and any store images claimed for the receiving chat
+- *  (`send --item --file`), delivered as that chat's image blocks. */
+-export function botRequestPayload(
+-  record: BotRequestRecord,
+-  messageId: string,
+-  from: string,
+-  images: readonly string[] = [],
+-  questionLinked = false
+-): string {
+-  return JSON.stringify({
+-    botRequest: botRequestView(record, messageId, from, questionLinked),
+-    ...(images.length > 0 ? { images } : {})
+-  })
+-}
+diff --git a/src/main/bots/team-share/mail-files-new-chat.test.ts b/src/main/bots/team-share/mail-files-new-chat.test.ts
+new file mode 100644
+index 00000000000..f0a215957b3
+--- /dev/null
++++ b/src/main/bots/team-share/mail-files-new-chat.test.ts
+@@ -0,0 +1,306 @@
++// `send --file` into a chat made for the mail, and from a plugin that reads no replies to a bot on a
++// paired server: the sender's own Orca uploads its files there, and the bot gets images as images.
++import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { dirname, join } from 'node:path'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++import {
++  ORCHESTRATION_CONTRACT_VERSION,
++  ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY,
++  ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY
++} from '../../../shared/orchestration/orchestration-runtime-capabilities'
++import type { RuntimeRpcResponse } from '../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
++import { ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES } from '../../../shared/remote-runtime/protocol/electron-remote-runtime-client-capabilities'
++import { remoteRuntimeClientCapabilities } from '../../../shared/remote-runtime/remote-runtime-client-capabilities'
++import { journalDomainDatabasePath } from '../../native-chat/agent-session-journal/database/journal-host-database'
++import { getAgentSessionAttachmentStore } from '../../native-chat/agent-session-attachments/agent-session-attachment-store-registry'
++import { OrcaRuntimeService } from '../../runtime/orca-runtime'
++import type { MessageRow } from '../../runtime/orchestration/db/orchestration-records'
++import { OrchestrationDb } from '../../runtime/orchestration/db/orchestration-db'
++import type { OrchestrationEnvironmentTransport } from '../../runtime/orchestration/federation/environment-transport'
++import { formatMessageBanner } from '../../runtime/orchestration/mailbox/formatting/message-formatting'
++import { botItemMailImageBlocks } from '../../runtime/orchestration/mailbox/structured-mail/bot-item-mail-images'
++import { RpcDispatcher } from '../../runtime/rpc/dispatcher'
++import { DEFAULT_RPC_DISPATCH_CONFIG } from '../../runtime/rpc/methods/eager-rpc-method-registry'
++import { tellSender } from '../../runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice'
++import Database from '../../sqlite/sync-database'
++import { bot } from './home-worker-start.test-support'
++import { O, rig, settleTeammateRig, stubUserData } from './teammate-tabs.test-support'
++
++type Reply = {
++  ok: boolean
++  result?: { message: { id: string } }
++  error?: { code: string; message: string }
++}
++
++describe('files sent with mail that opens a new chat, or to a paired server', () => {
++  let r: Awaited<ReturnType<typeof rig>>
++  let dir: string
++  let shot: string
++  let notes: string
++  let home: OrcaRuntimeService
++  let homeDb: OrchestrationDb
++  let capabilities: (all: string[]) => string[]
++  let methodsCalled: string[]
++  /** The server does the work, and its answer is lost on the way. */
++  let loseAnswer: boolean
++  let requests = 0
++
++  beforeEach(async () => {
++    r = await rig()
++    stubUserData()
++    vi.spyOn(r.runtime.bots, 'enabled').mockReturnValue(true)
++    dir = mkdtempSync(join(tmpdir(), 'orca-mail-files-'))
++    shot = join(dir, 'shot.png')
++    notes = join(dir, 'notes.txt')
++    writeFileSync(shot, 'png bytes')
++    writeFileSync(notes, 'some notes')
++    capabilities = (all) => all
++    methodsCalled = []
++    loseAnswer = false
++    const onServer = new RpcDispatcher({ runtime: r.runtime, ...DEFAULT_RPC_DISPATCH_CONFIG })
++    const transport: OrchestrationEnvironmentTransport = {
++      resolve: () => ({
++        environmentId: 'env_b',
++        name: 'devB',
++        peerFingerprint: 'fingerprint_b',
++        homePeerFingerprint: 'fingerprint_a'
++      }),
++      hasEnvironment: () => true,
++      call: async (_selector, method, params) => {
++        methodsCalled.push(method)
++        if (method === 'status.get') {
++          const status = r.runtime.getStatus()
++          return {
++            id: 'status',
++            ok: true,
++            result: { ...status, capabilities: capabilities(status.capabilities ?? []) },
++            _meta: { runtimeId: r.runtime.getRuntimeId() }
++          }
++        }
++        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the dispatcher answers with this envelope.
++        const answer = (await onServer.dispatch(
++          {
++            id: `from_home_${method}`,
++            authToken: 'device-token',
++            method,
++            params,
++            orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION
++          },
++          {
++            authenticatedCallerFingerprint: 'fingerprint_a',
++            pairedDeviceId: 'owner-desk',
++            connectionId: 'socket-home',
++            clientKind: 'runtime',
++            clientCapabilities: remoteRuntimeClientCapabilities(
++              ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES
++            )
++          }
++        )) as RuntimeRpcResponse<unknown>
++        if (method === 'orchestration.peerMailDeliver' && loseAnswer) {
++          loseAnswer = false
++          throw new Error('connection lost')
++        }
++        return answer
++      }
++    }
++    homeDb = new OrchestrationDb(join(dir, 'home.db'))
++    home = new OrcaRuntimeService(null, undefined, { orchestrationEnvironmentTransport: transport })
++    vi.spyOn(home, 'readMachineName').mockReturnValue('Desk')
++    vi.spyOn(home, 'getLiveTerminalPaneKey').mockReturnValue(null)
++    home.setOrchestrationDb(homeDb)
++  })
++
++  afterEach(async () => {
++    home.stopOrchestrationFederationRelay()
++    homeDb.close()
++    rmSync(dir, { recursive: true, force: true })
++    await settleTeammateRig()
++  })
++
++  async function send(
++    runtime: OrcaRuntimeService,
++    params: Record<string, unknown> & { request?: string },
++    method = 'orchestration.send'
++  ): Promise<Reply> {
++    requests += 1
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the tests read only these envelope fields.
++    return (await new RpcDispatcher({ runtime, ...DEFAULT_RPC_DISPATCH_CONFIG }).dispatch({
++      id: `${method}_${requests}`,
++      authToken: 'local',
++      orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION,
++      orchestrationRequestId: `request_${params.request ?? requests}`,
++      method,
++      params: Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'request'))
++    })) as Reply
++  }
++
++  const mail = (extra: Record<string, unknown>) => ({
++    from: 'plugin:board',
++    to: `bot:${bot(r).name}`,
++    type: 'handoff',
++    subject: 'Look at this',
++    body: 'What is wrong here?',
++    files: [shot, notes],
++    ...extra
++  })
++  const toServer = (extra: Record<string, unknown>) => mail({ on: 'devB', noReply: true, ...extra })
++
++  /** Mail stored for any of the bot's chats. */
++  const stored = (): MessageRow[] =>
++    r.runtime
++      .getOrchestrationDb()
++      .getInbox(50)
++      .filter((message) => message.subject === 'Look at this')
++
++  function claims(): string[] {
++    const db = new Database(
++      journalDomainDatabasePath(dirname(getAgentSessionAttachmentStore()!.rootDir)),
++      {
++        readonly: true
++      }
++    )
++    try {
++      return db
++        .prepare('SELECT session_id FROM agent_session_attachment_claims')
++        .all()
++        .map((row) => String(Object(row).session_id))
++    } finally {
++      db.close()
++    }
++  }
++
++  /** The one message arrived whole: image as an image, the other file by path, both the chat's. */
++  function expectWhole(chat: string): MessageRow {
++    const [message, ...more] = stored()
++    expect(more).toEqual([])
++    expect(message!.to_handle).toBe(`orca_session_id:${chat}`)
++    const storeRoot = getAgentSessionAttachmentStore()!.rootDir
++    expect(botItemMailImageBlocks(message!)).toEqual([
++      { type: 'image-ref', path: expect.stringMatching(new RegExp(`^${storeRoot}.*shot\\.png$`)) }
++    ])
++    expect(message!.body).toMatch(/^What is wrong here\?\n\n@.*notes\.txt$/)
++    expect(claims()).toEqual([chat, chat])
++    return message!
++  }
++
++  it('sends files with --chat new into the chat it starts', async () => {
++    const before = await r.hostChats()
++
++    expect(await send(r.runtime, mail({ chat: 'new' }))).toMatchObject({ ok: true })
++
++    const chat = (await r.hostChats()).find((id) => !before.includes(id))
++    expectWhole(chat!)
++  })
++
++  it('leaves no message, chat tab or claimed file when storing the mail fails', async () => {
++    const before = await r.hostChats()
++    vi.spyOn(r.runtime.getOrchestrationDb(), 'admitReservedBotRequest').mockImplementation(() => {
++      expect(claims()).toHaveLength(2)
++      throw new Error('disk full')
++    })
++
++    expect(await send(r.runtime, mail({ chat: 'new' }))).toMatchObject({ ok: false })
++
++    expect(stored()).toEqual([])
++    expect(claims()).toEqual([])
++    expect(await r.hostChats()).toEqual(before)
++  })
++
++  it('carries them from a sender with no terminal to a new chat on a paired server, once', async () => {
++    const before = await r.hostChats()
++    const params = { ...toServer({ chat: 'new' }), request: 'same' }
++
++    loseAnswer = true
++    expect(await send(home, params)).toMatchObject({ ok: false })
++    const again = await send(home, params)
++    expect(again, JSON.stringify(again)).toMatchObject({ ok: true })
++    expect(await send(home, params)).toMatchObject({
++      ok: true,
++      result: { message: again.result!.message }
++    })
++
++    const opened = (await r.hostChats()).filter((id) => !before.includes(id))
++    expect(opened).toHaveLength(1)
++    const message = expectWhole(opened[0]!)
++    expect(message.id).toBe(again.result!.message.id)
++    // The bot is offered no reply, one it writes is refused, and its turn's end queues no notice.
++    expect(message.from_handle).toBe('plugin:board on Desk')
++    expect(formatMessageBanner(message)).not.toContain('orchestration reply')
++    expect(
++      await send(r.runtime, { id: message.id, body: 'Done' }, 'orchestration.reply')
++    ).toMatchObject({ ok: false, error: { message: expect.stringContaining('reads no replies') } })
++    const db = r.runtime.getOrchestrationDb()
++    expect(tellSender(r.runtime, db, message, 'unanswered', 'ended')).toBe(true)
++    expect(db.getBotRequestOutcome(message.id)).not.toBeNull()
++    expect(db.listPeerConversationIdsWithPendingReplies('fingerprint_a')).toEqual([])
++  })
++
++  it("carries them to an item's chat there, and gives them back when that bot refuses", async () => {
++    const items = r.runtime.botItems.store()
++    const { uid } = await items.add(
++      {
++        ownerBotId: bot(r).id,
++        chatId: O,
++        source: { kind: 'chat', title: null },
++        title: 'Fix the page',
++        status: 'working',
++        links: []
++      },
++      { kind: 'bot', botId: bot(r).id, chatId: O }
++    )
++    const admit = vi.spyOn(r.runtime.getOrchestrationDb(), 'admitBotRequest')
++    admit.mockImplementationOnce(() => {
++      expect(claims()).toHaveLength(2)
++      throw new Error('disk full')
++    })
++
++    expect(await send(home, toServer({ item: uid }))).toMatchObject({ ok: false })
++    expect(stored()).toEqual([])
++    expect(claims()).toEqual([])
++
++    const again = await send(home, toServer({ item: uid }))
++    expect(again, JSON.stringify(again)).toMatchObject({ ok: true })
++    expectWhole(stored()[0]!.to_handle.slice('orca_session_id:'.length))
++    r.runtime.botItems.dispose()
++  })
++
++  it.each([
++    ['a new chat', { chat: 'new' }, ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY],
++    [
++      'an item, from an agent',
++      { item: '1', noReply: undefined, from: 'term_a' },
++      ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY
++    ],
++    [
++      'no files but no replies',
++      { files: undefined },
++      ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY
++    ]
++  ])('refuses a server too old for %s, sending no text', async (_name, extra, missing) => {
++    capabilities = (all) => all.filter((capability) => capability !== missing)
++    if ('from' in extra) {
++      vi.spyOn(home, 'getLiveTerminalPaneKey').mockReturnValue('tab_a:pane')
++    }
++
++    expect(await send(home, toServer(extra))).toMatchObject({
++      ok: false,
++      error: { code: 'server_mail_unsupported', message: expect.stringContaining('Update Orca') }
++    })
++    expect(methodsCalled).toEqual(['status.get'])
++    expect(stored()).toEqual([])
++  })
++
++  it.each([
++    ['without --no-reply', { noReply: undefined }, 'needs a terminal or chat agent'],
++    ['for a question', { type: 'question' }, 'waits for an answer'],
++    ['without a name', { from: undefined }, '--from <name>'],
++    ['from this computer to itself', { on: undefined }, '--on <server>']
++  ])('refuses a sender with no terminal %s', async (_name, extra, reason) => {
++    expect(await send(home, toServer({ chat: 'new', ...extra }))).toMatchObject({
++      ok: false,
++      error: { message: expect.stringContaining(reason) }
++    })
++    expect(methodsCalled).not.toContain('agentSessionAttachment.uploadStart')
++  })
++})
+diff --git a/src/main/native-chat/agent-session-attachments/agent-session-attachment-store-registry.ts b/src/main/native-chat/agent-session-attachments/agent-session-attachment-store-registry.ts
+index 423a209efaf..a4f97c45268 100644
+--- a/src/main/native-chat/agent-session-attachments/agent-session-attachment-store-registry.ts
++++ b/src/main/native-chat/agent-session-attachments/agent-session-attachment-store-registry.ts
+@@ -4,21 +4,31 @@ import type { AgentJournalMessageItem } from '../../../shared/agent-session/jour
+ import type { AgentSessionAttachmentStore } from './agent-session-attachment-store'
+ 
+ /** Requires every store upload `body` references and claims it for `sessionId`, through the journal
+- *  writer that owns claims and sweeps; throws `AgentSessionAttachmentExpiredError` for a gone one. */
++ *  writer that owns claims and sweeps; throws `AgentSessionAttachmentExpiredError` for a gone one.
++ *  Resolves to the uploads it newly claimed for that chat, where the claimer reports them. */
+ export type AgentSessionAttachmentClaimer = (
+   sessionId: string,
+   body: AgentJournalMessageItem
++) => Promise<readonly string[] | void>
++
++/** Gives back claims a send took for a chat and then stored no message for, so the sweep removes the files. */
++export type AgentSessionAttachmentReleaser = (
++  sessionId: string,
++  uploadIds: readonly string[]
+ ) => Promise<void>
+ 
+ let installedStore: AgentSessionAttachmentStore | null = null
+ let installedClaimer: AgentSessionAttachmentClaimer | null = null
++let installedReleaser: AgentSessionAttachmentReleaser | null = null
+ 
+ export function setAgentSessionAttachmentStore(
+   store: AgentSessionAttachmentStore | null,
+-  claimer: AgentSessionAttachmentClaimer | null = null
++  claimer: AgentSessionAttachmentClaimer | null = null,
++  releaser: AgentSessionAttachmentReleaser | null = null
+ ): void {
+   installedStore = store
+   installedClaimer = store ? claimer : null
++  installedReleaser = store ? releaser : null
+ }
+ 
+ export function getAgentSessionAttachmentStore(): AgentSessionAttachmentStore | null {
+@@ -29,6 +39,10 @@ export function getAgentSessionAttachmentClaimer(): AgentSessionAttachmentClaime
+   return installedClaimer
+ }
+ 
++export function getAgentSessionAttachmentReleaser(): AgentSessionAttachmentReleaser | null {
++  return installedReleaser
++}
++
+ const uploadRemovalListeners = new Set<(uploadDir: string) => void>()
+ 
+ /** Notify removal attempts, including failures, so drafts recheck earlier preview availability. */
+diff --git a/src/main/native-chat/agent-session-journal/journal-writer-effects.ts b/src/main/native-chat/agent-session-journal/journal-writer-effects.ts
+index 7d3c50c4570..f22095fe53c 100644
+--- a/src/main/native-chat/agent-session-journal/journal-writer-effects.ts
++++ b/src/main/native-chat/agent-session-journal/journal-writer-effects.ts
+@@ -64,6 +64,8 @@ export type JournalWriterEffect =
+       row?: JournalReceiptRowBinding
+     }
+   | { kind: 'claim'; claim: Omit<AgentSessionAttachmentClaim, 'stateDirectory'> }
++  /** Gives back what a send claimed, when it stored no message. */
++  | { kind: 'release-claims'; sessionId: string; uploadIds: readonly string[] }
+   | { kind: 'queue-delete'; sessionId: string; messageIds: readonly string[] }
+   | {
+       kind: 'sweep'
+@@ -128,6 +130,15 @@ export function applyJournalWriterEffect(
+     }
+     case 'claim':
+       return claimAgentSessionAttachmentsInTransaction(db, { ...effect.claim, stateDirectory })
++    case 'release-claims': {
++      const release = db.prepare(
++        'DELETE FROM agent_session_attachment_claims WHERE upload_id=? AND session_id=?'
++      )
++      for (const uploadId of effect.uploadIds) {
++        release.run(uploadId, effect.sessionId)
++      }
++      return null
++    }
+     case 'queue-delete': {
+       const remove = db.prepare('DELETE FROM queued_messages WHERE session_id=? AND message_id=?')
+       for (const messageId of effect.messageIds) {
+diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts b/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts
+index 57fe6e14afc..86bb24c92d3 100644
+--- a/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts
++++ b/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts
+@@ -50,14 +50,25 @@ export function installAgentSessionAttachments(deps: {
+       return read.kind === 'attachment-sessions' ? read.sessionIds : []
+     }
+   })
+-  setAgentSessionAttachmentStore(attachments, async (sessionId, body) => {
++  const assertWritable = () => {
+     if (deps.journalDatabase.readOnly || deps.journalDatabase.isClosed) {
+       throw new Error('Chat attachments cannot be claimed on this host now')
+     }
+-    await deps.journalDatabase.effects([
+-      { kind: 'claim', claim: { sessionId, body, required: true, now: Date.now() } }
+-    ])
+-  })
++  }
++  setAgentSessionAttachmentStore(
++    attachments,
++    async (sessionId, body) => {
++      assertWritable()
++      const [claimed] = await deps.journalDatabase.effects([
++        { kind: 'claim', claim: { sessionId, body, required: true, now: Date.now() } }
++      ])
++      return claimed && typeof claimed === 'object' && 'inserted' in claimed ? claimed.inserted : []
++    },
++    async (sessionId, uploadIds) => {
++      assertWritable()
++      await deps.journalDatabase.effects([{ kind: 'release-claims', sessionId, uploadIds }])
++    }
++  )
+   const retainedUploadIds = deps.retainedUploadIds
+   sweeper = startAgentSessionAttachmentSweeps(
+     attachments,
+diff --git a/src/main/runtime/orchestration/federation/peer-mail/peer-mail-delivery.ts b/src/main/runtime/orchestration/federation/peer-mail/peer-mail-delivery.ts
+index b68db084074..b818286fd83 100644
+--- a/src/main/runtime/orchestration/federation/peer-mail/peer-mail-delivery.ts
++++ b/src/main/runtime/orchestration/federation/peer-mail/peer-mail-delivery.ts
+@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
+ import {
+   ORCHESTRATION_PEER_BOT_MAIL_RUNTIME_CAPABILITY,
+   ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY,
++  ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY,
+   ORCHESTRATION_PEER_MAIL_RUNTIME_CAPABILITY,
+   ORCHESTRATION_PEER_MAIL_TYPES_RUNTIME_CAPABILITY,
+   ORCHESTRATION_TEAMMATE_PEER_MAIL_RUNTIME_CAPABILITY
+@@ -106,7 +107,7 @@ export async function requirePeerMailServer(
+   selector: string,
+   toBot = false,
+   type?: z.infer<typeof PeerMailMessageType>
+-): Promise<OrchestrationWorkerServer & { takesFiles: boolean }> {
++): Promise<OrchestrationWorkerServer & { takesFiles: boolean; takesNewChatFiles: boolean }> {
+   const server = await runtime.resolveOrchestrationWorkerServer(selector)
+   const status = RuntimeStatusCapabilities.safeParse(
+     await runtime.callOrchestrationWorkerServer(
+@@ -161,9 +162,13 @@ export async function requirePeerMailServer(
+       { ...NOTHING_SENT, server: server.name }
+     )
+   }
+-  const takesFiles =
+-    status.data.capabilities?.includes(ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY) === true
+-  return { ...server, takesFiles }
++  const has = (capability: string): boolean =>
++    status.data.capabilities?.includes(capability) === true
++  return {
++    ...server,
++    takesFiles: has(ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY),
++    takesNewChatFiles: has(ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY)
++  }
+ }
+ 
+ /** The pairing credential the server knows this Orca by; a re-pair starts new conversations under it. */
+@@ -193,6 +198,7 @@ export async function deliverPeerMail(
+     attachments?: readonly string[]
+     sender: PeerMailSender
+     askers?: readonly BotRequestAsker[]
++    noReply?: true
+   }
+ ): Promise<z.infer<typeof PeerMailDeliveryHeld>[]> {
+   const result = await runtime.callOrchestrationWorkerServer(
+@@ -214,7 +220,8 @@ export async function deliverPeerMail(
+       ...(message.item ? { item: message.item } : {}),
+       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+       sender: message.sender,
+-      ...(message.askers ? { askers: message.askers } : {})
++      ...(message.askers ? { askers: message.askers } : {}),
++      ...(message.noReply ? { noReply: true } : {})
+     },
+     DELIVER_TIMEOUT_MS,
+     undefined,
+diff --git a/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts b/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
+index 9983e1acc0c..9bac64dc7e2 100644
+--- a/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
++++ b/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
+@@ -172,7 +172,7 @@ export function formatMessageBannerWithContent(
+ 
+   if (authority === 'current' && options.followUp) {
+     lines.push(`[${formatReportFollowUpLine(options.followUp, options.cliCommand ?? 'orca')}]`)
+-  } else if (authority === 'current' && offersReplyHint(msg.from_handle)) {
++  } else if (authority === 'current' && offersReplyHint(msg.from_handle, msg.payload)) {
+     const explicitFrom =
+       msg.to_handle.startsWith('run:') || msg.to_handle.startsWith('dispatch:')
+         ? ''
+diff --git a/src/main/runtime/orchestration/mailbox/questions/passed-on-question-reconcile.test.ts b/src/main/runtime/orchestration/mailbox/questions/passed-on-question-reconcile.test.ts
+index a824562bf6e..2bd036911f0 100644
+--- a/src/main/runtime/orchestration/mailbox/questions/passed-on-question-reconcile.test.ts
++++ b/src/main/runtime/orchestration/mailbox/questions/passed-on-question-reconcile.test.ts
+@@ -14,7 +14,8 @@ import type { QuestionPartyReads } from './question-party-facts'
+ import { botQuestionNotices } from '../../../rpc/methods/orchestration/messaging/bot-question-notices'
+ import { answersRequest } from '../../../rpc/methods/orchestration/messaging/bot-request-record'
+ import { botAnswerPayload } from '../../../rpc/methods/orchestration/messaging/bot-request-outcome'
+-import { botRequestPayload, type BotRequestRecord } from '../../../../bots/bot-request-view'
++import type { BotRequestRecord } from '../../../../bots/bot-request-view'
++import { botRequestPayload } from '../../../../bots/bot-request-payload'
+ import { formatMessageBanner } from '../formatting/message-formatting'
+ 
+ const ASKER_SESSION = testOrcaSessionId('00000000-0000-4000-8000-000000000201')
+diff --git a/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts b/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts
+index 9ba9c728c5d..66f750e5858 100644
+--- a/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts
++++ b/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts
+@@ -106,7 +106,8 @@ export async function deliverPeerMailToBot(
+               ''),
+           botName: agentMessageSenderName(params.sender?.bot?.name),
+           // `send --on` leaves the asking chat no card, unlike `send --on-client`, whose ask is pulled.
+-          ...(pulled ? {} : { cardless: true })
++          ...(pulled ? {} : { cardless: true }),
++          ...(params.noReply ? { noReply: true } : {})
+         },
+         // Its reply and any notice go back over this conversation, linked before the bot is woken.
+         onAdmitted: link
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
+index 22b6b809ea6..3664cf66f59 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
+@@ -61,25 +61,49 @@ export async function routeBotMail(
+   const chat = input.homeOnceClosed
+     ? await chatUnlessClosed(context.runtime, input.to, rawChat)
+     : rawChat
+-  const mail = await withItemMailFiles(context.runtime, input, chat)
+   const newChat = chat === BOT_NEW_CHAT
+-  let to = mail.to
+   if (newChat) {
+-    assertNewChatAddress(to, mail.params.type)
+-  } else if (chat) {
+-    to = await botChatAddress(context.runtime, to, chat)
++    assertNewChatAddress(input.to, input.params.type)
++  }
++  const mail = await withItemMailFiles(context.runtime, input, chat, newChat)
++  let to = mail.to
++  let stored = false
++  let toBot: Awaited<ReturnType<typeof sendToBot>> | false
++  try {
++    if (chat && !newChat) {
++      to = await botChatAddress(context.runtime, to, chat)
++    }
++    // Checked first so other mail keeps sending without a pause before it is stored.
++    toBot =
++      mayReachBot(context.runtime, to, mail.sender) &&
++      (await sendToBot(context, {
++        ...mail,
++        to,
++        newChat,
++        chatPicked: mail.params.item !== undefined,
++        pairedDevice: !!context.pairedDeviceId,
++        onAdmitted: () => {
++          input.onAdmitted?.()
++          stored = true
++        }
++      }))
++    if (!toBot && mail.claimFiles) {
++      throw new OrchestrationError(
++        'invalid_argument',
++        '--file with --chat new goes to a new chat of a bot, which this mail would not open. Nothing was sent.'
++      )
++    }
++  } catch (error) {
++    if (!stored) {
++      await mail.releaseFiles?.()
++    }
++    throw error
+   }
+-  // Checked first so other mail keeps sending without a pause before it is stored.
+-  const toBot =
+-    mayReachBot(context.runtime, to, mail.sender) &&
+-    (await sendToBot(context, {
+-      ...mail,
+-      to,
+-      newChat,
+-      chatPicked: mail.params.item !== undefined,
+-      pairedDevice: !!context.pairedDeviceId
+-    }))
+   if (toBot) {
++    // The bot already has this request, so this copy of its files goes with no message.
++    if (!stored) {
++      await mail.releaseFiles?.()
++    }
+     return { receipt: toBot.receipt }
+   }
+   // Ordinary mail takes no image blocks: its admitted files all go in its body.
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-item-mail-files.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-item-mail-files.ts
+index c9abd1abcdc..ba1358281b5 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-item-mail-files.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-item-mail-files.ts
+@@ -1,5 +1,5 @@
+-// `send --to bot:<name> --item <n> --file`: files sent with mail about an item, admitted as its comments'
+-// are into the chat the mail goes to (the item's, or Home). Images go with the mail as the chat's image
++// `send --to bot:<name> --file` with `--item <n>` or `--chat new`: files sent with mail, admitted as an
++// item's comments' are into the chat the mail goes to (the item's, Home, or the new one). Images go with the mail as the chat's image
+ // blocks; other files join the body as `@path`. A paired Orca's files arrive already uploaded to this store.
+ import { isAgentInlineImagePath } from '../../../../../../shared/native-chat/input/composer/agent-inline-image-types'
+ import { formatNativeChatFileReference } from '../../../../../../shared/native-chat/input/composer/agent-image-paste'
+@@ -9,6 +9,7 @@ import { BotItemError } from '../../../../../bots/bot-item-error'
+ import { botHomeMailSession } from '../../../../../bots/bot-mail-chat'
+ import {
+   getAgentSessionAttachmentClaimer,
++  getAgentSessionAttachmentReleaser,
+   getAgentSessionAttachmentStore
+ } from '../../../../../native-chat/agent-session-attachments/agent-session-attachment-store-registry'
+ import { OrchestrationError } from '../../../../orchestration/orchestration-error'
+@@ -22,13 +23,22 @@ type ItemMail = {
+   images?: readonly string[]
+ }
+ 
++type AdmittedFiles = {
++  /** With `--chat new`: claims the files for the chat, once it is made and before its mail is stored. */
++  claimFiles?: (sessionId: string) => Promise<void>
++  /** Gives back what this send claimed, for mail that was never stored. */
++  releaseFiles?: () => Promise<void>
++}
++
+ /** `chat` is the item's chat `routeBotMail` chose, or undefined for Home; the files are claimed for
+- *  that same chat, so they never land in one chat while the mail goes to another. */
++ *  that same chat, so they never land in one chat while the mail goes to another. `newChat`: there is
++ *  no chat yet, so the files are checked and stored now and `claimFiles` claims them for it. */
+ export async function withItemMailFiles<T extends ItemMail>(
+   runtime: OrcaRuntimeService,
+   mail: T,
+-  chat: string | undefined
+-): Promise<T> {
++  chat: string | undefined,
++  newChat: boolean
++): Promise<T & AdmittedFiles> {
+   const local = mail.params.files ?? []
+   const uploaded = mail.attachments ?? []
+   if (local.length === 0 && uploaded.length === 0) {
+@@ -36,10 +46,10 @@ export async function withItemMailFiles<T extends ItemMail>(
+   }
+   const name = parseBotAddress(mail.to)
+   const bot = name === null ? undefined : botOfAddress(runtime.bots.list(), name)
+-  if (mail.params.item === undefined || !bot) {
++  if ((mail.params.item === undefined && !newChat) || !bot) {
+     throw new OrchestrationError(
+       'invalid_argument',
+-      "--file goes with --to bot:<name> --item <n>: the files go to that item's chat, or the Home Chat once that chat is closed. Nothing was sent."
++      "--file goes with --to bot:<name> and either --item <n> (that item's chat, or the Home Chat once that chat is closed) or --chat new. Nothing was sent."
+     )
+   }
+   await runtime.ensureStructuredAgentSessionHost().catch(() => undefined)
+@@ -47,17 +57,26 @@ export async function withItemMailFiles<T extends ItemMail>(
+   const body = [mail.params.body?.trimEnd(), others.map(formatNativeChatFileReference).join('\n')]
+     .filter(Boolean)
+     .join('\n\n')
++  const taken: { sessionId: string; uploadIds: readonly string[] }[] = []
++  const claim = getAgentSessionAttachmentClaimer()
+   try {
+-    const { text, images } = await admitBotItemCommentAttachments(
++    const { text, images, claimFor } = await admitBotItemCommentAttachments(
+       {
+         store: getAgentSessionAttachmentStore(),
+         local: local.length > 0,
+-        claim: getAgentSessionAttachmentClaimer(),
++        claim:
++          claim &&
++          (async (sessionId, claimed) => {
++            const uploadIds = await claim(sessionId, claimed)
++            taken.push({ sessionId, uploadIds: uploadIds ?? [] })
++          }),
+         // The item's chat closing after it was chosen refuses the mail, which can no longer reach it.
+-        chat: async () =>
+-          chat === undefined
+-            ? { sessionId: await botHomeMailSession(runtime, bot), title: null }
+-            : botChatTakingMail(runtime, bot, chat)
++        chat: newChat
++          ? 'later'
++          : async () =>
++              chat === undefined
++                ? { sessionId: await botHomeMailSession(runtime, bot), title: null }
++                : botChatTakingMail(runtime, bot, chat)
+       },
+       body,
+       uploaded.filter(isAgentInlineImagePath),
+@@ -66,13 +85,35 @@ export async function withItemMailFiles<T extends ItemMail>(
+     return {
+       ...mail,
+       params: { ...mail.params, body: text },
+-      images: images.map(({ path }) => path)
++      images: images.map(({ path }) => path),
++      ...(claimFor
++        ? { claimFiles: (sessionId: string) => claimFor(sessionId).catch(refuseUnsent) }
++        : {}),
++      releaseFiles: () => releaseTaken(taken)
+     }
+   } catch (error) {
+-    if (error instanceof BotItemError) {
+-      throw new OrchestrationError('invalid_argument', `${error.message} Nothing was sent.`)
++    return refuseUnsent(error)
++  }
++}
++
++function refuseUnsent(error: unknown): never {
++  if (error instanceof BotItemError) {
++    throw new OrchestrationError('invalid_argument', `${error.message} Nothing was sent.`)
++  }
++  throw error
++}
++
++/** The send's own refusal is what its sender reads, so a claim that can't be given back is only logged. */
++async function releaseTaken(
++  taken: readonly { sessionId: string; uploadIds: readonly string[] }[]
++): Promise<void> {
++  const release = getAgentSessionAttachmentReleaser()
++  for (const { sessionId, uploadIds } of taken) {
++    if (release && uploadIds.length > 0) {
++      await release(sessionId, uploadIds).catch((error: unknown) =>
++        console.warn('[bots] could not release the files of mail that was not sent', error)
++      )
+     }
+-    throw error
+   }
+ }
+ 
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
+index a6681059a8a..ccdc7a311ad 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
+@@ -169,8 +169,9 @@ export type ActingMail = {
+   /** The declared sender; a background-wake name here marks a job's exit wake. */
+   from?: string
+   /** Set when the mail came from an agent on a paired computer, or over a paired device's connection;
+-   *  `cardless` when that computer left no card for it in the asking chat. */
+-  pairedSender?: PairedSender & { cardless?: true }
++   *  `cardless` when that computer left no card for it in the asking chat; `noReply` when its sender
++   *  reads no replies. */
++  pairedSender?: PairedSender & { cardless?: true; noReply?: true }
+   pairedDevice?: boolean
+   params?: { type?: string }
+   /** Whom a paired computer's sending turn acts for, beside this sender's own. */
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
+index bfc66cfe4aa..1a1ee67b769 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
+@@ -56,6 +56,7 @@ export async function admitInNewChat(
+   subject: string,
+   teammate: { accountId: string } | undefined,
+   reservation: {
++    claimFiles?: (sessionId: string) => Promise<void>
+     admit: (address: string) => { sent: boolean; receipt: unknown }
+     release: () => void
+   }
+@@ -73,6 +74,7 @@ export async function admitInNewChat(
+     )
+   let admitted: { sent: boolean; receipt: unknown }
+   try {
++    await reservation.claimFiles?.(sessionId)
+     admitted = reservation.admit(sessionAddress(sessionId))
+   } catch (error) {
+     reservation.release()
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
+index a22b64369cb..f7bd3891a86 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
+@@ -80,13 +80,17 @@ export function answersRequest(
+ export function botRequestSender(
+   bot: Pick<Bot, 'id' | 'name'> | null,
+   paired: ActingMail['pairedSender']
+-): Pick<BotRequestRecord, 'fromBotId' | 'fromBotName' | 'fromPairedComputer' | 'cardless'> {
++): Pick<
++  BotRequestRecord,
++  'fromBotId' | 'fromBotName' | 'fromPairedComputer' | 'cardless' | 'noReply'
++> {
+   if (paired) {
+     return {
+       fromBotId: null,
+       fromBotName: paired.botName,
+       fromPairedComputer: paired.computer,
+-      ...(paired.cardless ? { cardless: true } : {})
++      ...(paired.cardless ? { cardless: true } : {}),
++      ...(paired.noReply ? { noReply: true } : {})
+     }
+   }
+   return {
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
+index a72d13e45e5..8fe1b93d88f 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
+@@ -24,8 +24,10 @@ export type SendBotRequestArgs = ActingMail & {
+   messageId?: string
+   /** Who sent it as the card shows them, for a sender this Orca has no record of (another computer's). */
+   senderSnapshot?: string
+-  /** Store images claimed for the receiving chat (`send --item --file`). */
++  /** Store images the receiving chat claims (`send --file`). */
+   images?: readonly string[]
++  /** With `--chat new --file`: claims the files for the chat made for this mail, before it is stored. */
++  claimFiles?: (sessionId: string) => Promise<void>
+   /** Nudges the sender runs later instead of now. */
+   held?: (() => void)[]
+   /** Commits with the request's admission, before anyone is woken for it. */
+@@ -35,3 +37,15 @@ export type SendBotRequestArgs = ActingMail & {
+   /** Fall back to Home Chat at admission if the addressed chat is confirmed closed. */
+   homeOnceClosed?: true
+ }
++
++/** What the mail's route adds to it, carried on as it is. */
++export type RoutedMail = Pick<
++  SendBotRequestArgs,
++  | 'senderSnapshot'
++  | 'pairedSender'
++  | 'images'
++  | 'claimFiles'
++  | 'onAdmitted'
++  | 'chatPicked'
++  | 'homeOnceClosed'
++>
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
+index 0be98e752ea..32f80a19647 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
+@@ -11,7 +11,8 @@ import {
+ } from '../../../../../bots/bot-held-chat-request'
+ import { admitInNewChat, sessionAddress } from './bot-request-conversation'
+ import { ownerChatCard } from './bot-request-owner-card'
+-import { botRequestPayload, type BotRequestRecord } from '../../../../../bots/bot-request-view'
++import type { BotRequestRecord } from '../../../../../bots/bot-request-view'
++import { botRequestPayload } from '../../../../../bots/bot-request-payload'
+ import { requestAskersOf } from '../../../../../bots/bot-request-askers-of'
+ import type { BotRequestAdmission } from '../../../../orchestration/db/bot-requests/bot-request-store'
+ import {
+@@ -43,7 +44,7 @@ import { sessionCallerOf } from '../../../../orchestration/addressing/orchestrat
+ import { handoffMailbox } from '../../../../orchestration/dock/worker-dock-delegations'
+ import { statusNoteInstead } from './bot-status-note'
+ import { groupRequestChat } from './bot-group-request-chat'
+-import type { SendBotRequestArgs, SendParamsInput } from './bot-request-send-args'
++import type { RoutedMail, SendBotRequestArgs, SendParamsInput } from './bot-request-send-args'
+ 
+ /** Mail that reaches a bot, by any address, is held to who the sending turn is for; null for other mail. */
+ export async function sendToBot(
+@@ -59,10 +60,7 @@ export async function sendToBot(
+     messageId?: string
+     /** The recipient isn't woken until the caller runs `nudge`: an item it names is made first. */
+     holdNudge?: boolean
+-  } & Pick<
+-      SendBotRequestArgs,
+-      'senderSnapshot' | 'pairedSender' | 'images' | 'onAdmitted' | 'chatPicked' | 'homeOnceClosed'
+-    >
++  } & RoutedMail
+ ): Promise<{ receipt: unknown; nudge: () => void } | null> {
+   const { runtime } = context
+   const db = runtime.getOrchestrationDb()
+@@ -295,6 +293,7 @@ async function admitBotRequestMail(
+       return Promise.resolve(blockedReceipt(reservation).receipt)
+     }
+     return admitInNewChat(runtime, target, record, args.from, params.subject, teammate, {
++      claimFiles: args.claimFiles,
+       admit: (address) => admit(address, true),
+       release: () => db.releaseBotRequest(messageId)
+     })
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice.ts
+index a86d42e8bff..d46633b2d35 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice.ts
+@@ -80,6 +80,7 @@ export function tellSender(
+       // The outcome and its notice commit together, so a crash can't record one without the other.
+       claim: () => db.recordBotRequestOutcome(request.id, outcome),
+       ends: true,
++      unread: record.noReply,
+       // A local handoff the recipient read and ended its turn on is still its job; record the outcome
+       // passively on the sender's card/room instead of waking the sender with mail.
+       passiveLocally:
+@@ -109,7 +110,8 @@ export function tellSenderNotStarted(
+     body: botRequestNotStartedText(record, request, why),
+     settled: () => {},
+     claim: () => claimBotRequestPendingNotice(db, request.id, attempt),
+-    ends: false
++    ends: false,
++    unread: record.noReply
+   })
+ }
+ 
+@@ -129,7 +131,8 @@ export function tellSenderHeld(
+     body: botRequestHeldText(record, request),
+     settled: () => {},
+     claim: () => claimBotRequestHeldNotice(db, request.id),
+-    ends: false
++    ends: false,
++    unread: record.noReply
+   })
+ }
+ 
+@@ -153,6 +156,8 @@ type Notice = {
+   ends: boolean
+   /** Claims without mailing a local sender; a paired sender is still told. */
+   passiveLocally?: boolean
++  /** The sender reads no replies: claims without telling it. */
++  unread?: true
+ }
+ 
+ /** Sends a notice by the route the request came on: over its paired conversation, from the bot's
+@@ -178,7 +183,7 @@ function deliverNotice(
+     }
+     const queued = runLifecycleWriteTransaction(db.db, 'bot_request_peer_notice', () => {
+       notice.settled()
+-      if (!notice.claim()) {
++      if (!notice.claim() || notice.unread) {
+         return false
+       }
+       const id = generateId('msg')
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-files.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-files.ts
+index 260f64d9e9b..532c65f40c6 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-files.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-files.ts
+@@ -1,6 +1,6 @@
+-// `send --on <server> --to bot:<name> --item <n> --file`: each file is copied to the paired Orca's
+-// attachment store first, with the upload calls a desktop uses to paste into a server's chat; the mail
+-// then names the stored paths, and that Orca admits them into the item's chat.
++// `send --on <server> --to bot:<name> --file` with `--item <n>` or `--chat new`: each file is copied to the
++// paired Orca's attachment store first, with the upload calls a desktop uses to paste into a server's chat;
++// the mail then names the stored paths, and that Orca admits them into the item's chat or the new one.
+ import { readFile, stat } from 'node:fs/promises'
+ import { basename } from 'node:path'
+ import { z } from 'zod'
+@@ -9,13 +9,15 @@ import {
+   AGENT_SESSION_ATTACHMENT_MAX_BYTES,
+   sanitizeAgentSessionAttachmentName,
+   AGENT_SESSION_MESSAGE_IMAGE_MAX_COUNT,
+-  AGENT_SESSION_MESSAGE_IMAGE_MAX_TOTAL_BYTES
++  AGENT_SESSION_MESSAGE_IMAGE_MAX_TOTAL_BYTES,
++  botNewChatAttachmentTarget
+ } from '../../../../../../shared/agent-session/agent-session-attachments'
+ import { BOT_ITEM_COMMENT_FILE_MAX_COUNT } from '../../../../../../shared/bots/bot-items'
+ import { isAgentInlineImagePath } from '../../../../../../shared/native-chat/input/composer/agent-inline-image-types'
+ import { parseBotAddress } from '../../../../../../shared/bot-roster'
+ import { uploadBufferWith } from '../../../../../ipc/agent-attachments/agent-session-attachment-upload'
+ import type { OrchestrationWorkerServer } from '../../../../orchestration/federation/environment-transport'
++import { BOT_NEW_CHAT } from './bot-chat-address'
+ import { OrchestrationError } from '../../../../orchestration/orchestration-error'
+ import type { OrcaRuntimeService } from '../../../../orca-runtime'
+ 
+@@ -31,19 +33,48 @@ function refused(message: string): OrchestrationError {
+   })
+ }
+ 
++/** Refuses before any effect files that server would drop: its Orca keeps the words of mail whose files
++ *  it doesn't know, and the words never go without them. */
++export function requirePeerMailFilesTaken(
++  server: Pick<OrchestrationWorkerServer, 'name' | 'sharedHost'> & {
++    takesFiles: boolean
++    takesNewChatFiles: boolean
++  },
++  params: { chat?: string; files?: string[] }
++): void {
++  if (!params.files?.length) {
++    return
++  }
++  const newChat = params.chat === BOT_NEW_CHAT
++  if (newChat && server.sharedHost) {
++    throw refused(
++      `${server.name} is shared with you, and a shared agent takes files only for its items (--item <n>).`
++    )
++  }
++  if (!server.takesFiles || (newChat && !server.takesNewChatFiles)) {
++    throw new OrchestrationError(
++      'server_mail_unsupported',
++      `Server ${server.name} runs an Orca that cannot take files ${newChat ? 'for a new chat' : 'with agent mail'}. Update Orca on ${server.name}, then send again. Nothing was sent.`,
++      { effectsApplied: false, server: server.name }
++    )
++  }
++}
++
+ /** The paired Orca's store paths for `files`, in order; undefined when there are none. */
+ export async function uploadPeerMailFiles(
+   runtime: Pick<OrcaRuntimeService, 'callOrchestrationWorkerServer'>,
+   server: OrchestrationWorkerServer,
+-  params: { to?: string; item?: string; files?: string[] }
++  params: { to?: string; chat?: string; item?: string; files?: string[] }
+ ): Promise<string[] | undefined> {
+   const files = params.files ?? []
+   if (files.length === 0) {
+     return undefined
+   }
+-  if (params.item === undefined || !params.to || parseBotAddress(params.to) === null) {
++  const bot = params.to ? parseBotAddress(params.to) : null
++  const newChat = params.chat === BOT_NEW_CHAT && params.item === undefined
++  if (bot === null || (params.item === undefined && !newChat)) {
+     throw refused(
+-      "--file goes with --to bot:<name> --item <n>: the files go to that item's chat, or the Home Chat once that chat is closed."
++      "--file goes with --to bot:<name> and either --item <n> (that item's chat, or the Home Chat once that chat is closed) or --chat new."
+     )
+   }
+   // The limits a local `send --item --file` has, checked before anything is uploaded.
+@@ -87,26 +118,30 @@ export async function uploadPeerMailFiles(
+         expectedEnvironmentPairingRevision: server.pairingRevision
+       }
+     )
+-  // Uploads belong to the item's chat there, which the item names.
+-  const shown = ShownItem.safeParse(
+-    await call('bots.items.owner.show', { item: params.item, newest: true })
+-  )
+-  if (!shown.success) {
+-    throw refused(`${server.name} didn't say which chat item ${params.item} is in.`)
+-  }
++  const target = newChat
++    ? botNewChatAttachmentTarget(bot)
++    : await itemChat(call, server.name, params.item)
+   const stored: string[] = []
+   for (const [index, path] of files.entries()) {
+     const buffer = await readFile(path)
+     if (buffer.byteLength !== sizes[index]) {
+       throw refused(`${basename(path)} changed while it was sent.`)
+     }
+-    const { path: storedPath } = await uploadBufferWith(
+-      call,
+-      shown.data.item.chat.id,
+-      basename(path),
+-      buffer
+-    )
++    const { path: storedPath } = await uploadBufferWith(call, target, basename(path), buffer)
+     stored.push(storedPath)
+   }
+   return stored
+ }
++
++/** Uploads belong to the item's chat there, which the item names. */
++async function itemChat(
++  call: (method: string, params: unknown) => Promise<unknown>,
++  serverName: string,
++  item: string | undefined
++): Promise<string> {
++  const shown = ShownItem.safeParse(await call('bots.items.owner.show', { item, newest: true }))
++  if (!shown.success) {
++    throw refused(`${serverName} didn't say which chat item ${item} is in.`)
++  }
++  return shown.data.item.chat.id
++}
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts
+new file mode 100644
+index 00000000000..505ae094593
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts
+@@ -0,0 +1,57 @@
++// `send --on <server> --no-reply`: a plugin or script mails a bot on a paired server and reads no reply, so
++// it needs no terminal or chat here. It says so itself: a mistyped `--from` never loses an agent its replies.
++import { parseBotAddress } from '../../../../../../shared/bot-roster'
++import { selfNamedSenderName } from '../../../../../../shared/orchestration/mailbox/sender-address-name'
++import { isOrcaSessionId } from '../../../../../../shared/agent-session/identity/orca-session-address'
++import { OrchestrationError } from '../../../../orchestration/orchestration-error'
++import type { OrcaRuntimeService } from '../../../../orca-runtime'
++
++const NOTHING_SENT = { effectsApplied: false } as const
++
++function refused(message: string): OrchestrationError {
++  return new OrchestrationError('invalid_argument', `${message} Nothing was sent.`, NOTHING_SENT)
++}
++
++/** Elsewhere the flag would change nothing, so it is refused, never ignored. */
++export function assertNoReplyGoesOn(params: { noReply?: boolean; on?: string }): void {
++  if (params.noReply && params.on === undefined) {
++    throw refused('--no-reply goes with --on <server>.')
++  }
++}
++
++/** The name mail from a sender that reads no replies goes under. */
++export function noReplySender(
++  runtime: Pick<OrcaRuntimeService, 'getLiveTerminalPaneKey'>,
++  params: { from?: string; to: string; type: string },
++  fromAgent: boolean
++): { address: string; paneKey: null } {
++  const { from } = params
++  if (fromAgent || (from && runtime.getLiveTerminalPaneKey(from) !== null)) {
++    throw refused('Replies reach the agent you are, so send it without --no-reply.')
++  }
++  if (!from || isOrcaSessionId(from) || selfNamedSenderName(from) === null) {
++    throw refused(
++      "--no-reply needs --from <name>: the plugin's or script's own name, for the bot to see."
++    )
++  }
++  if (parseBotAddress(params.to) === null) {
++    throw refused(`--no-reply mails a bot: --to bot:<name>, not ${params.to}.`)
++  }
++  if (params.type !== 'handoff' && params.type !== 'status') {
++    throw refused(
++      `--type ${params.type} waits for an answer, so --no-reply takes --type handoff or status.`
++    )
++  }
++  return { address: from, paneKey: null }
++}
++
++/** An Orca that doesn't know the flag would have its bot answer no one. */
++export function requireNoReplyTaken(server: { name: string; takesNewChatFiles: boolean }): void {
++  if (!server.takesNewChatFiles) {
++    throw new OrchestrationError(
++      'server_mail_unsupported',
++      `Server ${server.name} runs an Orca that cannot take --no-reply mail. Update Orca on ${server.name}, then send again. Nothing was sent.`,
++      { ...NOTHING_SENT, server: server.name }
++    )
++  }
++}
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-reply.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-reply.ts
+index 6db1c935684..ee25f32f036 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-reply.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-reply.ts
+@@ -15,6 +15,7 @@ import {
+ import { notifyPeerMailQueued } from '../../../../orchestration/federation/peer-mail/peer-mail-waiters'
+ import { recordReceiptBeforeNudge } from './mutation-replay-nudge'
+ import { botAnswerOf } from './bot-request-outcome'
++import { botRequestRecord } from './bot-request-record'
+ import { runLifecycleWriteTransaction } from '../../../../orchestration/db/lifecycle-write-transaction-runner'
+ import {
+   clientEnvironmentId,
+@@ -48,6 +49,13 @@ export async function replyOverPeerMail(args: {
+       NOTHING_SENT
+     )
+   }
++  if (botRequestRecord(db, original.id)?.noReply) {
++    throw new OrchestrationError(
++      'invalid_argument',
++      `${original.from_handle} reads no replies, so finish the job in your own chat. No reply was sent.`,
++      NOTHING_SENT
++    )
++  }
+   const replier = args.orchestrationCaller?.address ?? params.from ?? original.to_handle
+   const id = peerMailMessageId(args.orchestrationMutation)
+   const subject = replySubject(original.subject)
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
+index ba56212dadd..0f64fb1ac8b 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
+@@ -27,7 +27,8 @@ import {
+   sentRequestAwaitsWord
+ } from '../../../../../bots/bot-request-pending-view'
+ import type { SendRecipientWarning } from './recipient-routing'
+-import { uploadPeerMailFiles } from './peer-mail-files'
++import { requirePeerMailFilesTaken, uploadPeerMailFiles } from './peer-mail-files'
++import { assertNoReplyGoesOn, noReplySender, requireNoReplyTaken } from './peer-mail-no-reply'
+ import { PeerMailMessageType } from '../../../../../../shared/rpc-contract/orchestration/orchestration-peer-mail-params'
+ import {
+   forgetPeerQuestionOut,
+@@ -70,7 +71,9 @@ export async function sendPeerMail(args: {
+       NOTHING_SENT
+     )
+   }
+-  const caller = peerMailLocalCaller({ ...args, from: params.from })
++  const caller = params.noReply
++    ? noReplySender(runtime, { ...params, to, type }, args.orchestrationCaller !== undefined)
++    : peerMailLocalCaller({ ...args, from: params.from })
+   const bindGroupPeerMail = prepareGroupPeerMailBinding(
+     runtime,
+     sessionCallerOf(args.orchestrationCaller)?.sessionId
+@@ -78,6 +81,10 @@ export async function sendPeerMail(args: {
+   const toBot =
+     parseBotAddress(to) !== null || params.chat !== undefined || params.item !== undefined
+   const server = await requirePeerMailServer(runtime, params.on, toBot, type)
++  requirePeerMailFilesTaken(server, params)
++  if (params.noReply) {
++    requireNoReplyTaken(server)
++  }
+   const askers = await peerMailSendingAskers(runtime, args.orchestrationCaller, caller, {
+     ...params,
+     to
+@@ -89,19 +96,8 @@ export async function sendPeerMail(args: {
+     localPaneKey: caller.paneKey
+   })
+   const id = peerMailMessageId(args.orchestrationMutation)
+-  // An Orca from before files keeps the words and drops the files, so they go only where they're taken.
+-  const files = server.takesFiles ? params.files : undefined
+-  const attachments = await uploadPeerMailFiles(runtime, server, { ...params, files })
+-  const warnings: SendRecipientWarning[] =
+-    params.files?.length && !server.takesFiles
+-      ? [
+-          {
+-            code: 'files_not_sent',
+-            recipient: to,
+-            message: `${server.name}'s Orca needs an update to receive files, so the message went without them.`
+-          }
+-        ]
+-      : []
++  const attachments = await uploadPeerMailFiles(runtime, server, params)
++  const warnings: SendRecipientWarning[] = []
+   const db = runtime.getOrchestrationDb()
+   await bindGroupPeerMail(id)
+   if (type === 'question') {
+@@ -130,7 +126,8 @@ export async function sendPeerMail(args: {
+       item: params.item,
+       attachments,
+       sender: peerMailSender(runtime, caller.address),
+-      ...(askers ? { askers } : {})
++      ...(askers ? { askers } : {}),
++      ...(params.noReply ? { noReply: true } : {})
+     })
+     warnings.push(...held)
+   } catch (error) {
+@@ -144,7 +141,9 @@ export async function sendPeerMail(args: {
+     {
+       message: { id, to },
+       server: server.name,
+-      ...(toBot && sentRequestAwaitsWord(type) ? { next: BOT_REQUEST_UNREAD_NOTE_PAIRED } : {}),
++      ...(toBot && !params.noReply && sentRequestAwaitsWord(type)
++        ? { next: BOT_REQUEST_UNREAD_NOTE_PAIRED }
++        : {}),
+       ...(warnings.length > 0 ? { warnings } : {})
+     },
+     () => runtime.ensureOrchestrationPeerMailRelay(server.environmentId),
+@@ -161,6 +160,7 @@ export function withPeerMailSend<R>(
+ ): (params: SendInput, ctx: RpcContext) => Promise<unknown> {
+   return async (params, ctx) => {
+     const { on, onClient } = params
++    assertNoReplyGoesOn(params)
+     if ((on === undefined && onClient === undefined) || ctx.replayedMutationReceipt !== undefined) {
+       return await send(params, ctx)
+     }
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
+index 7304130e0a2..1264814148f 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
+@@ -47,10 +47,12 @@ export const SendParams = lazyZodSchema(() =>
+       /** With `to: bot:<name>`, an item number: the mail lands in the chat that owns it. With
+        *  `to: dispatch:<id>` of a finished worker, its follow-up is for that item, as `worker-start --item`. */
+       item: OptionalString,
+-      /** With `item`: files on this computer, sent with the mail into the item's chat. */
++      /** With `item`, or `chat: 'new'`: files on this computer, sent with the mail into that chat. */
+       files: z.array(z.string().min(1).max(4096)).max(30).optional(),
+       // A paired server: this Orca carries the mail there and the replies back (`send --on`).
+       on: OptionalString,
++      /** With `on`: the sender is a plugin or script that reads no replies (`--no-reply`). */
++      noReply: OptionalBoolean,
+       // A paired computer's agent: it pulls the mail while connected and decides there (`send --on-client`).
+       // Supplied but empty is refused, never read as a local send.
+       onClient: z.string().trim().min(1, 'Missing --on-client computer').optional(),
+diff --git a/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts b/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
+index 9381a3e9025..5b6a1e1ca6a 100644
+--- a/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
++++ b/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
+@@ -25,6 +25,9 @@ import { receiveAttachmentUploadStream } from '../../../../../native-chat/agent-
+ import { AGENT_SESSION_ATTACHMENT_STREAM_METHOD } from '../../../../../../shared/agent-session/agent-session-attachment-upload-stream'
+ import { ownerActor } from '../../bots-items-owner-person'
+ import { resolveItem } from '../../bots-items-write-support'
++import { botOfAddress } from '../../../../../../shared/bot-roster'
++import { botNotFound } from '../../../../../bots/bot-request-policy'
++import { refuse } from '../../orchestration/messaging/bot-recipient'
+ 
+ async function requireStore(
+   ctx: RpcContext
+@@ -64,6 +67,15 @@ export const STRUCTURED_AGENT_SESSION_ATTACHMENT_METHODS = [
+         const { store, callerKey } = await requireStore(ctx)
+         return store.stageUpload({ callerKey, name: params.name, byteLength: params.byteLength })
+       }
++      if ('newChatOf' in params) {
++        ownerActor(ctx)
++        const bots = ctx.runtime.bots.list()
++        if (!botOfAddress(bots, params.newChatOf)) {
++          refuse(botNotFound(params.newChatOf, bots))
++        }
++        const { store, callerKey } = await requireStore(ctx)
++        return store.stageUpload({ callerKey, name: params.name, byteLength: params.byteLength })
++      }
+       const { store, callerKey } = await requireStore(ctx)
+       return store.startUpload({ callerKey, ...params })
+     }
+diff --git a/src/shared/agent-session/agent-session-attachments.ts b/src/shared/agent-session/agent-session-attachments.ts
+index d3056de30fe..6268c5a4d01 100644
+--- a/src/shared/agent-session/agent-session-attachments.ts
++++ b/src/shared/agent-session/agent-session-attachments.ts
+@@ -145,9 +145,17 @@ export function botItemAttachmentTarget(uid: string): string {
+   return `item:${uid}`
+ }
+ 
++/** Files for a chat a bot has yet to open (`send --chat new`), by that bot's name or id. */
++export function botNewChatAttachmentTarget(bot: string): string {
++  return `new-chat-of:${bot}`
++}
++
+ export function agentSessionAttachmentUploadDestination(
+   target: string
+-): { item: string } | { sessionId: string } {
++): { item: string } | { newChatOf: string } | { sessionId: string } {
++  if (target.startsWith('new-chat-of:')) {
++    return { newChatOf: target.slice('new-chat-of:'.length) }
++  }
+   return target.startsWith('item:') ? { item: target.slice('item:'.length) } : { sessionId: target }
+ }
+ 
+diff --git a/src/shared/cli/cli-argument-boundary.ts b/src/shared/cli/cli-argument-boundary.ts
+index c5065ca9406..27b665a810e 100644
+--- a/src/shared/cli/cli-argument-boundary.ts
++++ b/src/shared/cli/cli-argument-boundary.ts
+@@ -50,6 +50,7 @@ export const CLI_BOOLEAN_FLAGS = new Set([
+   'mobile-pairing',
+   'new-window',
+   'no-pairing',
++  'no-reply',
+   'no-screenshot',
+   'screen',
+   'parent-current',
+diff --git a/src/shared/orchestration/mailbox/background-wake-sender.ts b/src/shared/orchestration/mailbox/background-wake-sender.ts
+index fe2a39a628d..2b1c0883897 100644
+--- a/src/shared/orchestration/mailbox/background-wake-sender.ts
++++ b/src/shared/orchestration/mailbox/background-wake-sender.ts
+@@ -13,7 +13,12 @@ export function storedSenderName(from: string | undefined): string | undefined {
+   return isBackgroundWakeSender(from) ? BACKGROUND_WAKE_SENDER : from
+ }
+ 
+-/** Whether mail from this sender gets a `[Reply: ...]` line: Orca's own system senders take no reply. */
+-export function offersReplyHint(from: string | undefined): boolean {
+-  return from !== BOT_ITEM_MAIL_SENDER && !isBackgroundWakeSender(from)
++/** Whether mail gets a `[Reply: ...]` line: Orca's own system senders take no reply, nor does a sender
++ *  whose request says so in its payload (`send --no-reply`; text inside the payload is escaped). */
++export function offersReplyHint(from: string | undefined, payload?: string | null): boolean {
++  return (
++    from !== BOT_ITEM_MAIL_SENDER &&
++    !isBackgroundWakeSender(from) &&
++    !payload?.includes('"noReply":true')
++  )
+ }
+diff --git a/src/shared/orchestration/mailbox/orchestration-check-output.ts b/src/shared/orchestration/mailbox/orchestration-check-output.ts
+index d5a1be73cfe..fc758831a23 100644
+--- a/src/shared/orchestration/mailbox/orchestration-check-output.ts
++++ b/src/shared/orchestration/mailbox/orchestration-check-output.ts
+@@ -183,7 +183,7 @@ function formatLegacyAwareCheckMessages(
+       }
+       if (!legacyReadOnly && message.follow_up) {
+         lines.push(`[${formatReportFollowUpLine(message.follow_up)}]`)
+-      } else if (!legacyReadOnly && offersReplyHint(message.from_handle)) {
++      } else if (!legacyReadOnly && offersReplyHint(message.from_handle, message.payload)) {
+         const replyTarget = message.to_handle ?? checkedTerminal
+         const replyFrom =
+           replyTarget.startsWith('run:') || replyTarget.startsWith('dispatch:')
+diff --git a/src/shared/orchestration/orchestration-runtime-capabilities.ts b/src/shared/orchestration/orchestration-runtime-capabilities.ts
+index 31600b1e66b..cac0fb38a2b 100644
+--- a/src/shared/orchestration/orchestration-runtime-capabilities.ts
++++ b/src/shared/orchestration/orchestration-runtime-capabilities.ts
+@@ -65,6 +65,10 @@ export const ORCHESTRATION_PEER_BOT_MAIL_RUNTIME_CAPABILITY =
+ /** Peer mail about a bot's item also carries files uploaded here for that item's chat. */
+ export const ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY =
+   'orchestration.peer-mail-files.v1' as const
++/** Peer mail with `--chat new` also carries files (`uploadStart` takes `newChatOf`), and mail may come
++ *  from a sender that reads no replies (`noReply`). */
++export const ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY =
++  'orchestration.peer-mail-new-chat-files.v1' as const
+ /** Runs the workers a paired Orca places here as its own, coordinated from that Orca (wire v1). */
+ export const ORCHESTRATION_REMOTE_OWNED_WORKERS_RUNTIME_CAPABILITY =
+   'orchestration.remote-owned-workers.v1' as const
+@@ -123,6 +127,7 @@ export const ORCHESTRATION_RUNTIME_CAPABILITIES = [
+   ORCHESTRATION_PEER_MAIL_TYPES_RUNTIME_CAPABILITY,
+   ORCHESTRATION_PEER_BOT_MAIL_RUNTIME_CAPABILITY,
+   ORCHESTRATION_PEER_MAIL_FILES_RUNTIME_CAPABILITY,
++  ORCHESTRATION_PEER_MAIL_NEW_CHAT_FILES_RUNTIME_CAPABILITY,
+   ORCHESTRATION_REMOTE_OWNED_WORKERS_RUNTIME_CAPABILITY,
+   ORCHESTRATION_CHAT_LINEAGE_RUNTIME_CAPABILITY
+ ] as const
+diff --git a/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts b/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts
+index 9b7f4b6f9ed..f1b1a1ad3cb 100644
+--- a/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts
++++ b/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts
+@@ -46,12 +46,15 @@ export const PeerMailDeliverParams = lazyZodSchema(() =>
+     homeOnceClosed: z.literal(true).optional(),
+     /** With a `bot:` address: an item number of that bot's. */
+     item: OptionalString,
+-    /** With `item`: files the sender uploaded to this Orca's attachment store for the item's chat. */
++    /** With `item`, or `chat: 'new'`: files the sender uploaded to this Orca's attachment store for that chat. */
+     attachments: z.array(z.string().min(1).max(4096)).max(30).optional(),
+     sender: PeerMailSender.optional(),
+     /** Whom the sending turn acts for, read by the receiver one by one so it drops a kind it doesn't
+      *  know; an older Orca omits it. */
+-    askers: z.array(z.unknown()).max(100).optional()
++    askers: z.array(z.unknown()).max(100).optional(),
++    /** The sender is a plugin or script that reads no replies: its bot is offered none, and none is
++     *  queued. Sent only to an Orca that advertises it. */
++    noReply: z.literal(true).optional()
+   })
+ )
+ 
+@@ -145,7 +148,8 @@ export const ClientAskPayload = lazyZodSchema(() =>
+   PeerMailDeliverParams.omit({
+     conversationId: true,
+     messageId: true,
+-    attachments: true
++    attachments: true,
++    noReply: true
+   }).extend({
+     rootSession: z.string().min(1).max(500)
+   })
+diff --git a/src/shared/rpc-contract/structured-agent-session/agent-session-attachment-params.ts b/src/shared/rpc-contract/structured-agent-session/agent-session-attachment-params.ts
+index 3bb4fd51881..11437396058 100644
+--- a/src/shared/rpc-contract/structured-agent-session/agent-session-attachment-params.ts
++++ b/src/shared/rpc-contract/structured-agent-session/agent-session-attachment-params.ts
+@@ -22,7 +22,8 @@ const attachmentUploadFile = () => ({
+ export const AttachmentUploadStartParams = lazyZodSchema(() =>
+   z.union([
+     z.strictObject({ sessionId: SessionId, ...attachmentUploadFile() }),
+-    z.strictObject({ item: z.uuid(), ...attachmentUploadFile() })
++    z.strictObject({ item: z.uuid(), ...attachmentUploadFile() }),
++    z.strictObject({ newChatOf: z.string().min(1).max(200), ...attachmentUploadFile() })
+   ])
+ )
+ 
+-- 
+2.43.0
+
