@@ -1,21 +1,12 @@
 // An item's links, one row layout for all: workers as the Chats tab draws them, then PRs and issues with
 // live state, other links, files. Every link opens on click or Enter: web links and files both use the
 // link setting's popover or direct open, with files confined to the bot's folder.
-import {
-  Check,
-  CircleCheck,
-  CircleDot,
-  FileText,
-  GitPullRequest,
-  Hourglass,
-  Link2,
-  X
-} from 'lucide-react'
+import { Check, FileText, GitPullRequest, Hourglass, Link2, X } from 'lucide-react'
 import { useContext, useMemo, useState, type ReactNode, type Ref } from 'react'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { HoverScrollText } from '@/components/hover-scroll-text'
-import { getReviewStateIcon } from '@/components/github/review-state-presentation'
+import { ForgeStateIcon } from '@/components/forge-state/ForgeState'
 import { NativeChatLinkPeek } from '@/components/native-chat/links/previews/NativeChatLinkPeek'
 import { hasGitHubLinkPeek } from '@/components/native-chat/links/previews/NativeChatGitHubLinkPeek'
 import { NativeChatLinkPeekContext } from '@/components/native-chat/links/previews/native-chat-link-peek-context'
@@ -23,10 +14,7 @@ import { useSectionOnScreen } from '@/components/right-sidebar/source-control/pa
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import type { AppState } from '@/store/types'
-import {
-  getTaskPageGitHubPRIconTone,
-  getTaskPageGitHubWorkItemStateLabel
-} from '@/components/task-page/github/listing/task-page-github-work-item-status'
+import { getTaskPageGitHubWorkItemStateLabel } from '@/components/task-page/github/listing/task-page-github-work-item-status'
 import type { Bot } from '../../../../../shared/bot-types'
 import type { BotItemLinkView } from '../../../../../shared/bots/items/bot-items'
 import { ActivityRowButton } from '../work/ActivityRowButton'
@@ -141,33 +129,9 @@ export function useLinearTitle(identifier: string | null): string | null {
 
 export { useOpenBotItemFile, useOpenWeb }
 
-/** Shape and color both say the state, as the task page draws PRs; an issue reads green open, purple done. */
+/** Shape and color both say the state, as GitHub draws it; CI never colors it. */
 export function gitHubIcon(row: BotItemGitHubRow): React.JSX.Element {
-  if (!row.state) {
-    const Icon = row.type === 'pr' ? GitPullRequest : CircleDot
-    return <Icon className="size-3.5 text-muted-foreground" />
-  }
-  if (row.type === 'issue') {
-    const done = row.state === 'closed'
-    const Icon = done ? CircleCheck : CircleDot
-    return (
-      <Icon
-        className={cn(
-          'size-3.5',
-          getTaskPageGitHubPRIconTone({
-            type: 'pr',
-            state: done ? 'merged' : 'open'
-          })
-        )}
-      />
-    )
-  }
-  const Icon = getReviewStateIcon(row.state) ?? GitPullRequest
-  return (
-    <Icon
-      className={cn('size-3.5', getTaskPageGitHubPRIconTone({ type: 'pr', state: row.state }))}
-    />
-  )
+  return <ForgeStateIcon forge="github" item={{ type: row.type, state: row.state }} />
 }
 
 /** CI only where it can still change: open and draft PRs, and only once it has an outcome. */
