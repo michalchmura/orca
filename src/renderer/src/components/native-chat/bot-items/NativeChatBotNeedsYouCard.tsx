@@ -1,8 +1,16 @@
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { Check } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import type { BotRef } from '@/lib/bot-hosts'
 import { cn } from '@/lib/class-names'
+import { useHostBots } from '@/lib/bot-catalog'
 import { openBotItem } from '@/components/bots/items/bot-item-open'
+import {
+  botItemAskDraftScope,
+  hasBotItemAskDraft
+} from '@/components/bots/items/bot-item-comment-draft'
+import { subscribeToNativeChatComposerDraft } from '../drafts/native-chat-composer-draft-store'
+import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
 import { botItemQuestionLine } from '#shared/bots/bot-item-ask'
 import type { NativeChatBotAskedItem } from '#shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
 import { useNativeChatVisualOwner } from '../media/visuals/native-chat-visual-owner'
@@ -12,13 +20,20 @@ import {
   NATIVE_CHAT_TIMELINE_ROW_INTERACTIVE_CLASS,
   NativeChatTimelineRightSlot
 } from '../messages/events/native-chat-timeline-row'
-import { botHostPairsAnswers, botItemInlineAsk, useBotAskOwners } from './bot-item-inline-ask'
+import {
+  botHostPairsAnswers,
+  botItemInlineAsk,
+  isBotItemRowAskOpen,
+  useBotAskOwners
+} from './bot-item-inline-ask'
 import {
   isBotAskedItemWaiting,
   useBotAskTakenAnswer,
   useBotItemLiveRead
 } from './bot-item-live-read'
+import { notifyLiveReadCache } from './bot-item-live-cache'
 import { NativeChatBotAskAnswer } from './NativeChatBotAskAnswer'
+import { NativeChatBotAskBox } from './NativeChatBotAskBox'
 
 /** An asked item's line: plain row with orange dot + Needs you + always-visible ↗ while waiting; once
  *  resolved (answered, superseded, closed), muted check + Answered + hover-revealed ↗. Full row opens. */
@@ -120,8 +135,18 @@ function NeedsYouRow({ item, home, itemBot, ownerBotId }: NeedsYouRowProps): Rea
   const live = useBotItemLiveRead(itemBot, item.uid)
   const openItem = home ? () => openBotItem(home, item.uid, ownerBotId) : null
   const ask = itemBot && botHostPairsAnswers(itemBot) ? botItemInlineAsk(item, live) : null
-  const taken = useBotAskTakenAnswer(itemBot, item.uid, item.questionId)
-  const waiting = ask ? taken === null : isBotAskedItemWaiting(item, live)
+  const owner = useHostBots(itemBot?.hostId ?? LOCAL_EXECUTION_HOST_ID, itemBot !== null).find(
+    (bot) => bot.id === itemBot?.id
+  )
+  const draftScope = itemBot ? botItemAskDraftScope(itemBot, item) : ''
+  const kept = useKeptDraft(draftScope, live !== null && !isBotItemRowAskOpen(item, live))
+  // A question in prose has no id in its note: its answer goes by the one last read for it.
+  const [askId, setAskId] = useState(item.questionId)
+  if (ask && ask.askId !== askId) {
+    setAskId(ask.askId)
+  }
+  const taken = useBotAskTakenAnswer(itemBot, item.uid, askId)
+  const waiting = ask ? taken === null : !kept && isBotAskedItemWaiting(item, live)
   const answerable = waiting ? ask : null
   // One line through every state, so the keyboard can rest on it.
   return (
@@ -134,16 +159,38 @@ function NeedsYouRow({ item, home, itemBot, ownerBotId }: NeedsYouRowProps): Rea
         wraps={answerable !== null}
         openItem={openItem}
       />
-      {answerable && itemBot ? (
+      {answerable && itemBot && live ? (
         <NativeChatBotAskAnswer
           bot={itemBot}
           uid={item.uid}
           ask={answerable}
-          lastEventId={live?.lastEventId ?? null}
+          lastEventId={live.lastEventId}
+          draftScope={draftScope}
+          box={
+            owner && (
+              <NativeChatBotAskBox bot={owner} item={live} scopeKey={draftScope} ask={answerable} />
+            )
+          }
         />
+      ) : null}
+      {kept && owner && live ? (
+        <div className="ps-6">
+          <NativeChatBotAskBox bot={owner} item={live} scopeKey={draftScope} ask={null} />
+        </div>
       ) : null}
     </div>
   )
+}
+
+/** Whether the row holds an answer typed for an ask that ended before it was sent. */
+function useKeptDraft(scope: string, ended: boolean): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeToNativeChatComposerDraft(scope, listener),
+    [scope]
+  )
+  const kept = useSyncExternalStore(subscribe, () => ended && hasBotItemAskDraft(scope))
+  useEffect(() => (kept ? notifyLiveReadCache : undefined), [kept])
+  return kept
 }
 
 export function NativeChatBotNeedsYouCards({

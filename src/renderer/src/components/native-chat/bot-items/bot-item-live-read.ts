@@ -2,9 +2,13 @@
 // notices; transcript folding passively tracks resolved asks without eagerly reading historical ones.
 import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { BotRef } from '@/lib/bot-hosts'
+import {
+  botItemAskDraftScope,
+  hasBotItemAskDraft
+} from '@/components/bots/items/bot-item-comment-draft'
 import { botItemLastRead } from '@/components/bots/items/use-bot-items'
 import type { BotItem } from '#shared/bots/bot-items'
-import { botItemHostWaitingAsk, hasBotItemAskEnded } from '#shared/bots/bot-item-question-answers'
+import { hasBotItemAskEnded } from '#shared/bots/bot-item-question-answers'
 import type { NativeChatMessage } from '#shared/native-chat/native-chat-types'
 import {
   nativeChatBotNoteAskedItems,
@@ -84,7 +88,7 @@ export function isBotAskedItemWaiting(
 
 type WatchedAsk = {
   messageId: string
-  checks: { key: string; botId: string; item: NativeChatBotAskedItem }[]
+  checks: { key: string; botId: string; item: NativeChatBotAskedItem; draftScope: string }[]
 }
 
 const NO_WATCHED_ASKS: readonly WatchedAsk[] = []
@@ -133,7 +137,8 @@ export function useResolvedAskMessageIds(
       const checks = items.map((item) => ({
         key: liveItemKey(itemBot, item.uid),
         botId: itemBot.id,
-        item
+        item,
+        draftScope: botItemAskDraftScope(itemBot, item)
       }))
       askList.push({ messageId: message.id, checks })
     }
@@ -185,15 +190,15 @@ export function useResolvedAskMessageIds(
     }
     let next: Set<string> | undefined
     for (const ask of asks) {
-      const resolved = ask.checks.every(({ key, item }) => {
+      const resolved = ask.checks.every(({ key, item, draftScope }) => {
         const askKey = `${key}\u0000${item.questionId ?? ''}`
         const live = getLiveItem(key)
         if (live != null) {
           const done = !isBotAskedItemWaiting(item, live)
           setAskResolved(askKey, done)
-          return done
         }
-        return hasResolvedAsk(askKey)
+        // An unsent answer stays in view on its own row.
+        return hasResolvedAsk(askKey) && !hasBotItemAskDraft(draftScope)
       })
       if (resolved) {
         if (next === undefined) {

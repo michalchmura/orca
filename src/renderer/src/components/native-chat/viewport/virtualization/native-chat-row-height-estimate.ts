@@ -73,6 +73,7 @@ const NEEDS_YOU_CONTEXT_LINES = 3
 /** An option's padding and border (`py-1`), one `text-xs` line, and `gap-1.5`. */
 const NEEDS_YOU_OPTION_CHROME_PX = 10
 const NEEDS_YOU_OPTION_LINE_PX = 16
+const NEEDS_YOU_ANSWER_BOX_PX = 42
 const SUBAGENT_ROW_PX = 32
 export const NATIVE_CHAT_SUBAGENT_HEAD_PX = SUBAGENT_ROW_PX
 const STATUS_ROW_PX = 28
@@ -128,7 +129,8 @@ export function estimateNativeChatNeedsYouAnswerPx(
   const chars = Math.max(1, typography.charsPerLine - NEEDS_YOU_LABEL_CHARS)
   const questionLines = estimateNativeChatTextLines(ask.question, chars)
   const contextLines = estimateNativeChatTextLines(ask.context, typography.charsPerLine)
-  let height = (questionLines - 1) * lineHeightPx
+  let height =
+    (questionLines - 1) * lineHeightPx + (NEEDS_YOU_ANSWER_BOX_PX + NEEDS_YOU_GAP_PX) * scale
   if (contextLines > 0) {
     height += Math.min(contextLines, NEEDS_YOU_CONTEXT_LINES) * lineHeightPx
     // Show more.

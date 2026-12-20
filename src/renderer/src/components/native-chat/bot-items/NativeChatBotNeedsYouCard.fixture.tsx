@@ -11,6 +11,8 @@ import {
   nativeChatAppearanceStyle
 } from '../appearance/native-chat-appearance-style'
 import { NativeChatVisualOwnerContext } from '../media/visuals/native-chat-visual-owner'
+import { botItemAskDraftScope } from '@/components/bots/items/bot-item-comment-draft'
+import { updateNativeChatComposerDraft } from '../drafts/native-chat-composer-draft-store'
 import { NativeChatBotNeedsYouCards } from './NativeChatBotNeedsYouCard'
 
 const owner = {
@@ -22,6 +24,7 @@ const owner = {
 type Host = {
   reply?: 'holds' | 'refuses' | 'fails'
   waitingAsk?: string
+  draft?: string
   /** Reads after the first fail, as when the host goes away, or show the answer. */
   rereads?: 'fail' | 'answered'
 }
@@ -30,24 +33,30 @@ type Host = {
 let asked = 0
 
 /** One asked item on a host that answers its reads and takes, holds or refuses its answer. */
-function askFixture(ask: BotItemAsk, host: Host = {}, press?: string) {
-  const text = botItemAskText(ask)
+function askFixture(ask: BotItemAsk | string, host: Host = {}, press?: string) {
+  const prose = typeof ask === 'string'
+  const text = prose ? ask : botItemAskText(ask)
   // As the host's note carries it: the prompts, without the context.
-  const question = ask.questions.map(({ prompt }) => prompt).join('\n')
+  const question = prose ? ask : ask.questions.map(({ prompt }) => prompt).join('\n')
   let reads = 0
   asked += 1
   const item = makeTestBotItem(asked, {
     owner: { botId: fixtureCos.id, name: fixtureCos.name },
     title: 'Export default',
     status: 'needs_you',
-    question: botItemQuestionView('e4', { text, ask }),
+    question: botItemQuestionView('e4', prose ? { text } : { text, ask }),
     waitingAsk: host.waitingAsk ?? 'e4'
   })
+  const row = { uid: item.uid, question, ...(prose ? {} : { questionId: 'e4' }) }
   return defineFixture({
     width: 520,
     store: { workspaceSessionReady: true },
     setup: () => {
       stubBots([fixtureCos])
+      if (host.draft) {
+        const scope = botItemAskDraftScope({ id: fixtureCos.id, hostId: fixtureCos.hostId }, row)
+        updateNativeChatComposerDraft(scope, { text: host.draft }, 'immediate')
+      }
       const { runtime } = window.api
       const { call } = runtime
       Reflect.set(runtime, 'call', async (request: Parameters<typeof call>[0]) => {
@@ -87,7 +96,7 @@ function askFixture(ask: BotItemAsk, host: Host = {}, press?: string) {
             theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light'
           })}
         >
-          <NativeChatBotNeedsYouCards items={[{ uid: item.uid, questionId: 'e4', question }]} />
+          <NativeChatBotNeedsYouCards items={[row]} />
         </div>
       </NativeChatVisualOwnerContext.Provider>
     ),
@@ -156,3 +165,14 @@ export const severalPicks = askFixture({
   questions: [{ ...EXPORT.questions[0]!, multi: true }]
 })
 export const replaced = askFixture(EXPORT, { waitingAsk: 'e9' })
+export const noOptions = askFixture({
+  questions: [{ prompt: 'What should the empty state say?', options: [] }]
+})
+export const prose = askFixture(
+  'What is the customer called?\n\nI only have the order number, and the invoice needs a name.'
+)
+export const typed = askFixture(EXPORT, { draft: 'Neither.\nUse Parquet for the big exports.' })
+export const keptDraft = askFixture(EXPORT, {
+  waitingAsk: 'e9',
+  draft: 'Neither, use Parquet for the big exports.'
+})
