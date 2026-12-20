@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
 import type { PluginFrameEntry } from '../../../shared/plugins/frames/plugin-frame-bridge'
 import type { Store } from '../../persistence/loading-store/store'
+import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plugin-paired-frame'
+import { openPluginFrameFromServer } from '../../plugins/panels/paired-frames/plugin-paired-frame-entry'
 import type { PluginService } from '../../plugins/plugin-service'
 import { bindPluginPanelOwnerLifecycle } from '../../plugins/panels/panel-lifetime/plugin-panel-owner-lifecycle'
 import { preparePluginFrameGuest } from '../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'
@@ -14,11 +16,16 @@ import {
 import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
 import { rendererPanelOwner } from './plugin-panel-owner-key'
 
+const pairedTargetSchema = lazyZodSchema(() =>
+  z.object({ environmentId: z.string().min(1), workspaceId: z.string().min(1).optional() })
+)
+
 const readPanelEntryArgsSchema = lazyZodSchema(() =>
   z.object({
     pluginKey: z.string().min(1),
     panelId: z.string().min(1),
-    theme: pluginFrameThemeSchema.optional()
+    theme: pluginFrameThemeSchema.optional(),
+    server: pairedTargetSchema.optional()
   })
 )
 
@@ -26,13 +33,19 @@ const readCustomEditorEntryArgsSchema = lazyZodSchema(() =>
   z.object({
     pluginKey: z.string().min(1),
     editorId: z.string().min(1),
-    theme: pluginFrameThemeSchema.optional()
+    theme: pluginFrameThemeSchema.optional(),
+    server: pairedTargetSchema.optional()
   })
 )
 
 export { rendererPanelOwner }
 
-type FrameRequest = { pluginKey: string; surface: 'panel' | 'editor'; id: string }
+type FrameRequest = {
+  pluginKey: string
+  surface: 'panel' | 'editor'
+  id: string
+  server?: PluginPairedFrameTarget
+}
 
 /** Desktop frame entries: an isolated guest, or (kill switch off) the srcdoc iframe document. */
 export function registerPluginFrameEntryHandlers(
@@ -40,7 +53,7 @@ export function registerPluginFrameEntryHandlers(
   pluginService: PluginService,
   ipc: IpcHandleRegistrar = ipcMain
 ): void {
-  const openFrameEntry = async (
+  const openLocalEntry = async (
     sender: IpcMainInvokeEvent['sender'],
     frame: FrameRequest
   ): Promise<PluginFrameEntry | null> => {
@@ -70,6 +83,23 @@ export function registerPluginFrameEntryHandlers(
     }
     return { ...entry, guest }
   }
+  const openFrameEntry = async (
+    sender: IpcMainInvokeEvent['sender'],
+    frame: FrameRequest
+  ): Promise<PluginFrameEntry | null> => {
+    const { server, ...local } = frame
+    // Guests only: a server's page never runs in the srcdoc fallback, inside Orca's own page.
+    if (!server || !isPluginFrameIsolationEnabled(store.getSettings())) {
+      return openLocalEntry(sender, local)
+    }
+    await pluginService.whenReady()
+    const served = await openPluginFrameFromServer(pluginService, sender, { ...local, server })
+    if (served && 'entry' in served) {
+      return served.entry
+    }
+    const entry = await openLocalEntry(sender, local)
+    return entry && served ? { ...entry, paired: served.paired } : entry
+  }
 
   ipc.handle('plugins:readPanelEntry', (event, args: unknown) => {
     const parsed = readPanelEntryArgsSchema.parse(args)
@@ -77,7 +107,8 @@ export function registerPluginFrameEntryHandlers(
     return openFrameEntry(event.sender, {
       pluginKey: parsed.pluginKey,
       surface: 'panel',
-      id: parsed.panelId
+      id: parsed.panelId,
+      server: parsed.server
     })
   })
 
@@ -87,7 +118,8 @@ export function registerPluginFrameEntryHandlers(
     return openFrameEntry(event.sender, {
       pluginKey: parsed.pluginKey,
       surface: 'editor',
-      id: parsed.editorId
+      id: parsed.editorId,
+      server: parsed.server
     })
   })
 }

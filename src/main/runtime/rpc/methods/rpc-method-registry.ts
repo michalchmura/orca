@@ -37,6 +37,7 @@ import { SSH_METHODS } from './ssh/ssh'
 import { PLUGIN_LIST_METHODS } from './plugins/plugin-list-rpc'
 import { PLUGIN_METHODS } from './plugins/plugins'
 import { PLUGIN_VIEW_METHODS } from './plugins/plugin-view'
+import { PLUGIN_PAIRED_FRAME_METHODS } from './plugins/plugin-paired-frame-methods'
 import { PLUGIN_DEV_EMIT_METHODS } from './plugins/plugin-dev-emit'
 import { PLUGIN_DEV_REQUEST_METHODS } from './plugins/plugin-dev-request'
 import { PLUGIN_INSTALL_METHODS } from './plugins/plugin-install-methods'
@@ -158,6 +159,7 @@ const SERVICE_RPC_METHODS = [
   ...PLUGIN_LIST_METHODS,
   ...PLUGIN_METHODS,
   ...PLUGIN_VIEW_METHODS,
+  ...PLUGIN_PAIRED_FRAME_METHODS,
   ...PLUGIN_DEV_EMIT_METHODS,
   ...PLUGIN_DEV_REQUEST_METHODS,
   ...PLUGIN_INSTALL_METHODS,

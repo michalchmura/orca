@@ -33,6 +33,7 @@ import type { ValidDiscoveredPlugin } from '../discovery/plugin-discovery'
 import type { PluginWorkerHandle } from '../workers/parent-process/plugin-host-process-types'
 import { PluginHostCallError } from '../workers/host-api/plugin-host-call-scope'
 import type { PluginRuntimeDelegate } from '../workers/host-api/plugin-host-service-bindings'
+import { isPluginFrameViewer, pluginDelegateForFrame } from './plugin-frame-viewers'
 import { readPluginWorkspaceChange } from '../runtime/plugin-runtime-binding'
 import {
   pluginFrameEventPayload,
@@ -116,11 +117,20 @@ export class PluginPanelBridge {
     // Why: a panel that subscribes after the last change (or before Orca focused a workspace)
     // would otherwise show nothing until the next one.
     if (event === 'workspace.changed') {
-      const owed = this.replays.get(panelId) ?? new Set<PluginEventName>()
-      owed.add(event)
-      this.replays.set(panelId, owed)
-      void this.replay(panelId)
+      this.replayWorkspace(panelId)
     }
+  }
+
+  /** Sends the panel its current workspace if it subscribed: on subscribe, and when a paired
+   *  desktop showing it focuses another one. */
+  replayWorkspace(panelId: string): void {
+    if (!this.subscriptions.get(panelId)?.has('workspace.changed')) {
+      return
+    }
+    const owed = this.replays.get(panelId) ?? new Set<PluginEventName>()
+    owed.add('workspace.changed')
+    this.replays.set(panelId, owed)
+    void this.replay(panelId)
   }
 
   /** Delivers the current state for each subscription still owed it, once the channel is open. */
@@ -133,7 +143,9 @@ export class PluginPanelBridge {
     }
     this.replays.delete(panelId)
     for (const event of owed) {
-      const { context } = (await readPluginWorkspaceChange(delegate)).change
+      const { context } = (
+        await readPluginWorkspaceChange(pluginDelegateForFrame(delegate, panelId))
+      ).change
       const payload = { context: pluginFrameWorkspaceContext(context) }
       if (
         this.channels.get(panelId) === channel &&
@@ -231,6 +243,8 @@ export class PluginPanelBridge {
     for (const [panelId, channel] of this.channels) {
       if (
         (!only || channel.pluginKey === only.pluginKey) &&
+        // This host's own focus is not a paired desktop's.
+        !(event === 'workspace.changed' && isPluginFrameViewer(panelId)) &&
         this.subscriptions.get(panelId)?.has(event) === true &&
         this.deps.findApprovedPlugin(channel.pluginKey) &&
         pluginEventCapabilityGranted(event, this.deps.grantedCapabilities(channel.pluginKey))
