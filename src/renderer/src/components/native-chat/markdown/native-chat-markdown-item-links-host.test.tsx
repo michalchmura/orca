@@ -80,7 +80,7 @@ function clickItemLink(): void {
       />
     </NativeChatVisualOwnerContext.Provider>
   )
-  fireEvent.click(getByRole('link', { name: 'Release checklist' }))
+  fireEvent.click(getByRole('link', { name: /Release checklist$/ }))
 }
 
 /** Lets the item read's answer run through the open. */

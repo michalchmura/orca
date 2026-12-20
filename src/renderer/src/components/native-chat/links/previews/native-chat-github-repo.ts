@@ -21,6 +21,8 @@ import {
 } from '../../../../../../shared/execution-host/host-authority'
 import { githubPreviewRepoAuthorityKey } from './native-chat-github-route-repo'
 import type { Repo } from '../../../../../../shared/repository/repo-types'
+import { normalizeGitRemoteUrl } from '../../../../../../shared/git/remotes/git-remote-identity'
+import { getPublicForgeProviderForHost } from '../../../../../../shared/git/remotes/public-forge-host'
 import {
   isUnresolvedOwnerHostId,
   type ExecutionHostId
@@ -152,17 +154,34 @@ export function createNativeChatRepoSelector(
   }
 }
 
-/** The git repo behind the chat's workspace, with its GitHub remotes once resolved. */
-export function useNativeChatGitHubRepo(
-  worktreeId: string | undefined,
-  isVisible: boolean,
-  hostId?: ExecutionHostId
-): NativeChatGitHubRepo | null {
+/** The gitlab.com project `repo` is a checkout of. Null for a fork's `upstream`, where a number could
+ *  mean either project. */
+export function gitLabProjectPathOf(repo: Repo | null): string | null {
+  const identity = repo?.gitRemoteIdentity
+  if (!identity || identity.remoteName !== 'origin') {
+    return null
+  }
+  const remote = normalizeGitRemoteUrl(identity.remoteUrl)
+  const cut = remote?.indexOf('/') ?? -1
+  return remote && cut > 0 && getPublicForgeProviderForHost(remote.slice(0, cut)) === 'gitlab'
+    ? remote.slice(cut + 1)
+    : null
+}
+
+/** The git repo behind a chat's workspace. */
+export function useNativeChatRepo(worktreeId: string | undefined, hostId?: ExecutionHostId) {
   const selectRepo = useMemo(
     () => createNativeChatRepoSelector(worktreeId, hostId),
     [worktreeId, hostId]
   )
-  const repo = useAppStore(selectRepo)
+  return useAppStore(selectRepo)
+}
+
+/** The git repo behind the chat's workspace, with its GitHub remotes once resolved. */
+export function useNativeChatGitHubRepo(
+  repo: Repo | null,
+  isVisible: boolean
+): NativeChatGitHubRepo | null {
   const needsIssueSource = !!repo && repo.issueSourcePreference !== 'origin'
   const [resolved, setResolved] = useState(() => ({
     repo,

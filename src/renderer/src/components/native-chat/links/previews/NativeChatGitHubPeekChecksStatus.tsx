@@ -1,3 +1,6 @@
+import { Check, Circle, X } from 'lucide-react'
+import type { Forge } from '@/components/forge-state/forge-state-presentation'
+import { cn } from '@/lib/class-names'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
 import { getProviderChecksOutcome } from '../../../../../../shared/source-control/checks/provider-check-summary'
@@ -9,6 +12,23 @@ const PR_CHECKS_DOT_TONE: Record<PeekChecksOutcome, string> = {
   failure: 'bg-rose-500 dark:bg-rose-400',
   pending: 'bg-amber-500 dark:bg-amber-400',
   cancelled: 'bg-muted-foreground'
+}
+
+// Its own glyphs, so a passing check can never be read as the pull request's state.
+const GLYPHS = { success: Check, failure: X, pending: Circle, cancelled: X } as const
+const GLYPH_TONES: Record<Forge, Record<PeekChecksOutcome, string>> = {
+  github: {
+    success: 'text-(--forge-github-open)',
+    failure: 'text-(--forge-github-closed)',
+    pending: 'fill-current text-(--forge-github-pending)',
+    cancelled: 'text-(--forge-github-neutral)'
+  },
+  gitlab: {
+    success: 'text-(--forge-gitlab-success)',
+    failure: 'text-(--forge-gitlab-danger)',
+    pending: 'fill-current text-(--forge-gitlab-warning)',
+    cancelled: 'text-(--forge-unknown)'
+  }
 }
 
 function getChecksStatusLabel(outcome: PeekChecksOutcome, t: Translate): string {
@@ -25,9 +45,12 @@ function getChecksStatusLabel(outcome: PeekChecksOutcome, t: Translate): string 
 }
 
 export function NativeChatGitHubPeekChecksStatus({
-  item
+  item,
+  glyph
 }: {
   item: GitHubWorkItem
+  /** Draws one small mark in this forge's colors, for a place with no room for the count. */
+  glyph?: Forge
 }): React.JSX.Element | null {
   const t = useTranslate()
   if (item.type !== 'pr' || (item.state !== 'open' && item.state !== 'draft')) {
@@ -52,6 +75,22 @@ export function NativeChatGitHubPeekChecksStatus({
   const compactText = summary ? `${summary.passed}/${summary.total}` : 'CI'
   const statusLabel = getChecksStatusLabel(outcome, t)
   const accessibleLabel = summary ? `${statusLabel} (${compactText})` : statusLabel
+  if (glyph) {
+    const Glyph = GLYPHS[outcome]
+    return (
+      <Glyph
+        role="img"
+        aria-label={accessibleLabel}
+        aria-hidden={undefined}
+        strokeWidth={3}
+        className={cn(
+          'inline shrink-0 align-[-0.05em]',
+          outcome === 'pending' ? 'size-[0.5em]' : 'size-[0.8em]',
+          GLYPH_TONES[glyph][outcome]
+        )}
+      />
+    )
+  }
   return (
     <span
       role="img"

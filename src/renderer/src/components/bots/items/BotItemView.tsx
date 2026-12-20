@@ -272,7 +272,8 @@ export function BotItemBody(
     item.waitingAsk ?? item.question?.eventId,
     view,
     activityMounted,
-    follow.scrollMessageToTop
+    follow.scrollMessageToTop,
+    leaveEnd
   )
   const questionReveal = useBotItemQuestionReveal(scrollRef, follow.scrollMessageToTop)
   const waitingOn = waitingLine ? { ...waitingLine, asker: item.owner.name ?? bot.name } : null

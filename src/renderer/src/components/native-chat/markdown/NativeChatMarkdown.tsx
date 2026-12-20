@@ -3,9 +3,7 @@ import {
   cloneElement,
   isValidElement,
   useContext,
-  useEffect,
   useMemo,
-  useState,
   type ComponentProps,
   type ReactNode
 } from 'react'
@@ -44,7 +42,10 @@ import {
 } from './native-chat-markdown-file-destinations'
 import { isBoldOnlyParagraph } from './native-chat-bold-paragraph'
 import { remarkNativeChatListItemNumbers } from './native-chat-markdown-list-item-numbers'
-import { createNativeChatItemLinkExtension } from './native-chat-markdown-item-links'
+import { createNativeChatOrcaLinkExtension } from './native-chat-markdown-orca-references'
+import { useBareForgeReferences } from './native-chat-markdown-bare-references'
+import { useWordFadeArmed } from './use-word-fade-armed'
+import { ForgeLinkLabel } from '../links/references/NativeChatForgePill'
 import { NativeChatLinkPeek } from '../links/previews/NativeChatLinkPeek'
 import {
   createNativeChatMentionExtension,
@@ -57,20 +58,6 @@ import type { SlackPeople } from '../../../../../shared/connectors/slack-message
 import { NativeChatLinkPeekContext } from '../links/previews/native-chat-link-peek-context'
 import { useNativeChatLinkClick } from '../links/actions/native-chat-link-click-context'
 import './native-chat-markdown.css'
-
-/** Existing words stay opaque when a reply first starts growing. */
-function useWordFadeArmed(fading: boolean): boolean {
-  const [armed, setArmed] = useState(false)
-  useEffect(() => {
-    if (!fading) {
-      setArmed(false)
-      return
-    }
-    const frame = requestAnimationFrame(() => setArmed(true))
-    return () => cancelAnimationFrame(frame)
-  }, [fading])
-  return armed && fading
-}
 
 type NativeChatMarkdownProps = Omit<
   ComponentProps<typeof CommentMarkdown>,
@@ -120,7 +107,7 @@ function withFileDestinations(
       )
     : null
   // Mentions draw their spans over a visual's, as the merge below already lets them.
-  const items = createNativeChatItemLinkExtension(
+  const orcaLinks = createNativeChatOrcaLinkExtension(
     mentions?.components.span ?? visualExtension?.components.span
   )
   return {
@@ -128,7 +115,7 @@ function withFileDestinations(
       ...(visualExtension?.remarkPlugins ?? []),
       remarkNativeChatFileDestinations,
       ...(mentions?.remarkPlugins ?? []),
-      ...items.remarkPlugins
+      ...orcaLinks.remarkPlugins
     ],
     extraFlowSyntaxMarkers: visualExtension?.remarkPlugins.length
       ? visualExtension.extraFlowSyntaxMarkers
@@ -140,10 +127,14 @@ function withFileDestinations(
       span: [
         ...(visualExtension?.sanitizeAttributes.span ?? []),
         ...(mentions?.sanitizeAttributes.span ?? []),
-        ...(items.sanitizeAttributes.span ?? [])
+        ...(orcaLinks.sanitizeAttributes.span ?? [])
       ]
     },
-    components: { ...visualExtension?.components, ...mentions?.components, ...items.components }
+    components: {
+      ...visualExtension?.components,
+      ...mentions?.components,
+      ...orcaLinks.components
+    }
   }
 }
 
@@ -284,7 +275,8 @@ function createNativeChatImageExtension(
           <NativeChatMarkdownImageFallback src={src} alt={alt} Anchor={Anchor} />
         ),
       a: (props) => {
-        const renderAnchor = (children: ReactNode): ReactNode => {
+        const renderAnchor = (words: ReactNode): ReactNode => {
+          const children = <ForgeLinkLabel {...props} isPill={documentVariant} words={words} />
           const anchor =
             typeof Anchor === 'function' ? (
               <Anchor {...props}>{children}</Anchor>
@@ -353,7 +345,7 @@ export function NativeChatMarkdown({
   // A Slack message's drawn form has its tokens drawn already.
   const chatSlackPeople = useContext(NativeChatSlackPeopleContext)
   const slackPeople = slackMentions ? null : chatSlackPeople
-  const extension = useMemo(
+  const baseExtension = useMemo(
     () =>
       createNativeChatImageExtension(
         visualExtension,
@@ -389,6 +381,7 @@ export function NativeChatMarkdown({
     () => ({ rowKey, growing: contentGrowing }),
     [rowKey, contentGrowing]
   )
+  const extension = useBareForgeReferences(baseExtension, content, variant, contentGrowing)
   return (
     <NativeChatMarkdownCodeBlockContext.Provider value={codeBlockContext}>
       <CommentMarkdownCarouselImageContext.Provider
