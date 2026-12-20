@@ -14,7 +14,7 @@ export type PluginOpenReply =
 
 export function formatPluginOpenReply(result: PluginOpenReply): string {
   if (result.kind === 'panel') {
-    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
+    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca.`
   }
   if (result.kind === 'editor') {
     return `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`

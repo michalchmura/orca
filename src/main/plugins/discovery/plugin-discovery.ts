@@ -38,6 +38,7 @@ import {
   getRequiredTeamPlugins,
   teamAllowsMemberPluginSource
 } from '../installation/plugin-team-install-policy'
+import { readPluginPages } from '../pages/plugin-pages-file'
 import { logPluginManifestWarnings } from './plugin-manifest-warning-log'
 
 const INSTALLED_PLUGIN_DISCOVERY_CONCURRENCY = 8
@@ -129,6 +130,8 @@ async function readManifestDir(
     parsed.manifest,
     installedPublisher ?? localPluginPublisher(parsed.manifest.publisher)
   )
+  const pages = await readPluginPages(rootDir, manifest)
+  parsed.warnings = [...(parsed.warnings ?? []), ...pages.warnings]
   const pluginKey = qualifiedPluginKey(manifest)
   logPluginManifestWarnings(rootDir, pluginKey, parsed.warnings ?? [])
   const manifestPaths = isDev ? recordPluginDevManifest(rootDir, manifest) : undefined
@@ -176,7 +179,7 @@ async function readManifestDir(
   return {
     pluginKey,
     rootDir,
-    manifest,
+    manifest: pages.manifest,
     consentFingerprint: fingerprintPluginConsent(
       manifest,
       isDev
