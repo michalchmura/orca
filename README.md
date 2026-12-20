@@ -421,9 +421,9 @@ Patches 0021 and 0022. A plugin binds a key to one of its commands as before, in
 
 | | |
 | --- | --- |
-| Keys Orca's main process takes first | Cmd+N, Cmd+K, Cmd+P, Cmd+, and the others Orca handles before the page: a plugin's key on one of them now runs the plugin's command, from the window, a browser tab or a plugin's page, as it already did for keys the main process does not take. Orca's own action keeps its other keys (Create worktree keeps Cmd+Shift+N), and Settings > Shortcuts still changes or removes the plugin's key. Installing or updating such a plugin says which shortcut it replaces. |
+| Keys Orca's main process takes first | Cmd+N, Cmd+K, Cmd+P, Cmd+, and the others Orca handles before the page, except Force Reload and keys Orca leaves to the floating terminal or the page: a plugin's key on one of them now runs the plugin's command, from the window, a browser tab or a plugin's page, as it already did for keys the main process does not take. Orca's own action keeps its other keys (Create worktree keeps Cmd+Shift+N), and Settings > Shortcuts still changes or removes the plugin's key. Installing or updating such a plugin says which shortcut it replaces. |
 | Only global commands | A command with `"when": "workspace"` leaves those keys to Orca, because the main process does not know whether a workspace is open. |
-| Keyboard into its view | `orca plugin open <key> --panel <id> --focus` shows the panel or page and gives its frame the keyboard; the window stays where it is. A frame cannot take it by itself: focus moved by its own script leaves the keys with Orca. An Orca without the patch refuses the flag before it opens anything, so try once without it. |
+| Keyboard into its view | `orca plugin open <key> --panel <id> --focus` shows the panel or page and gives its frame the keyboard; the window stays where it is. A frame cannot take it by itself: focus moved by its own script leaves the keys with Orca. It fails with `not_focused` when the panel has no frame of its own (a components panel) or you moved on first. An Orca without the patch refuses the flag before it opens anything, so try once without it. |
 
 Bot Fleet uses both: Cmd+N opens its page with the keyboard in the box for a new task.
 
