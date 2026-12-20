@@ -19,6 +19,7 @@ import type { AgentSessionAttachParams } from '../../../native-chat/agent-sessio
 import { resolveHostStructuredAgentLaunchEnvironment } from '../../agent-session/launch/structured-agent-launch-support'
 import { structuredAgentCreateSupportAt } from '../../agent-session/launch/structured-agent-create-support-at'
 import type { StructuredAgentCreateSupportOptions } from '../../agent-session/launch/structured-agent-create-support-at'
+import type { StructuredAgentAccountHomeRequest } from '../../agent-session/installation/structured-agent-runtime-registration-types'
 import { structuredAgentRuntimeMetadata } from '../../agent-session/installation/structured-agent-runtime-metadata'
 import { structuredLaunchSeedOptions } from '../../../../shared/native-chat/input/session-options/native-chat-session-option-defaults'
 import { hasPersistedStructuredAgentSessionStore as hasPersistedStructuredAgentSessionStoreOnDisk } from '../../agent-session/records/agent-session-record-store-slot'
@@ -147,15 +148,7 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
     input: StructuredAgentSessionCreateIntentInput,
     resolveAccountHome:
       | ((
-          context: {
-            launchEnv: NodeJS.ProcessEnv
-            location: {
-              executionHostId: string
-              wslDistro: string | null
-              workspaceId: string
-              workspaceKind: 'folder' | 'git-worktree'
-            }
-          },
+          context: Pick<StructuredAgentAccountHomeRequest, 'launchEnv' | 'location' | 'sessionId'>,
           permissionMode?: string
         ) => AgentSessionAccountHome | Promise<AgentSessionAccountHome>)
       | null
@@ -200,7 +193,11 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
       ? (await this.resolveRuntimeFileTarget(input.worktree)).worktree.path
       : ''
     const permissionMode = options?.[AGENT_CHAT_PERMISSION_MODE_OPTION_ID]
-    const selectedAccountHome = await resolveAccountHome({ launchEnv, location }, permissionMode)
+    const { sessionId } = input.envelope
+    const selectedAccountHome = await resolveAccountHome(
+      { launchEnv, location, sessionId },
+      permissionMode
+    )
     // Adoption pins the transcript's actual account home; fresh-create defaults may open a blank conversation under the old name.
     const adoption =
       resumeFrom && transcriptImport

@@ -1,6 +1,6 @@
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
 import { requireLegacyAgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
-import { getClaudeProfileRouter } from '../../claude-accounts/profiles/routing/claude-profile-installed-router'
+import { claudeRouterFor } from '../../claude-accounts/profiles/routing/claude-account-pins'
 import { applyClaudeLaunchPreparation } from '../../claude-accounts/runtime-auth/environment'
 import { agentSessionPinnedLaunchDirectory } from '../../runtime/agent-session/records/agent-session-record-launch-directory'
 import type { StructuredAgentLaunchSources } from '../../runtime/agent-session/launch/structured-agent-launch-composition'
@@ -48,7 +48,7 @@ export function claudeNamingInvocation(
     const directory = pinned
       ? Promise.resolve(pinned)
       : sources.resolveWorkspacePath(record.location.workspaceId)
-    const router = getClaudeProfileRouter()
+    const router = claudeRouterFor(record)
     const policy = router?.preparation()
     const systemHome = router?.systemDefaultHome()
     const savedHome = requireLegacyAgentSessionAccountHome(record.accountHome).path

@@ -21,6 +21,7 @@ import {
 import {
   sameAccountHome,
   UsageLimitRelaunchedCuts,
+  usageLimitAccountWitness,
   usageLimitCutLaunch,
   usageLimitAttributionBindingHolds,
   type UsageLimitAttributionBinding
@@ -95,7 +96,7 @@ export class UsageLimitAccountHolds {
     )
     const auto = host.usageLimitAutoContinue
     const binding = {
-      witness: record ? auto?.accountWitness?.(record.provider) : undefined,
+      witness: record ? usageLimitAccountWitness(host, record) : undefined,
       launchFence: record?.launchedAccount?.fence,
       runtimeFence: record?.lease?.runtimeFence
     }
@@ -118,7 +119,7 @@ export class UsageLimitAccountHolds {
     try {
       // WSL readings never reach this host, so a WSL launch keeps the cut's own reset.
       if (record && record.location.wslDistro === null) {
-        // Off WSL a launch home follows only the provider's selection, never the chat.
+        // Off WSL a launch home follows the provider's selection or the bot's account (both witnessed).
         const target = JSON.stringify([binding.witness, record.provider])
         const launch =
           this.launchHomes.get(target) ??

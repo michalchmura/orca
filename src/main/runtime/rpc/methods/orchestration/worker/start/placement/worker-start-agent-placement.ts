@@ -104,6 +104,9 @@ export async function placeWorkerAgent(
       setupReceipt: EXISTING_WORKTREE_SETUP
     }
   }
+  if (args.mode.mode === 'terminal' || args.followUp?.reopensTerminal) {
+    args.runtime.botClaudeAccounts.refuseTerminalWorker(args.dispatchId, args.agent)
+  }
   const reopened =
     existing && (await args.followUp?.reopen?.(args.dispatchId, args.launch.preferences))
   if (existing && reopened) {

@@ -5,6 +5,7 @@ import {
   resolvePublishedUsageLimitState,
   type UsageLimitCutDisposition
 } from './structured-agent-session-usage-limit-disposition'
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import type { UsageLimitSweepDeps } from './structured-agent-session-host-background'
 import {
   attemptIdentity,
@@ -74,7 +75,8 @@ export async function updateUsageLimitCancel(args: {
     }
     await write(input.sessionId, { turnItemId: input.turnItemId, resetsAt: input.resetsAt })
     if (allowSwitch) {
-      const provider = deps.host.store.getRecord(input.sessionId)?.provider
+      const record = deps.host.store.getRecord(input.sessionId)
+      const provider = claudeChatPin(record) === undefined ? record?.provider : undefined
       deps.host.usageLimitAutoContinue?.allowSwitchForCut?.(provider, cut.turnEndedAt)
     }
     deps.publish(input.sessionId)

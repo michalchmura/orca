@@ -19,7 +19,10 @@ import {
 import { callRemoteStartWithRetryLaunchFallback } from '../../rpc/methods/orchestration/worker/start/worker-retry-launch-defaults'
 import { validateFederatedWorkerStartPlacement } from '../../rpc/methods/orchestration/worker/start/launch/worker-start-validation'
 import { resolveFederatedWorkerStartBudgets } from '../../rpc/methods/orchestration/worker/start/launch/worker-start-budgets'
-import { startingDispatchCreator } from '../../rpc/methods/orchestration/runs/dispatch-creator'
+import {
+  resolveDispatchCreator,
+  startingDispatchCreator
+} from '../../rpc/methods/orchestration/runs/dispatch-creator'
 import {
   isReadyRemoteFederatedWorkerStartReceipt,
   parseRemoteFederatedWorkerStartReceipt
@@ -56,6 +59,10 @@ export async function startFederatedWorker(args: FederatedWorkerStartRequest): P
       'invalid_argument',
       'Remote worker-start requires a durable retry request.'
     )
+  }
+  if (!params.terminal) {
+    const creator = resolveDispatchCreator(runtime, params.from, args.callerSession)
+    runtime.botClaudeAccounts.refuseRemoteWorker(creator, params.agent)
   }
   const worktree = params.worktree ?? 'current'
   if (worktree === 'current') {

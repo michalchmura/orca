@@ -125,7 +125,7 @@ async function stampWorkerChat(
 ): Promise<void> {
   const dispatch = runtime.getOrchestrationDb().getDispatchContextById(dispatchId)
   if (dispatch) {
-    await runtime.ensureStructuredAgentSessionHost()
+    await runtime.botClaudeAccounts.noteWorkerStarted(sessionId, dispatchId)
     stampWorkerChatActsFor(runtime, worktreeId, sessionId, dispatch.starter_person ?? 'owner')
   }
 }

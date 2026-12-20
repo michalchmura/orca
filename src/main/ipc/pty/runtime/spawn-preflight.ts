@@ -1,3 +1,4 @@
+import { pinnedClaudeRouter } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { withClaudeProfileTerminalEnv } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 import type { PtySpawnResult } from '../../../providers/pty/spawn-result'
 import { LocalPtyProvider } from '../../../providers/local-pty/local-pty-provider'
@@ -108,10 +109,18 @@ export async function prepareRuntimePtySpawn(
   ctx.gitBashAvailable = target.gitBashAvailable
   ctx.wslHoldReadAnchor = target.wslHoldReadAnchor
   ctx.codexSelectionTarget = target.codexSelectionTarget
-  args.env = withClaudeProfileTerminalEnv(args.env, ctx.codexSelectionTarget)
+  // A bot with its own Claude account: its terminals run `claude` on that one or not at all.
+  const botRouter = pinnedClaudeRouter(
+    ctx.deps.runtime?.botClaudeAccounts?.pinOfTerminal({
+      workspaceId: args.worktreeId,
+      claude: ctx.isClaudeLaunch || (!ctx.preAdoptedStablePane && args.launchAgent === 'claude'),
+      remote: Boolean(args.connectionId) || ctx.codexSelectionTarget.runtime === 'wsl'
+    })
+  )
+  args.env = withClaudeProfileTerminalEnv(args.env, ctx.codexSelectionTarget, botRouter)
   ctx.claudeAuth =
     ctx.isClaudeLaunch && ctx.deps.prepareClaudeAuth
-      ? await ctx.deps.prepareClaudeAuth(ctx.codexSelectionTarget)
+      ? await (botRouter?.prepareLaunch() ?? ctx.deps.prepareClaudeAuth(ctx.codexSelectionTarget))
       : null
 
   ctx.shouldPersistHostSessionBinding = args.persistHostSessionBinding === true
