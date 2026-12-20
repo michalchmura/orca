@@ -18,6 +18,7 @@ Upstream states are as of 2026-12-20.
 | `orca bot avatar --bot <id> --environment <server> --json` prints a bot's avatar: its kind, reference, revision and uploaded image. It only reads, and works with paired servers that run official Orca. | Both | [0005](patches/0005-feat-cli-read-a-bot-s-avatar-with-orca-bot-avatar.patch) | [#20](https://github.com/michalchmura/orca/pull/20) | Issue [#53278](https://github.com/stablyai/orca/issues/53278), open; PR [#75000](https://github.com/stablyai/orca/pull/75000), open |
 | While a workspace or bot of a paired server has the focus, a plugin's sidebar panel shows that server's own copy of the plugin, in Orca's window. Its file editors open in the main area. Plugins opt in; `michalchmura.ensemble` does ([details](#server-plugin-panels-in-the-window)). | Both | [0006](patches/0006-feat-plugins-show-a-paired-server-s-plugin-panel-in-.patch) | [#23](https://github.com/michalchmura/orca/pull/23) | Issue [#52269](https://github.com/stablyai/orca/issues/52269), open |
 | The Needs you row takes your own answer next to the options: typed text, plus images by paste, drop or the file picker. They go to the bot's server as files it can open. Questions without options get the same field. The draft stays with its question, also after a failed send or a restart. | Mac app | [0007](patches/0007-feat-bots-take-typed-text-and-images-as-a-Needs-you-.patch) | [#25](https://github.com/michalchmura/orca/pull/25) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open |
+| A plugin can add a full page to Orca: its own icon in the left app rail, opening over the whole main area. Nothing there today is replaced. The command palette and `orca plugin open` open it too, also with the rail off. Official Orca loads the same plugin without the page ([details](#plugin-pages)). | Both | [0008](patches/0008-feat-plugins-let-a-plugin-add-a-full-page-to-the-app.patch) | [#26](https://github.com/michalchmura/orca/pull/26) | Issues [#66337](https://github.com/stablyai/orca/issues/66337), [#42080](https://github.com/stablyai/orca/issues/42080) and [#12531](https://github.com/stablyai/orca/issues/12531), open; PRs [#36360](https://github.com/stablyai/orca/pull/36360) and [#42085](https://github.com/stablyai/orca/pull/42085) by others, open |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -229,7 +230,8 @@ signing variables set.
 
 `nq-mac-app.yml` takes the newest fork release, checks out the patches that release was built from,
 and builds each architecture on its own macOS runner. It launches the zipped app, checks the version,
-the signature and that **Check for Updates** stays off, then attaches it. On a clean Mac runner it
+the signature, that **Check for Updates** stays off and that a [plugin page](#plugin-pages) opens, then
+attaches it. On a clean Mac runner it
 then runs the commands above against the published files.
 
 A failure opens or updates one issue labelled `nq-mac-failure`. The server release stays published,
@@ -291,6 +293,37 @@ Panels with `ui: "components"` are not supported.
 - **Server side:** the plugin session's token stays on the server. Only the device that opened a
   page can call through it. Teammates of a bot you share are refused, as for all plugin methods.
 - **Opening files:** the Mac opens a file only in the workspace of that server you are looking at.
+
+## Plugin pages
+
+Patch 0008. A plugin declares its pages in `orca-pages.json`, next to `orca-plugin.json`:
+
+```json
+{
+  "pages": [
+    { "id": "home", "title": "Fleet", "icon": "bot", "entry": "src/page.ts", "whenHidden": "keep" }
+  ]
+}
+```
+
+An entry has the shape and rules of one in `contributes.panels`. Its `id` must differ from the
+plugin's panel ids, and the plugin needs `sandboxed-ui` or `trusted-worker`. It is a file of its own
+because official Orca refuses a manifest with a field it does not know, but ignores a file it does
+not know. So `engines.orca` stays as it is. A page that breaks a rule is left out and the plugin still
+loads; `orca plugin validate` says why. The patch brings a sample, `examples/plugins/hello-page`.
+
+| | |
+| --- | --- |
+| Where it opens | In the main window, over everything right of the rail and above the status bar. Orca draws the title above it. Workspaces brings back what was open. |
+| Ways in | Its icon in the rail, its name in the command palette, and `orca plugin open <plugin-key> --panel <page id>`. On a short rail, plugin pages fold into More before any of Orca's own. |
+| What it may do | What a panel of that plugin may do: same frame, permissions and API. |
+| Updates | An update that adds a page asks for approval once, as for a new panel. The installed version keeps running until then. |
+| The plugin goes away | Turned off or removed: Orca goes back to the view before the page. Crashed: the page reloads by itself, and after three crashes in a minute it shows an error until you open it again. |
+| While you work elsewhere | With `"whenHidden": "keep"` the page stays loaded. It gets no event when it is hidden or shown again. |
+
+A new Orca version can break the page while the patch still applies. `plugin-page-entry.test.tsx`
+clicks through the real rail and shell before each release is built, and the Mac build opens the
+sample's page in the packaged app.
 
 ## Server plugin panels on the desktop
 

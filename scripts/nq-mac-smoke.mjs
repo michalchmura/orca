@@ -2,11 +2,15 @@
 // Launches a packaged Orca.app the way a user does, then checks over Chromium's debugging port that
 // the window came up, that the app and its CLI report the expected nq version, and that "Check for
 // Updates" answers with the nq message instead of asking upstream. macOS only; for CI runners: it
-// uses the real profile of the account it runs in.
+// uses the real profile of the account it runs in. With --page-plugin it also checks a plugin page
+// (nq-mac-page-check.mjs), which needs an account that never ran Orca.
 //   node nq-mac-smoke.mjs --app /Applications/Orca.app --version 1.4.315+nq.2 [--screenshot out.png]
+//     [--page-plugin <dir of examples/plugins/hello-page>]
 import { spawn, spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { checkPluginPage, seedProfile } from './nq-mac-page-check.mjs'
 
 const flag = (name) => {
   const index = process.argv.indexOf(name)
@@ -35,6 +39,12 @@ must(plist.stdout.trim() === version, `Info.plist version is ${plist.out}`)
 const cli = join(app, 'Contents/Resources/bin/orca')
 const cliVersion = run(cli, ['--version'])
 must(cliVersion.stdout.trim() === version, `orca --version prints ${cliVersion.out}`)
+
+// A release built before patch 0008 has no sample plugin, so it has no page to check.
+const sample = flag('--page-plugin') && resolve(flag('--page-plugin'))
+const checksPage = Boolean(sample) && existsSync(join(sample, 'orca-pages.json'))
+if (checksPage) seedProfile(join(homedir(), 'Library/Application Support/orca'))
+else if (sample) console.log(`SKIP plugin page: no orca-pages.json in ${sample}`)
 
 let log = ''
 const child = spawn(join(app, 'Contents/MacOS/Orca'), [`--remote-debugging-port=${PORT}`], {
@@ -74,6 +84,18 @@ try {
     return answer.result?.runtime?.appVersion ? answer.result.runtime : null
   })
   must(local.appVersion === version, `orca status reports appVersion ${local.appVersion}`)
+  if (checksPage) {
+    await checkPluginPage({
+      page,
+      cli: (args) => run(cli, args).stdout,
+      targets: async () => (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json(),
+      connect,
+      waitFor,
+      must,
+      sample,
+      screenshot: flag('--screenshot')?.replace(/\.png$/, '-page.png')
+    })
+  }
   await sleep(15_000)
   must(exited === null, 'the app is still running 15 s later')
   must(!/\[updater\] release feed pinned/.test(log), 'no release feed was contacted')
