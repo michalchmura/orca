@@ -2,6 +2,8 @@ import { app } from 'electron'
 import { createDefaultLinuxLauncherBadge, type LinuxLauncherBadge } from './linux-launcher-badge'
 
 let unreadCount = 0
+let pluginCount = 0
+let disposed = false
 let linuxLauncherBadge: LinuxLauncherBadge | null = null
 
 function supportsDockBadge(): boolean {
@@ -9,14 +11,15 @@ function supportsDockBadge(): boolean {
 }
 
 function applyDockBadge(): void {
+  const count = unreadCount + pluginCount
   if (process.platform === 'darwin') {
-    const label = unreadCount === 0 ? '' : unreadCount > 99 ? '99+' : String(unreadCount)
+    const label = count === 0 ? '' : count > 99 ? '99+' : String(count)
     app.dock?.setBadge(label)
     return
   }
   if (process.platform === 'linux') {
     linuxLauncherBadge ??= createDefaultLinuxLauncherBadge()
-    linuxLauncherBadge.setCount(unreadCount)
+    linuxLauncherBadge.setCount(count)
   }
 }
 
@@ -30,8 +33,19 @@ export function setUnreadDockBadgeCount(count: number): void {
   applyDockBadge()
 }
 
+/** What plugins set with `badge.set`, added to Orca's own count; neither replaces the other. */
+export function setPluginDockBadgeCount(count: number): void {
+  if (disposed || count === pluginCount) {
+    return
+  }
+  pluginCount = count
+  applyDockBadge()
+}
+
 /** Quit path: lets the Linux helper hide the badge and exit instead of being orphaned. */
 export function disposeUnreadDockBadge(): void {
+  setPluginDockBadgeCount(0)
+  disposed = true
   linuxLauncherBadge?.dispose()
   linuxLauncherBadge = null
 }

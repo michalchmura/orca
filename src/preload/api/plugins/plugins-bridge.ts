@@ -9,6 +9,10 @@ import type { PluginHostCallOutcome } from '../../../shared/plugins/frames/plugi
 import type { PluginConsentRequest } from '../../../shared/plugins/approval/plugin-consent-request'
 import type { PluginChangeEvent } from '../../../shared/plugins/events/plugin-change-event'
 import {
+  PLUGIN_BADGES_CHANGED_CHANNEL,
+  type PluginBadgeCounts
+} from '../../../shared/plugins/contributions/plugin-badge-counts'
+import {
   PLUGIN_STATUS_BAR_CHANGED_CHANNEL,
   type PluginStatusBarOverrides
 } from '../../../shared/plugins/contributions/plugin-status-bar-state'
@@ -135,6 +139,15 @@ export const pluginsApi = {
     }
   },
   statusBarState: () => ipcRenderer.invoke('plugins:statusBarState'),
+  badgeCounts: () => ipcRenderer.invoke('plugins:badgeCounts'),
+  onBadgesChanged: (callback): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, counts: PluginBadgeCounts) =>
+      callback(counts)
+    ipcRenderer.on(PLUGIN_BADGES_CHANGED_CHANNEL, listener)
+    return () => {
+      ipcRenderer.removeListener(PLUGIN_BADGES_CHANGED_CHANNEL, listener)
+    }
+  },
   editorSaveHook: (event) => ipcRenderer.invoke('plugins:editorSaveHook', event),
   onStatusBarChanged: (callback): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, overrides: PluginStatusBarOverrides) =>
