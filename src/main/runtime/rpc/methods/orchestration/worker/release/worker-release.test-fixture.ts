@@ -211,6 +211,7 @@ export function createWorkerReleaseFixture() {
   return {
     db,
     runtime,
+    ctx,
     activeRunId,
     call,
     startWorker,
