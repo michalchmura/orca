@@ -6,10 +6,7 @@ import {
   type NativeChatLineDecoder
 } from '../../../../native-chat/transcript-tail-reader'
 import { TAIL_CHUNK_BYTES } from '../../../../native-chat/transcript-watching/transcript-tail-boundary'
-import type {
-  nativeChatTurnEvidenceObserverForAgent,
-  NativeChatTurnEvidence
-} from '../../../../native-chat/transcript-decoding/transcript-turn-evidence'
+import type { nativeChatTurnEvidenceObserverForAgent } from '../../../../native-chat/transcript-decoding/transcript-turn-evidence'
 import { transcriptFallbackId } from '../../../../native-chat/transcript-streaming/transcript-fallback-id'
 import {
   localTranscriptOffsetStartsInsideRecord,
@@ -17,6 +14,7 @@ import {
   readLocalTranscriptPathBoundaryCheckpoint,
   readLocalTranscriptSourceIdentity
 } from './worker-transcript-local-checkpoint'
+import type { WorkerTranscriptReadSuccess } from './worker-transcript-read'
 import {
   localWorkerTranscriptSourceIdentity,
   workerTranscriptForwardCursorInvalid,
@@ -26,19 +24,7 @@ import {
 
 const MAX_TRANSCRIPT_SCAN_BYTES = 8 * 1024 * 1024
 
-type LocalTranscriptReadSuccess = {
-  ok: true
-  filePath: string
-  sourceFingerprint: string
-  boundaryCheckpoint: string
-  messages: NativeChatMessage[]
-  nextOffset: number
-  limited: boolean
-  clipping: string[]
-  warnings: string[]
-  /** An initial page's newest turn marker, from the bytes it decoded. */
-  turn?: NativeChatTurnEvidence
-}
+type LocalTranscriptReadSuccess = WorkerTranscriptReadSuccess
 
 type LocalTranscriptPage = Omit<LocalTranscriptReadSuccess, 'boundaryCheckpoint'>
 
@@ -50,7 +36,8 @@ export async function readInitialLocalWorkerTranscriptPage(
   filePath: string,
   limit: number,
   decode: NativeChatLineDecoder,
-  turnObserver: ReturnType<typeof nativeChatTurnEvidenceObserverForAgent>
+  turnObserver: ReturnType<typeof nativeChatTurnEvidenceObserverForAgent>,
+  endOffset?: number
 ): Promise<LocalTranscriptReadResult> {
   const before = await readLocalTranscriptSourceIdentity(filePath)
   if (!before) {
@@ -61,12 +48,12 @@ export async function readInitialLocalWorkerTranscriptPage(
     limit,
     decode,
     false,
-    undefined,
+    endOffset,
     null,
     undefined,
     undefined,
     false,
-    turnObserver?.observe
+    turnObserver?.observe ?? (() => {})
   )
   const after = await readLocalTranscriptSourceIdentity(filePath)
   if (workerTranscriptSourceChanged(before, after, page.consumedTo, filePath)) {
@@ -94,6 +81,7 @@ export async function readInitialLocalWorkerTranscriptPage(
     limited: page.hasMore,
     clipping: [],
     warnings: recordWarnings(page.malformedRecordCount, page.oversizedRecordCount),
+    ...(page.messageOffsets ? { messageOffsets: page.messageOffsets } : {}),
     ...(turn ? { turn } : {})
   }
 }
