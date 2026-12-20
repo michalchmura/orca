@@ -25,7 +25,11 @@ import {
   stageNativeChatDraftFile
 } from '../../native-chat/drafts/native-chat-draft-attachment-staging'
 import { nativeChatDraftScopeSupportsStagedRemoteUploads } from '../../native-chat/drafts/native-chat-draft-scope'
-import { botItemCommentDraftScope } from './bot-item-comment-draft'
+import {
+  botItemAskDraftScope,
+  botItemCommentDraftScope,
+  markBotItemAskDraftSent
+} from './bot-item-comment-draft'
 import {
   botItemHeldAnswersScope,
   returnBotItemHeldAnswer,
@@ -452,6 +456,40 @@ it('keeps words typed between the read that confirms an answer and its reply', a
   await act(async () => reply({ eventId: 'e3' }))
   expect(draft()).toBe('Wait for CI')
   leave()
+})
+
+it('clears an answer typed on its chat row when only a read shows the host stored it', async () => {
+  for (const viewOpen of [false, true]) {
+    host.commentOnBotItem.mockClear()
+    const uid = `typed-lost-reply-${viewOpen}`
+    hostAsks(uid, askEvent('e2', 'Merge PR #22?'))
+    const leave = subscribeLiveItem(bot, uid, () => {})
+    await waitFor(() => expect(reads(uid)).toBe(1))
+    if (viewOpen) {
+      await shown(openItem(uid), (view) => view.eventsRead)
+    }
+    const scope = botItemAskDraftScope(bot, { uid, questionId: 'e2', question: 'Merge PR #22?' })
+    writeNativeChatDraftCache(scope, 'Only after CI')
+    const row = renderHook(() => useBotItemPendingComments(bot, uid, null, null, scope))
+    markBotItemAskDraftSent(scope)
+    act(() => row.result.current.send('Only after CI', [], 'e2', 'e2', false, [], [], yesTo('e2')))
+    await waitFor(() => expect(host.commentOnBotItem).toHaveBeenCalledTimes(1))
+    await act(async () => settle!.refuse('unavailable'))
+    expect(readNativeChatComposerDraft(scope).text).toBe('Only after CI')
+
+    const requestId = String(host.commentOnBotItem.mock.calls[0]?.[4])
+    items.get(uid)!.events.push({
+      id: 'e3',
+      kind: 'commented',
+      actor: { kind: 'owner' },
+      data: { text: 'Only after CI', requestId },
+      at: NOW
+    })
+    act(() => (viewOpen ? rereadBotItemView(bot, uid) : rereadLiveItem(bot, uid)))
+    await waitFor(() => expect(row.result.current.shown).toEqual([]))
+    expect(readNativeChatComposerDraft(scope).text).toBe('')
+    leave()
+  }
 })
 
 it("leaves nothing pending once the host takes a chat row's answer, unless the item's view has yet to read it", async () => {
