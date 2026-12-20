@@ -52,6 +52,7 @@ const startWorker: PluginWorkerFactory = async ({ pluginId, executeHostCall }) =
     notifyDataChanged: () => undefined,
     lastActivityAt: () => 0,
     inFlightCount: () => 0,
+    whenIdle: async () => undefined,
     dispose: async () => undefined,
     kill: () => undefined,
     onExit: (exit) => void exits.push(exit)
