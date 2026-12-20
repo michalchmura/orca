@@ -1,4 +1,4 @@
-From d8ef2b9bfe83b2bed620436ba4b577e55e1bc9ab Mon Sep 17 00:00:00 2001
+From bd7c1a545945e80ab6aadf2e4ac746ba0b69dc65 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
 Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
@@ -39,19 +39,21 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/main/plugins/pages/plugin-pages-file.ts   |  49 +++++
  .../app-shell/AppWorkspaceShellLazyHosts.tsx  |   8 +-
  .../src/app-shell/plugin-page-entry.test.tsx  | 137 +++++++++++++
- .../AppRail.plugin-page-focus.test.tsx        | 110 ++++++++++
- .../src/components/app-rail/AppRail.tsx       |  19 +-
+ .../app-rail/AppRail.plugin-pages.test.tsx    | 135 +++++++++++++
+ .../src/components/app-rail/AppRail.tsx       |  21 +-
  .../src/components/app-rail/AppRailButton.tsx |   8 +-
  .../components/app-rail/AppRailMoreMenu.tsx   |   6 +-
  .../app-rail/app-rail-destinations.ts         |   3 +-
  .../src/components/plugins/PluginsPage.tsx    |   5 +-
  .../page/PluginContributionActionPanel.tsx    |  11 +-
  .../plugins/rail-pages/PluginPageHost.tsx     |  54 +++++
- .../plugins/rail-pages/PluginPageSurface.tsx  |  52 +++++
- .../plugins/rail-pages/PluginRailPages.tsx    | 138 +++++++++++++
+ .../plugins/rail-pages/PluginPageSurface.tsx  |  57 ++++++
+ .../plugins/rail-pages/PluginRailPages.tsx    | 152 ++++++++++++++
+ .../plugins/rail-pages/orca-rail-names.ts     |  19 ++
  .../rail-pages/plugin-page-navigation.ts      |  34 ++++
  .../rail-pages/plugin-page-presence.ts        |  33 +++
  .../rail-pages/plugin-page-quick-actions.ts   |  41 ++++
+ .../plugin-page-view-request.test.ts          |  50 +++++
  .../rail-pages/plugin-page-view-request.ts    |  47 +++++
  .../view/plugin-view-request-handler.ts       |   5 +
  .../declarative/PluginDeclarativePanel.tsx    |   5 +-
@@ -64,7 +66,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/plugins/pages/plugin-pages.ts      |  85 ++++++++
  src/shared/plugins/plugin-list-entry.ts       |   2 +
  .../main-window-view-request.ts               |   8 +-
- 40 files changed, 1276 insertions(+), 50 deletions(-)
+ 42 files changed, 1390 insertions(+), 51 deletions(-)
  create mode 100644 examples/plugins/hello-page/orca-pages.json
  create mode 100644 examples/plugins/hello-page/orca-plugin.json
  create mode 100644 examples/plugins/hello-page/page.html
@@ -73,13 +75,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/main/plugins/pages/plugin-pages-file.test.ts
  create mode 100644 src/main/plugins/pages/plugin-pages-file.ts
  create mode 100644 src/renderer/src/app-shell/plugin-page-entry.test.tsx
- create mode 100644 src/renderer/src/components/app-rail/AppRail.plugin-page-focus.test.tsx
+ create mode 100644 src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx
  create mode 100644 src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx
  create mode 100644 src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx
  create mode 100644 src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx
+ create mode 100644 src/renderer/src/components/plugins/rail-pages/orca-rail-names.ts
  create mode 100644 src/renderer/src/components/plugins/rail-pages/plugin-page-navigation.ts
  create mode 100644 src/renderer/src/components/plugins/rail-pages/plugin-page-presence.ts
  create mode 100644 src/renderer/src/components/plugins/rail-pages/plugin-page-quick-actions.ts
+ create mode 100644 src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.test.ts
  create mode 100644 src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts
  create mode 100644 src/renderer/src/store/plugins/navigation/plugin-page-route.ts
  create mode 100644 src/shared/plugins/pages/plugin-pages.ts
@@ -870,12 +874,12 @@ index 00000000000..1d16e1f2924
 +  act(() => usePluginPanelsStore.getState().setPlugins([{ ...fleet, status: 'disabled' }]))
 +  expect(useAppStore.getState().activeView).toBe('terminal')
 +}, 60_000)
-diff --git a/src/renderer/src/components/app-rail/AppRail.plugin-page-focus.test.tsx b/src/renderer/src/components/app-rail/AppRail.plugin-page-focus.test.tsx
+diff --git a/src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx b/src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx
 new file mode 100644
-index 00000000000..c0df7b1c066
+index 00000000000..3e32f770681
 --- /dev/null
-+++ b/src/renderer/src/components/app-rail/AppRail.plugin-page-focus.test.tsx
-@@ -0,0 +1,110 @@
++++ b/src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx
+@@ -0,0 +1,135 @@
 +// @vitest-environment happy-dom
 +
 +import { act, cleanup, render } from '@testing-library/react'
@@ -883,6 +887,7 @@ index 00000000000..c0df7b1c066
 +import { TooltipProvider } from '@/components/ui/tooltip'
 +import { useAppStore } from '@/store'
 +import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
++import { setPluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 +import { getDefaultSettings } from '../../../../shared/orca-profiles/constants'
 +import type { PluginHostListEntry } from '../../../../shared/plugins/plugin-list-entry'
 +import type * as AppRailMoreMenu from './AppRailMoreMenu'
@@ -942,6 +947,7 @@ index 00000000000..c0df7b1c066
 +  vi.useRealTimers()
 +  useAppStore.setState(useAppStore.getInitialState(), true)
 +  usePluginPanelsStore.setState(usePluginPanelsStore.getInitialState(), true)
++  setPluginPageRoute(null)
 +})
 +
 +const railView = (): React.JSX.Element => (
@@ -986,8 +992,31 @@ index 00000000000..c0df7b1c066
 +  expect(item('plugin:acme.two/home')).toBeNull()
 +  expect(document.activeElement).toBe(item('more'))
 +})
++
++it("makes the open page's button the rail's tab stop, or More when it is folded", () => {
++  useAppStore.setState({ activeView: 'plugins' })
++  setPluginPageRoute('plugin:acme.two/home')
++  const tabStops = (): (string | null)[] =>
++    [...document.querySelectorAll('[data-app-rail-item][tabindex="0"]')].map((button) =>
++      button.getAttribute('data-app-rail-item')
++    )
++  const { rerender } = render(railView())
++  expect(tabStops()).toEqual(['plugin:acme.two/home'])
++  rail.capacity = 3
++  rerender(railView())
++  expect(tabStops()).toEqual(['more'])
++})
++
++it("names the plugin when a page would read as one of Orca's own entries", () => {
++  const tasks = pluginWithPage('tasks')
++  setPlugins([{ ...tasks, name: 'TASKS', panels: [{ ...tasks.panels[0]!, title: 'Tasks' }] }, ONE])
++  render(railView())
++  expect(item('tasks')?.getAttribute('aria-label')).toBe('Tasks')
++  expect(item('plugin:acme.tasks/home')?.getAttribute('aria-label')).toBe('Tasks (acme.tasks)')
++  expect(item('plugin:acme.one/home')?.getAttribute('aria-label')).toBe('one: Home')
++})
 diff --git a/src/renderer/src/components/app-rail/AppRail.tsx b/src/renderer/src/components/app-rail/AppRail.tsx
-index 7020980cdd6..f942bc72a78 100644
+index 7020980cdd6..9a45390dc8a 100644
 --- a/src/renderer/src/components/app-rail/AppRail.tsx
 +++ b/src/renderer/src/components/app-rail/AppRail.tsx
 @@ -44,6 +44,7 @@ import { AppRailAccountMenu } from './AppRailAccountMenu'
@@ -1043,6 +1072,15 @@ index 7020980cdd6..f942bc72a78 100644
      partition.more ? 'more' : 'customize',
      ...(revealCurrentShown ? (['revealCurrent'] as const) : []),
      ...(workspaceBoardShown ? (['workspaceBoard'] as const) : []),
+@@ -164,7 +165,7 @@ export function AppRail({
+           : 'more'
+         : settingsActive
+           ? 'account'
+-          : null
++          : pages.activeItem(partition, shownDestinations)
+   const [lastFocusedItem, setLastFocusedItem] = useState<AppRailItemId | null>(null)
+   const tabStopItem =
+     lastFocusedItem && renderedItems.includes(lastFocusedItem)
 @@ -206,9 +207,9 @@ export function AppRail({
          ?.focus({ preventScroll: true })
      })
@@ -1250,10 +1288,10 @@ index 00000000000..4477cdc2084
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx b/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx
 new file mode 100644
-index 00000000000..8042d047820
+index 00000000000..9eb9f60a05d
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/PluginPageSurface.tsx
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,57 @@
 +import { useLayoutEffect } from 'react'
 +import { useMobilePageEscape } from '@/components/mobile/use-mobile-page-escape'
 +import { RailPage } from '@/components/rail-page/RailPage'
@@ -1266,6 +1304,7 @@ index 00000000000..8042d047820
 +} from '@/store/plugins/catalog/plugin-contribution-catalog'
 +import { useAppStoreKey } from '@/store/use-app-store-keys'
 +import { closePluginPage, leaveMissingPluginPage } from './plugin-page-navigation'
++import { isOrcaRailName } from './orca-rail-names'
 +import { isPluginPageGone } from './plugin-page-presence'
 +
 +/** Orca's header over a plugin's page, which draws in the frame its panels use. */
@@ -1293,13 +1332,17 @@ index 00000000000..8042d047820
 +  }, [gone])
 +  useMobilePageEscape(tabKey === null ? null : closePluginPage)
 +  const title = panel?.title ?? ''
++  const source =
++    panel && [title, panel.pluginName].every((name) => isOrcaRailName(name, t))
++      ? panel.pluginKey
++      : panel?.pluginName
 +  // Without naming Esc: a press inside the page stays in the page.
 +  const closeLabel = t('auto.components.plugins.railPages.close', 'Close page')
 +  return (
 +    <RailPage as="main" aria-label={title}>
 +      <RailPageHeader
 +        title={title}
-+        meta={panel && panel.pluginName !== title ? panel.pluginName : undefined}
++        meta={source === title ? undefined : source}
 +        close={{ label: closeLabel, tooltip: closeLabel, onClose: closePluginPage }}
 +      />
 +      <RetainedPluginPanels shownTabKey={gone ? null : tabKey} />
@@ -1308,10 +1351,10 @@ index 00000000000..8042d047820
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx b/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx
 new file mode 100644
-index 00000000000..e70bb6292d8
+index 00000000000..9762c9cfe50
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/PluginRailPages.tsx
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,152 @@
 +import { useLayoutEffect, useMemo, useRef } from 'react'
 +import { railItemOwningFocus } from '@/components/app-rail/app-rail-focus-ownership'
 +import {
@@ -1335,6 +1378,8 @@ index 00000000000..e70bb6292d8
 +import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 +import { useAppStore } from '@/store/index'
 +import { subscribeAppStoreKeys, useAppStoreKey } from '@/store/use-app-store-keys'
++import { useTranslate } from '@/i18n/use-translate'
++import { isOrcaRailName } from './orca-rail-names'
 +import { openPluginPage } from './plugin-page-navigation'
 +
 +type PluginRail<Id> = {
@@ -1349,6 +1394,8 @@ index 00000000000..e70bb6292d8
 +    partition: AppRailPartition,
 +    builtIns: readonly Item[]
 +  ) => (Item | `plugin:${string}`)[]
++  /** The open page's button, or More when it is folded: where Tab enters the rail. */
++  activeItem: (partition: AppRailPartition, builtIns: readonly unknown[]) => AppRailItemId | null
 +  buttons: (
 +    partition: AppRailPartition,
 +    builtIns: readonly unknown[],
@@ -1398,6 +1445,7 @@ index 00000000000..e70bb6292d8
 +
 +/** The enabled plugins' pages for the app rail, in install order below Orca's own. */
 +export function usePluginRail<Id>(builtIn: Id | null): PluginRail<Id> {
++  const t = useTranslate()
 +  const pluginSystemEnabled = useAppStoreKey(
 +    'settings',
 +    (settings) => settings?.pluginSystemEnabled === true
@@ -1408,12 +1456,17 @@ index 00000000000..e70bb6292d8
 +  const rail = useMemo(() => {
 +    const pages = (pluginSystemEnabled ? panels : [])
 +      .filter((panel) => panel.page)
-+      .map((panel) => ({
-+        tabKey: panel.tabKey,
-+        label: pluginPanelAccessibleTitle(panel.pluginName.trim() || panel.pluginKey, panel.title),
-+        Icon: resolvePluginPanelIcon(panel.icon, panel.iconPath),
-+        current: panel.tabKey === shown
-+      }))
++      .map((panel) => {
++        const name = panel.pluginName.trim() || panel.pluginKey
++        const label = pluginPanelAccessibleTitle(name, panel.title)
++        return {
++          tabKey: panel.tabKey,
++          // As in the sidebar, a plugin's entry never reads as one of Orca's own.
++          label: isOrcaRailName(label, t) ? `${label} (${panel.pluginKey})` : label,
++          Icon: resolvePluginPanelIcon(panel.icon, panel.iconPath),
++          current: panel.tabKey === shown
++        }
++      })
 +    return {
 +      key: pluginSystemEnabled ? pluginPagesKey(panels) : '',
 +      count: pages.length,
@@ -1421,6 +1474,10 @@ index 00000000000..e70bb6292d8
 +        ...builtIns.slice(0, partition.shownDestinations),
 +        ...pages.slice(0, pagesShown(partition, builtIns)).map(({ tabKey }) => tabKey)
 +      ],
++      activeItem: (partition: AppRailPartition, builtIns: readonly unknown[]) => {
++        const index = pages.findIndex((page) => page.current)
++        return index < pagesShown(partition, builtIns) ? (pages[index]?.tabKey ?? null) : 'more'
++      },
 +      buttons: (
 +        partition: AppRailPartition,
 +        builtIns: readonly unknown[],
@@ -1447,8 +1504,33 @@ index 00000000000..e70bb6292d8
 +          onSelect: () => openPluginPage(tabKey)
 +        }))
 +    }
-+  }, [panels, pluginSystemEnabled, shown])
++  }, [panels, pluginSystemEnabled, shown, t])
 +  return { ...rail, currentDestination: shown === null ? builtIn : null }
++}
+diff --git a/src/renderer/src/components/plugins/rail-pages/orca-rail-names.ts b/src/renderer/src/components/plugins/rail-pages/orca-rail-names.ts
+new file mode 100644
+index 00000000000..b198c2f87ff
+--- /dev/null
++++ b/src/renderer/src/components/plugins/rail-pages/orca-rail-names.ts
+@@ -0,0 +1,19 @@
++import type { Translate } from '@/i18n/use-translate'
++
++/** Whether a name reads as one of the app rail's own entries, in the words those entries use. */
++export function isOrcaRailName(name: string, t: Translate): boolean {
++  const key = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase()
++  return [
++    t('appRail.workspaces', 'Workspaces'),
++    t('appRail.activity', 'Activity'),
++    t('auto.components.sidebar.SidebarNav.fee535205b', 'Tasks'),
++    t('auto.components.sidebar.SidebarNav.f323383e9a', 'Automations'),
++    t('auto.components.sidebar.SidebarNav.artifacts', 'Artifacts'),
++    t('auto.components.sidebar.SidebarNav.skills', 'Skills'),
++    t('auto.components.settings.PluginsSettingsSection.title', 'Plugins'),
++    t('auto.components.sidebar.SidebarNav.1b5c41caee', 'Orca Mobile'),
++    t('appRail.more', 'More'),
++    t('appRail.customize', 'Customize'),
++    t('appRail.account', 'Account')
++  ].some((own) => key(own) === key(name))
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-navigation.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-navigation.ts
 new file mode 100644
@@ -1576,6 +1658,62 @@ index 00000000000..b921bcf0203
 +      }
 +    }))
 +}
+diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.test.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.test.ts
+new file mode 100644
+index 00000000000..b5d9aaea8b0
+--- /dev/null
++++ b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.test.ts
+@@ -0,0 +1,50 @@
++// @vitest-environment happy-dom
++
++import { afterEach, expect, it } from 'vitest'
++import { useAppStore } from '@/store'
++import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
++import { openPluginPageView } from './plugin-page-view-request'
++
++const PAGE = 'plugin:acme.fleet/home'
++
++afterEach(() => {
++  useAppStore.setState(useAppStore.getInitialState(), true)
++  usePluginPanelsStore.setState(usePluginPanelsStore.getInitialState(), true)
++  window.localStorage.clear()
++})
++
++it('refuses to capture a page while Settings is open, which may hold unsaved edits', async () => {
++  usePluginPanelsStore.getState().setPlugins([
++    {
++      pluginKey: 'acme.fleet',
++      consentFingerprint: 'test',
++      name: 'Fleet',
++      version: '1.0.0',
++      publisher: 'acme',
++      status: 'idle',
++      needsReconsent: false,
++      isDev: false,
++      official: false,
++      bundled: false,
++      capabilities: [],
++      panels: [{ id: 'home', title: 'Home', tabKey: PAGE, page: true }],
++      commands: [],
++      hasWorker: false,
++      restarts: 0
++    }
++  ])
++  useAppStore.setState({ activeView: 'settings' })
++  const reply = await openPluginPageView(
++    {
++      requestId: 'shot',
++      kind: 'open-panel',
++      pluginKey: 'acme.fleet',
++      panelId: 'home',
++      capture: { guestRevision: null, timeoutMs: 1 }
++    },
++    PAGE,
++    async (requestId) => ({ requestId, ok: true })
++  )
++  expect(reply).toMatchObject({ ok: false, code: 'not_shown' })
++  expect(useAppStore.getState().activeView).toBe('settings')
++})
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-view-request.ts
 new file mode 100644
 index 00000000000..899d41b10cc
