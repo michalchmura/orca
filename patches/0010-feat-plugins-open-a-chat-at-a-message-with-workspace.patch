@@ -1,4 +1,4 @@
-From 3b1721a83493322dd2188139a81475f731eacbad Mon Sep 17 00:00:00 2001
+From bd9f5c4052fed06cb41de3a7ce2367487ca2cfad Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 12:12:43 +0000
 Subject: [PATCH] feat(plugins): open a chat at a message with workspace.open
@@ -21,9 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugin-host-workspace-method-bindings.ts  |  15 +-
  .../plugin-host-workspace-open-chat.test.ts   |  40 ++++
  .../src/components/bots/bot-session-open.ts   |  11 +-
+ .../native-chat-rail-jump-in-view.ts          |  25 +++
  .../use-native-chat-bot-link-jump.ts          |   7 +-
  .../use-native-chat-history-jump.ts           |  10 +-
- .../use-native-chat-rail-jump-landing.ts      |  39 ++++
+ .../use-native-chat-rail-jump-landing.ts      |   9 +
  ...native-chat-transcript-navigation.test.tsx | 101 ++++++++-
  .../use-native-chat-transcript-navigation.ts  |   5 +-
  .../view/plugin-view-chat-open.test.ts        | 212 ++++++++++++++++++
@@ -35,9 +36,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/workers/plugin-host-api-1-11.ts   |   3 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../plugin-host-api-workspace-methods.ts      |  16 +-
- 25 files changed, 762 insertions(+), 52 deletions(-)
+ 26 files changed, 757 insertions(+), 52 deletions(-)
  create mode 100644 src/main/plugins/view/plugin-view-desktop-binding.test.ts
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-workspace-open-chat.test.ts
+ create mode 100644 src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts
  create mode 100644 src/renderer/src/components/plugins/view/plugin-view-chat-open.test.ts
  create mode 100644 src/renderer/src/components/plugins/view/plugin-view-chat-open.ts
  create mode 100644 src/shared/plugins/workers/plugin-host-api-1-11.ts
@@ -469,6 +471,37 @@ index 5fa8bdfdc55..a4cedd273b6 100644
    if (opened && !signal?.aborted) {
      void markSeen(bot, [sessionId])
    }
+diff --git a/src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts b/src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts
+new file mode 100644
+index 00000000000..eb42c1c053f
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts
+@@ -0,0 +1,25 @@
++// Whether a jump's message got into view, for a caller that waits to hear it.
++
++// A virtualized jump re-measures its rows over a few frames; a slow window gets more time, not frames.
++const IN_VIEW_WAIT_MS = 2_000
++
++/** Tells once the landed row is drawn inside the transcript's viewport; never when it doesn't get there. */
++export function tellOnceInView(
++  root: HTMLElement,
++  landed: HTMLElement,
++  find: () => HTMLElement | null,
++  tell: () => void
++): void {
++  const giveUpAt = performance.now() + IN_VIEW_WAIT_MS
++  const check = (): void => {
++    const row = landed.isConnected ? landed : find()
++    const view = root.getBoundingClientRect()
++    const drawn = row?.getBoundingClientRect()
++    if (drawn && drawn.height > 0 && drawn.bottom > view.top && drawn.top < view.bottom) {
++      tell()
++    } else if (performance.now() < giveUpAt && root.isConnected) {
++      requestAnimationFrame(check)
++    }
++  }
++  requestAnimationFrame(check)
++}
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.ts
 index e6a2c8be290..d1500bc8a3b 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.ts
@@ -509,76 +542,30 @@ index 9fe27eb5896..5450cc528d8 100644
  
  /** What the committed transcript can do for a target now; `failed` means a page could not load, `budget-exhausted` means the page limit stopped before proving absence. */
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
-index d817a379c62..a26a830c5d7 100644
+index bbabc8496c9..06540cdec38 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
-@@ -11,6 +11,8 @@ export type NativeChatRailJump = {
-   offset?: number
-   highlight?: true
-   signal: AbortSignal
+@@ -6,2 +6,3 @@ import type { NativeChatTranscriptSlot } from '../../conversation/slots/native-c
+ import { botUpdateMemberIds } from '../../conversation/slots/native-chat-bot-chat-folds'
++import { tellOnceInView } from './native-chat-rail-jump-in-view'
+ 
+@@ -10,2 +11,4 @@ export type NativeChatRailJump = {
+   requestId: number
 +  /** Told once, when the message is drawn in view; a jump that doesn't get there never tells. */
 +  onLanded?: () => void
- }
- 
- const MAX_LANDING_FRAMES = 12
-@@ -82,6 +84,30 @@ function settleFoldLanding(
-   return () => cancelAnimationFrame(frame)
- }
- 
-+// A virtualized jump re-measures its rows over a few frames; a slow window gets more time, not frames.
-+const IN_VIEW_WAIT_MS = 2_000
-+
-+/** Tells once the landed row is drawn inside the transcript's viewport; never when it doesn't get there. */
-+function tellOnceInView(
-+  root: HTMLElement,
-+  landed: HTMLElement,
-+  find: () => HTMLElement | null,
-+  tell: () => void
-+): void {
-+  const giveUpAt = performance.now() + IN_VIEW_WAIT_MS
-+  const check = (): void => {
-+    const row = landed.isConnected ? landed : find()
-+    const view = root.getBoundingClientRect()
-+    const drawn = row?.getBoundingClientRect()
-+    if (drawn && drawn.height > 0 && drawn.bottom > view.top && drawn.top < view.bottom) {
-+      tell()
-+    } else if (performance.now() < giveUpAt && root.isConnected) {
-+      requestAnimationFrame(check)
-+    }
-+  }
-+  requestAnimationFrame(check)
-+}
-+
- /** The transcript window's own slot row; an expanded tool run nests rows with the same `data-index`. */
- export function nativeChatTranscriptSlotRow(
-   scrollRoot: HTMLElement | null,
-@@ -131,6 +157,7 @@ export function useNativeChatRailJumpLanding({
-   const alignRow = useEffectEvent((target: HTMLElement, offset: number | undefined) =>
-     scrollMessageToTop(target, 'start', offset)
+   offset?: number
+@@ -98,2 +101,3 @@ export function useNativeChatRailJumpLanding({
    )
 +  const slotIndexNow = useEffectEvent((id: string) => nativeChatSlotIndexOf(slots, id))
    const notifyScroll = useEffectEvent(() => onScroll?.())
-   const complete = useEffectEvent((jump: NativeChatRailJump, landed: boolean) => {
-     servicedRef.current = jump.requestId
-@@ -176,6 +203,18 @@ export function useNativeChatRailJumpLanding({
-         )
-       }
+@@ -137,2 +141,7 @@ export function useNativeChatRailJumpLanding({
        complete(railJump, target !== null)
 +      if (target && railJump.onLanded) {
-+        // Read now: rows can move between the landing and the check that it is in view.
-+        const now = (): HTMLElement | null => {
-+          const row = nativeChatTranscriptSlotRow(root, slotIndexNow(railJump.messageId))
-+          return memberId
-+            ? (row?.querySelector<HTMLElement>(
-+                `[data-native-chat-bot-fold-member="${CSS.escape(memberId)}"]`
-+              ) ?? null)
-+            : row
-+        }
-+        tellOnceInView(root, target, now, railJump.onLanded)
++        // Read again: rows can move between the landing and the check that it is in view.
++        const rowNow = () => nativeChatTranscriptSlotRow(root, slotIndexNow(railJump.messageId))
++        tellOnceInView(root, target, rowNow, railJump.onLanded)
 +      }
      }
-     let cancelFoldLanding: (() => void) | undefined
-     const align = (target: HTMLElement): void =>
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.test.tsx b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.test.tsx
 index 743053acd3a..a6e0bd41fc3 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.test.tsx
@@ -720,7 +707,7 @@ index 743053acd3a..a6e0bd41fc3 100644
    const chat = mountNavigation(true)
    fireEvent.click(chat.view.getByRole('button', { name: 'Folded update' }))
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
-index 4716d453baf..9359dffaf50 100644
+index d1c1cbde602..8debccc648b 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
 @@ -108,6 +108,7 @@ export function useNativeChatNavigation({
