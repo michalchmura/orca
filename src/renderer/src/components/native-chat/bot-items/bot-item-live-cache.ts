@@ -79,6 +79,11 @@ export function getTakenAnswer(key: string, askId: string): string | null {
 
 export const subscribeLiveReadCache = cacheListeners.subscribe
 
+/** A kept draft of an ended ask went: its row may fold now. */
+export function notifyLiveReadCache(): void {
+  cacheListeners.notify()
+}
+
 function ensureLiveItem(key: string): LiveItem {
   const entry = liveItems.get(key) ?? {
     item: null,
@@ -182,7 +187,7 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
       notifyRows(entry)
     }
     if (changed) {
-      cacheListeners.notify()
+      notifyLiveReadCache()
     }
   } catch (error) {
     markEntryStale(entry)
