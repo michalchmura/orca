@@ -1,0 +1,2446 @@
+From 7d3eac843617194658da50e8838d9ebda736c54c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 15:24:52 +0000
+Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
+ back to screens as they were viewed
+
+A new "Show or hide Orca (from any app)" shortcut (Cmd+` on Mac, unbound elsewhere) is registered
+with the OS. In front, Orca hides and the previous app gets focus; otherwise the window used last
+comes forward, also when hidden or minimized. Settings > Shortcuts says when the OS refuses a key.
+
+Back/Forward (now also Cmd+[ and Cmd+] on Mac) records workspace screens instead of workspaces only:
+tab, the tabs of the other splits, focus, both sidebars and the item open in a bot's panel, plus
+Settings and the other pages. Closed tabs and deleted workspaces are skipped, and a screen passed
+through in under 0.4 s is no step. The last 50 steps are kept in this computer's localStorage as ids,
+so they survive a restart. Terminal panes get Ctrl+Cmd+[ and Ctrl+Cmd+] in place of the keys taken.
+
+Builds on the ideas of stablyai/orca#7203 (global hotkey) and #58599 (tab switches in history).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/main/keybindings/keybindings-broadcast.ts |   6 +
+ src/main/menu/app-menu-shortcut-hint.ts       |  14 +-
+ .../main-window/app-visibility-toggle.ts      |  19 ++
+ .../main-window/main-window-actions.ts        |   9 +-
+ .../main-window/main-window-controller.ts     |   2 +
+ .../app-visibility-shortcut.test.ts           | 131 +++++++++++
+ .../activation/app-visibility-shortcut.ts     | 100 ++++++++
+ .../api/preferences/keybindings-bridge.ts     |   2 +
+ src/preload/api/preferences/settings-api.ts   |   2 +
+ .../src/app-shell/AppBackgroundServices.tsx   |  10 +
+ .../titlebar-worktree-history-controls.ts     |  10 +-
+ .../bots/items/use-bot-item-walk.ts           |  39 +++-
+ .../shortcuts/keybinding-title-copy.ts        |   2 +
+ .../shortcuts/shortcut-definition-catalog.ts  |  15 +-
+ .../shortcuts/use-keybinding-action-editor.ts |   8 +-
+ .../use-unregistered-system-bindings.ts       |  27 +++
+ .../navigation/worktree-keyboard-cycle.ts     |   8 +-
+ .../reopen-closed-workspace-tab.ts            |   5 +-
+ .../lib/app-commands/app-command-handlers.ts  |   4 +-
+ .../src/lib/keyboard/tab-number-shortcuts.ts  |   7 +-
+ .../worktree-activation-nav-registration.ts   |  13 +-
+ .../worktree-nav-view-history-replay.ts       |   8 +
+ .../WorkspaceScreenRecorderGate.tsx           |   7 +
+ .../saved-screen-history.test.ts              |  60 +++++
+ .../screen-history/saved-screen-history.ts    | 113 +++++++++
+ .../screen-history/workspace-screen-layout.ts | 122 ++++++++++
+ .../workspace-screen-recorder.ts              | 148 ++++++++++++
+ .../slices/ui/app-rail-preview-history.ts     |  16 +-
+ .../slices/ui/workspace-navigation-entry.ts   | 133 +++++++++++
+ .../slices/ui/workspace-navigation-history.ts | 215 ++++++++----------
+ .../slices/ui/workspace-screen-entry.test.ts  | 209 +++++++++++++++++
+ .../store/slices/ui/workspace-screen-entry.ts | 135 +++++++++++
+ src/shared/keybindings/definitions-core-2.ts  |  25 +-
+ src/shared/keybindings/definitions-core-3.ts  |   4 +-
+ src/shared/keybindings/definitions-core-4.ts  |  15 +-
+ src/shared/keybindings/definitions-support.ts |  26 +++
+ src/shared/keybindings/effective.ts           |   2 +
+ .../history-shortcut-defaults.test.ts         |  57 +++++
+ src/shared/keybindings/types.ts               |   1 +
+ 39 files changed, 1558 insertions(+), 171 deletions(-)
+ create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
+ create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
+ create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
+ create mode 100644 src/renderer/src/components/settings/shortcuts/use-unregistered-system-bindings.ts
+ create mode 100644 src/renderer/src/lib/workspace/screen-history/WorkspaceScreenRecorderGate.tsx
+ create mode 100644 src/renderer/src/lib/workspace/screen-history/saved-screen-history.test.ts
+ create mode 100644 src/renderer/src/lib/workspace/screen-history/saved-screen-history.ts
+ create mode 100644 src/renderer/src/lib/workspace/screen-history/workspace-screen-layout.ts
+ create mode 100644 src/renderer/src/lib/workspace/screen-history/workspace-screen-recorder.ts
+ create mode 100644 src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
+ create mode 100644 src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
+ create mode 100644 src/renderer/src/store/slices/ui/workspace-screen-entry.ts
+ create mode 100644 src/shared/keybindings/history-shortcut-defaults.test.ts
+
+diff --git a/src/main/keybindings/keybindings-broadcast.ts b/src/main/keybindings/keybindings-broadcast.ts
+index 5b89f39543f..4872fc595f9 100644
+--- a/src/main/keybindings/keybindings-broadcast.ts
++++ b/src/main/keybindings/keybindings-broadcast.ts
+@@ -1,6 +1,7 @@
+ import { BrowserWindow } from 'electron'
+ import type { KeybindingFileSnapshot } from '../../shared/keybindings/types'
+ import { refreshGrabShortcutPolicies } from '../browser/guest-lifecycle/input/shortcuts/browser-guest-grab-shortcuts'
++import { registerAppVisibilityShortcut } from '../window/activation/app-visibility-shortcut'
+ import { rebuildAppMenu } from '../menu/register-app-menu'
+ 
+ export function broadcastKeybindingsChanged(snapshot: KeybindingFileSnapshot): void {
+@@ -20,6 +21,11 @@ export function broadcastKeybindingsChanged(snapshot: KeybindingFileSnapshot): v
+   } catch (error) {
+     console.error('[keybindings] Failed to refresh grab shortcut policies:', error)
+   }
++  try {
++    registerAppVisibilityShortcut()
++  } catch (error) {
++    console.error('[keybindings] Failed to register the show/hide shortcut:', error)
++  }
+   try {
+     rebuildAppMenu()
+   } catch (error) {
+diff --git a/src/main/menu/app-menu-shortcut-hint.ts b/src/main/menu/app-menu-shortcut-hint.ts
+index dff67888934..cbf0386fb6f 100644
+--- a/src/main/menu/app-menu-shortcut-hint.ts
++++ b/src/main/menu/app-menu-shortcut-hint.ts
+@@ -28,17 +28,19 @@ const ELECTRON_KEY_TOKENS: Record<string, string> = {
+   NumpadSubtract: 'numsub'
+ }
+ 
+-function toNonMacMenuAccelerator(binding: string): string | null {
++/** null for chords Electron cannot express, such as a double-tapped modifier. */
++export function toElectronAccelerator(binding: string, platform: NodeJS.Platform): string | null {
+   const parsed = parseKeybinding(binding)
+   if (!parsed || parsed.doubleTapModifier || !parsed.key) {
+     return null
+   }
++  const isMac = platform === 'darwin'
+   const parts: string[] = []
+-  if (parsed.mod || parsed.control) {
++  if (parsed.control || (parsed.mod && !isMac)) {
+     parts.push('Ctrl')
+   }
+-  if (parsed.meta) {
+-    parts.push('Super')
++  if (parsed.meta || (parsed.mod && isMac)) {
++    parts.push(isMac ? 'Cmd' : 'Super')
+   }
+   if (parsed.alt) {
+     parts.push('Alt')
+@@ -62,6 +64,8 @@ export function appMenuShortcutHint(
+       : { label }
+   }
+   // Chromium's views menus draw a label tab as a literal arrow (#34491); show the first binding natively instead.
+-  const accelerator = bindings.map(toNonMacMenuAccelerator).find((value) => value !== null)
++  const accelerator = bindings
++    .map((binding) => toElectronAccelerator(binding, platform))
++    .find((value) => value !== null)
+   return accelerator ? { label, accelerator, registerAccelerator: false } : { label }
+ }
+diff --git a/src/main/startup/main-window/app-visibility-toggle.ts b/src/main/startup/main-window/app-visibility-toggle.ts
+new file mode 100644
+index 00000000000..7cc98447736
+--- /dev/null
++++ b/src/main/startup/main-window/app-visibility-toggle.ts
+@@ -0,0 +1,19 @@
++import { installAppVisibilityShortcut } from '../../window/activation/app-visibility-shortcut'
++import { focusedFullWindow } from '../../window/app-window-registry'
++import { mainProcessState as state } from '../main-process-state'
++import { focusExistingWindow, isWindowRevealBlocked } from './main-window-actions'
++
++/** The system-wide shortcut: hides Orca when it is in front, else brings back the window used last. */
++export function installAppVisibilityToggle(): void {
++  if (state.isServeMode) {
++    return
++  }
++  installAppVisibilityShortcut({
++    getKeybindings: () => state.core.keybindings?.getOverrides(),
++    show: () => {
++      if (!isWindowRevealBlocked()) {
++        focusExistingWindow({}, () => focusedFullWindow()?.window ?? null)
++      }
++    }
++  })
++}
+diff --git a/src/main/startup/main-window/main-window-actions.ts b/src/main/startup/main-window/main-window-actions.ts
+index 452a6bee786..5a32b74d796 100644
+--- a/src/main/startup/main-window/main-window-actions.ts
++++ b/src/main/startup/main-window/main-window-actions.ts
+@@ -52,14 +52,17 @@ export function setMainWindowOpener(
+ }
+ 
+ // Not isQuittingForUpdate: preflight and deferred staging can abort or stall with the app still in use.
+-const isWindowRevealBlocked = (): boolean =>
++export const isWindowRevealBlocked = (): boolean =>
+   isNativeUpdateInstallUnderWay() || quitTeardownStartGate.hasStarted()
+ 
+-export function focusExistingWindow(request: DesktopActivationRequest = {}): void {
++export function focusExistingWindow(
++  request: DesktopActivationRequest = {},
++  getWindow: () => BrowserWindow | null = mainWindow
++): void {
+   focusExistingMainWindow({
+     app,
+     background: request.background === true,
+-    getWindow: () => mainWindow(),
++    getWindow,
+     openWindow,
+     // Repair rewrites renderer DACLs; second-click activation during a blank launch must wait for the gated opener.
+     // A window opened after committed quit teardown binds to dying services and hangs the exit (#37625).
+diff --git a/src/main/startup/main-window/main-window-controller.ts b/src/main/startup/main-window/main-window-controller.ts
+index afa6bbb69a8..bad7d3ea6b7 100644
+--- a/src/main/startup/main-window/main-window-controller.ts
++++ b/src/main/startup/main-window/main-window-controller.ts
+@@ -23,6 +23,7 @@ import {
+ } from '../../window/visibility/main-window-visibility'
+ import { setTrayAttention } from '../../tray/system-tray'
+ import { createSystemTrayDeferred } from './main-window-actions'
++import { installAppVisibilityToggle } from './app-visibility-toggle'
+ import { showRendererRecoveryPrompt } from './main-window-renderer-recovery-prompt'
+ import { installMainWindowAgentStatusListeners } from './main-window-agent-status'
+ import { mainProcessState as state } from '../main-process-state'
+@@ -199,6 +200,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
+   })
+   recordCrashBreadcrumb('main_window_created')
+   logStartupMilestone('window-created')
++  installAppVisibilityToggle()
+   const createTray = createSystemTrayDeferred(window, () => logStartupMilestone('tray-created'))
+   window.once('ready-to-show', () => {
+     logStartupMilestone('ready-to-show')
+diff --git a/src/main/window/activation/app-visibility-shortcut.test.ts b/src/main/window/activation/app-visibility-shortcut.test.ts
+new file mode 100644
+index 00000000000..56eefd49777
+--- /dev/null
++++ b/src/main/window/activation/app-visibility-shortcut.test.ts
+@@ -0,0 +1,131 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++import type { KeybindingOverrides } from '../../../shared/keybindings/types'
++
++type FakeWindow = {
++  visible: boolean
++  minimized: boolean
++  isDestroyed: () => boolean
++  isVisible: () => boolean
++  isMinimized: () => boolean
++  minimize: () => void
++  restore: () => void
++}
++
++const os = vi.hoisted(() => {
++  const windows: FakeWindow[] = []
++  const focused: FakeWindow[] = []
++  const calls: string[] = []
++  const refused: string[] = []
++  return { windows, focused, calls, refused, active: false, keys: new Map<string, () => void>() }
++})
++
++vi.mock('electron', () => ({
++  app: {
++    isActive: () => os.active,
++    hide: () => os.calls.push('app.hide'),
++    show: () => os.calls.push('app.show')
++  },
++  BrowserWindow: {
++    getAllWindows: () => os.windows,
++    getFocusedWindow: () => os.focused.at(0) ?? null
++  },
++  globalShortcut: {
++    setSuspended: () => {},
++    register: (key: string, run: () => void) => {
++      if (os.refused.includes(key)) {
++        return false
++      }
++      os.keys.set(key, run)
++      return true
++    },
++    unregister: (key: string) => os.keys.delete(key)
++  },
++  ipcMain: {
++    handle: (_channel: string, read: () => string[]) => (readRefused = read),
++    on: () => {}
++  }
++}))
++
++let readRefused: () => string[] = () => []
++let keybindings: KeybindingOverrides = {}
++
++function fakeWindow(): FakeWindow {
++  const window: FakeWindow = {
++    visible: true,
++    minimized: false,
++    isDestroyed: () => false,
++    isVisible: () => window.visible,
++    isMinimized: () => window.minimized,
++    minimize: () => (window.minimized = true),
++    restore: () => (window.minimized = false)
++  }
++  os.windows.push(window)
++  return window
++}
++
++async function install(platform: NodeJS.Platform) {
++  vi.stubGlobal('process', { ...process, platform, env: {} })
++  vi.resetModules()
++  const shortcut = await import('./app-visibility-shortcut')
++  shortcut.installAppVisibilityShortcut({
++    getKeybindings: () => keybindings,
++    show: () => os.calls.push('show last window')
++  })
++  return shortcut
++}
++
++beforeEach(() => {
++  for (const list of [os.windows, os.focused, os.calls, os.refused]) {
++    list.length = 0
++  }
++  os.active = false
++  os.keys.clear()
++  keybindings = {}
++})
++
++describe('system-wide show/hide shortcut', () => {
++  it('hides the Mac app in front, and unhides it before showing the last window', async () => {
++    await install('darwin')
++    fakeWindow()
++    os.active = true
++    os.keys.get('Cmd+`')?.()
++    expect(os.calls).toEqual(['app.hide'])
++    os.active = false
++    os.keys.get('Cmd+`')?.()
++    expect(os.calls).toEqual(['app.hide', 'app.show', 'show last window'])
++  })
++
++  it('shows an active Mac app whose only window is minimized', async () => {
++    await install('darwin')
++    fakeWindow().minimized = true
++    os.active = true
++    os.keys.get('Cmd+`')?.()
++    expect(os.calls).toEqual(['app.show', 'show last window'])
++  })
++
++  it('minimizes every window off Mac and restores only those', async () => {
++    keybindings = { 'app.toggleVisibility': ['Mod+Alt+O'] }
++    await install('linux')
++    const [first, second, already] = [fakeWindow(), fakeWindow(), fakeWindow()]
++    already.minimized = true
++    os.focused.push(first)
++    os.keys.get('Ctrl+Alt+O')?.()
++    expect([first.minimized, second.minimized]).toEqual([true, true])
++    os.focused.length = 0
++    os.keys.get('Ctrl+Alt+O')?.()
++    expect([first.minimized, second.minimized, already.minimized]).toEqual([false, false, true])
++  })
++
++  it('follows changed keys, can be turned off, and reports refused ones', async () => {
++    const shortcut = await install('darwin')
++    os.refused.push('Cmd+Alt+O')
++    keybindings = { 'app.toggleVisibility': ['Mod+Alt+O', 'Mod+Alt+P', 'DoubleTap+Shift'] }
++    shortcut.registerAppVisibilityShortcut()
++    expect([...os.keys.keys()]).toEqual(['Cmd+Alt+P'])
++    expect(readRefused()).toEqual(['Mod+Alt+O', 'DoubleTap+Shift'])
++    keybindings = { 'app.toggleVisibility': [] }
++    shortcut.registerAppVisibilityShortcut()
++    expect(os.keys.size).toBe(0)
++    expect(readRefused()).toEqual([])
++  })
++})
+diff --git a/src/main/window/activation/app-visibility-shortcut.ts b/src/main/window/activation/app-visibility-shortcut.ts
+new file mode 100644
+index 00000000000..a9ba244201d
+--- /dev/null
++++ b/src/main/window/activation/app-visibility-shortcut.ts
+@@ -0,0 +1,100 @@
++import { app, BrowserWindow, globalShortcut, ipcMain } from 'electron'
++import { getEffectiveKeybindingsForAction } from '../../../shared/keybindings/effective'
++import type { KeybindingOverrides } from '../../../shared/keybindings/types'
++import { toElectronAccelerator } from '../../menu/app-menu-shortcut-hint'
++import { isBackgroundLaunch } from './foreground-activation-policy'
++
++type AppVisibilityOptions = {
++  getKeybindings: () => KeybindingOverrides | undefined
++  show: () => void
++}
++
++let options: AppVisibilityOptions | null = null
++let registered: string[] = []
++let failedBindings: string[] = []
++let minimizedWindows: BrowserWindow[] = []
++
++function visibleWindows(): BrowserWindow[] {
++  return BrowserWindow.getAllWindows().filter(
++    (window) => !window.isDestroyed() && window.isVisible() && !window.isMinimized()
++  )
++}
++
++function isAppInFront(): boolean {
++  return process.platform === 'darwin'
++    ? app.isActive() && visibleWindows().length > 0
++    : BrowserWindow.getFocusedWindow() !== null
++}
++
++function hideApp(): void {
++  if (process.platform === 'darwin') {
++    app.hide()
++    return
++  }
++  // Minimizing hands focus to the previous app and keeps the taskbar entry.
++  minimizedWindows = visibleWindows()
++  minimizedWindows.forEach((window) => window.minimize())
++}
++
++export function toggleAppVisibility(): void {
++  if (isAppInFront()) {
++    hideApp()
++    return
++  }
++  if (process.platform === 'darwin') {
++    app.show()
++  }
++  for (const window of minimizedWindows) {
++    if (!window.isDestroyed() && window.isMinimized()) {
++      window.restore()
++    }
++  }
++  minimizedWindows = []
++  options?.show()
++}
++
++/** Registers the current keys with the OS; runs again whenever shortcuts change. */
++export function registerAppVisibilityShortcut(): void {
++  if (!options) {
++    return
++  }
++  // Registering fails while the shortcut recorder has handling suspended.
++  globalShortcut.setSuspended(false)
++  registered.forEach((accelerator) => globalShortcut.unregister(accelerator))
++  registered = []
++  failedBindings = []
++  const bindings = getEffectiveKeybindingsForAction(
++    'app.toggleVisibility',
++    process.platform,
++    options.getKeybindings()
++  )
++  for (const binding of bindings) {
++    const accelerator = toElectronAccelerator(binding, process.platform)
++    if (accelerator && tryRegister(accelerator)) {
++      registered.push(accelerator)
++    } else {
++      failedBindings.push(binding)
++    }
++  }
++}
++
++function tryRegister(accelerator: string): boolean {
++  try {
++    return globalShortcut.register(accelerator, toggleAppVisibility)
++  } catch (error) {
++    console.warn(`[window] Could not register the show/hide shortcut ${accelerator}:`, error)
++    return false
++  }
++}
++
++export function installAppVisibilityShortcut(next: AppVisibilityOptions): void {
++  if (options || isBackgroundLaunch()) {
++    return
++  }
++  options = next
++  ipcMain.handle('keybindings:getUnregisteredSystemBindings', () => failedBindings)
++  ipcMain.on('ui:setShortcutRecorderFocused', (_event, recording: unknown) =>
++    globalShortcut.setSuspended(recording === true)
++  )
++  registerAppVisibilityShortcut()
++}
+diff --git a/src/preload/api/preferences/keybindings-bridge.ts b/src/preload/api/preferences/keybindings-bridge.ts
+index febe0fd03fc..daa4e48cbac 100644
+--- a/src/preload/api/preferences/keybindings-bridge.ts
++++ b/src/preload/api/preferences/keybindings-bridge.ts
+@@ -12,6 +12,8 @@ export const keybindingsApi = {
+   }): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:setAction', args),
+   reload: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:reload'),
+   openFile: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:openFile'),
++  getUnregisteredSystemBindings: (): Promise<string[]> =>
++    ipcRenderer.invoke('keybindings:getUnregisteredSystemBindings'),
+   revealFile: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:revealFile'),
+   onChanged: (callback: (snapshot: KeybindingFileSnapshot) => void): (() => void) => {
+     const listener = (_event: Electron.IpcRendererEvent, snapshot: KeybindingFileSnapshot): void =>
+diff --git a/src/preload/api/preferences/settings-api.ts b/src/preload/api/preferences/settings-api.ts
+index 571614afdc3..5b270138f40 100644
+--- a/src/preload/api/preferences/settings-api.ts
++++ b/src/preload/api/preferences/settings-api.ts
+@@ -30,6 +30,8 @@ export type SettingsApi = {
+ }
+ 
+ export type KeybindingsApi = {
++  /** Show/hide bindings the OS refused; absent in browsers, which have no system-wide keys. */
++  getUnregisteredSystemBindings?: () => Promise<string[]>
+   get: () => Promise<KeybindingFileSnapshot>
+   ensureFile: () => Promise<KeybindingFileSnapshot>
+   setAction: (args: {
+diff --git a/src/renderer/src/app-shell/AppBackgroundServices.tsx b/src/renderer/src/app-shell/AppBackgroundServices.tsx
+index 2600d38074a..eac3b42349b 100644
+--- a/src/renderer/src/app-shell/AppBackgroundServices.tsx
++++ b/src/renderer/src/app-shell/AppBackgroundServices.tsx
+@@ -21,6 +21,11 @@ const WorkspacePortScanner = lazy(() =>
+     default: module.WorkspacePortScanner
+   }))
+ )
++const WorkspaceScreenRecorderGate = lazy(() =>
++  import('../lib/workspace/screen-history/WorkspaceScreenRecorderGate').then((module) => ({
++    default: module.WorkspaceScreenRecorderGate
++  }))
++)
+ // Linux and Windows never load the macOS permission prompts.
+ const MacosTccPromptNoticeHost = lazy(() =>
+   import('../hooks/MacosTccPromptNoticeHost').then((module) => ({
+@@ -97,6 +102,11 @@ export function AppBackgroundServices(): React.JSX.Element {
+           <WorkspacePortScanner />
+         </LazyBackgroundService>
+       ) : null}
++      {workspaceSessionReady ? (
++        <LazyBackgroundService boundaryId="app.background.workspace-screen-recorder">
++          <WorkspaceScreenRecorderGate />
++        </LazyBackgroundService>
++      ) : null}
+       <ActiveWorkspaceSyncGate />
+       {desktop && window.api?.platform?.get().platform === 'darwin' ? (
+         <LazyBackgroundService boundaryId="app.background.macos-tcc-prompt-notice">
+diff --git a/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts b/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
+index 7fe26509fc1..c98a55ae10b 100644
+--- a/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
++++ b/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
+@@ -10,11 +10,7 @@ export function shouldShowWorktreeHistoryControls(activeView: UISlice['activeVie
+   )
+ }
+ 
+-/** Back/forward act on the view behind; not while Bot templates is open over it. */
+-export function canNavigateWorktreeHistory(
+-  state: Pick<UISlice, 'activeView' | 'activeModal'>
+-): boolean {
+-  return (
+-    state.activeModal !== 'bot-templates' && shouldShowWorktreeHistoryControls(state.activeView)
+-  )
++/** Back/forward work on every page, also those without the arrows; not while Bot templates is open over one. */
++export function canNavigateWorktreeHistory(state: Pick<UISlice, 'activeModal'>): boolean {
++  return state.activeModal !== 'bot-templates'
+ }
+diff --git a/src/renderer/src/components/bots/items/use-bot-item-walk.ts b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
+index 40495b4a441..22cb9c988ef 100644
+--- a/src/renderer/src/components/bots/items/use-bot-item-walk.ts
++++ b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
+@@ -1,7 +1,7 @@
+ // The open item and the walk it steps through: the section it opened from. Stepping onto a Closed item not
+ // paged in yet reads the next page first; the current item stays up meanwhile, and a failed read keeps the
+ // place for Retry.
+-import { useEffect, useRef, useState } from 'react'
++import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+ import {
+   botItemWalkDrop,
+   botItemWalkExtend,
+@@ -10,6 +10,7 @@ import {
+   botItemWalkStep,
+   type BotItemWalk
+ } from '../../../../../shared/bots/bot-item-walk'
++import { useLatestHandler } from '@/lib/use-latest-handler'
+ import type { GroupClosedPaging, GroupClosedWalk } from '../bot-group-closed-page-load'
+ import type { BotItemsShownList } from './use-bot-items-shown-list'
+ 
+@@ -27,6 +28,32 @@ type Open = {
+ // Each bot's open item for the app session, like the panel's settings place: a workspace switch
+ // unmounts the panel, and coming back reopens it.
+ const openByBot = new Map<string, Open>()
++const openItemListeners = new Set<() => void>()
++const shownPanels = new Map<string, (uid: string | null) => void>()
++
++export function readOpenBotItem(botKey: string): string | null {
++  return openByBot.get(botKey)?.uid ?? null
++}
++
++export function subscribeOpenBotItems(listener: () => void): () => void {
++  openItemListeners.add(listener)
++  return () => openItemListeners.delete(listener)
++}
++
++/** Opens `uid` in the bot's panel, or its list for null, now or when the panel next mounts. */
++export function showBotItem(botKey: string, uid: string | null): void {
++  if (readOpenBotItem(botKey) === uid) {
++    return
++  }
++  const show = shownPanels.get(botKey)
++  if (show) {
++    show(uid)
++  } else if (uid === null) {
++    openByBot.delete(botKey)
++  } else {
++    openByBot.set(botKey, { uid, walk: null, gone: false })
++  }
++}
+ 
+ export type BotItemWalkState = {
+   uid: string | null
+@@ -66,6 +93,7 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
+     } else {
+       openByBot.delete(botKey)
+     }
++    openItemListeners.forEach((listener) => listener())
+   }, [botKey, current])
+ 
+   const settle = (next: Open | null): void => {
+@@ -82,6 +110,15 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
+     settle({ uid, walk, closedWalk, gone: false })
+   }
+ 
++  const show = useLatestHandler((uid: string | null): void => (uid ? open(uid) : settle(null)))
++  // Layout: a restore from an effect of the commit that mounts this panel must find it.
++  useLayoutEffect(() => {
++    shownPanels.set(botKey, show)
++    return () => {
++      shownPanels.delete(botKey)
++    }
++  }, [botKey, show])
++
+   const moved = (from: Open, walk: BotItemWalk, to: string): Open => ({
+     uid: to,
+     closedWalk: from.closedWalk,
+diff --git a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
+index f3f605a0e6d..ae9a9fe6734 100644
+--- a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
++++ b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
+@@ -61,6 +61,8 @@ const STATIC_TITLE_COPY = {
+   'zoom.in': () => translate('keybindings.title.f233164080', 'Zoom in'),
+   'zoom.out': () => translate('keybindings.title.2b20f1f14a', 'Zoom out'),
+   'zoom.reset': () => translate('keybindings.title.bb3beaeef6', 'Reset size'),
++  'app.toggleVisibility': () =>
++    translate('keybindings.title.appToggleVisibility', 'Show or hide Orca (from any app)'),
+   'worktree.history.back': () => translate('keybindings.title.02dd0f77a0', 'Worktree history back'),
+   'worktree.history.forward': () =>
+     translate('keybindings.title.57c4fb0edd', 'Worktree history forward'),
+diff --git a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
+index f0147af0d6d..15c2cf3fd45 100644
+--- a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
++++ b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
+@@ -40,6 +40,8 @@ export function buildShortcutDefinitionCatalog(
+     floatingWorkspaceShortcutsActive: boolean
+     /** Fail-open like the setting: only a profile stamped as new drops the board row. */
+     workspaceBoardAvailable?: boolean
++    /** Show/hide bindings the OS refused; null where this client has no system-wide keys. */
++    unregisteredSystemBindings?: readonly string[] | null
+   },
+   t: Translate = translate
+ ): ShortcutDefinitionCatalog {
+@@ -57,7 +59,8 @@ export function buildShortcutDefinitionCatalog(
+   )
+   const inactiveActionIds: readonly KeybindingActionId[] = [
+     ...inactiveFloatingWorkspaceActionIds(options.floatingWorkspaceShortcutsActive),
+-    ...(options.workspaceBoardAvailable === false ? (['workspace.openBoard'] as const) : [])
++    ...(options.workspaceBoardAvailable === false ? (['workspace.openBoard'] as const) : []),
++    ...(options.unregisteredSystemBindings === null ? (['app.toggleVisibility'] as const) : [])
+   ]
+   // Rows, conflicts and the live map agree: an inactive action is neither listed nor checked.
+   const groups = groupDefinitions(options.disabledTuiAgents, pluginDefinitions, inactiveActionIds)
+@@ -113,6 +116,16 @@ export function buildShortcutDefinitionCatalog(
+       options.missionControlConflictMessage
+     ])
+   }
++  if (options.unregisteredSystemBindings?.length) {
++    conflictByAction.set('app.toggleVisibility', [
++      ...(conflictByAction.get('app.toggleVisibility') ?? []),
++      t(
++        'settings.shortcuts.systemBindingRefused',
++        'Your system did not accept {{binding}}. Another app may use it. Choose a different shortcut.',
++        { binding: formatKeybindingList(options.unregisteredSystemBindings, options.platform) }
++      )
++    ])
++  }
+   return {
+     groups,
+     definitions,
+diff --git a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
+index d956c9183e6..6ac404e11ce 100644
+--- a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
++++ b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
+@@ -27,6 +27,7 @@ import { useTranslate } from '@/i18n/use-translate'
+ import { useEditableRunnablePluginCommands } from '@/lib/plugins/commands/plugin-command-board-alias'
+ import { EMPTY_DISABLED_TUI_AGENTS } from './shortcut-groups'
+ import { buildShortcutDefinitionCatalog } from './shortcut-definition-catalog'
++import { useUnregisteredSystemBindings } from './use-unregistered-system-bindings'
+ import { useMacCapturedDigitChords } from './use-mac-captured-digit-chords'
+ import { keybindingValidationErrorText } from './keybinding-diagnostic-text'
+ import {
+@@ -66,6 +67,7 @@ export function useKeybindingActionEditor() {
+   const mountedRef = useMountedRef()
+   const [errors, setErrors] = useState<KeybindingActionErrors>({})
+   const macCapturedDigitChords = useMacCapturedDigitChords({ enabled: isMac })
++  const unregisteredSystemBindings = useUnregisteredSystemBindings(keybindingSnapshot)
+   const missionControlConflictMessage = t(
+     'auto.components.settings.shortcutDefinitionCatalog.missionControlConflict',
+     'Blocked by Mission Control. Remap here or change it in System Settings.'
+@@ -82,7 +84,8 @@ export function useKeybindingActionEditor() {
+           macCapturedDigitChords,
+           missionControlConflictMessage,
+           floatingWorkspaceShortcutsActive,
+-          workspaceBoardAvailable
++          workspaceBoardAvailable,
++          unregisteredSystemBindings
+         },
+         t
+       ),
+@@ -95,7 +98,8 @@ export function useKeybindingActionEditor() {
+       missionControlConflictMessage,
+       platform,
+       pluginCommands,
+-      t
++      t,
++      unregisteredSystemBindings
+     ]
+   )
+   const { definitions, definitionsByAction, ignoredConflictActionIds } = catalog
+diff --git a/src/renderer/src/components/settings/shortcuts/use-unregistered-system-bindings.ts b/src/renderer/src/components/settings/shortcuts/use-unregistered-system-bindings.ts
+new file mode 100644
+index 00000000000..7a7b791e111
+--- /dev/null
++++ b/src/renderer/src/components/settings/shortcuts/use-unregistered-system-bindings.ts
+@@ -0,0 +1,27 @@
++import { useEffect, useState } from 'react'
++import type { KeybindingFileSnapshot } from '../../../../../shared/keybindings/types'
++
++const NONE: readonly string[] = []
++
++/** The show/hide bindings the OS refused, re-read after each shortcut change; null without system-wide keys. */
++export function useUnregisteredSystemBindings(
++  snapshot: KeybindingFileSnapshot | null
++): readonly string[] | null {
++  const read = window.api.keybindings.getUnregisteredSystemBindings
++  const [bindings, setBindings] = useState(NONE)
++  useEffect(() => {
++    let disposed = false
++    void read?.().then(
++      (next) => {
++        if (!disposed) {
++          setBindings(next)
++        }
++      },
++      () => undefined
++    )
++    return () => {
++      disposed = true
++    }
++  }, [read, snapshot])
++  return read ? bindings : null
++}
+diff --git a/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts b/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts
+index 03874ba81ad..e333e05e63b 100644
+--- a/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts
++++ b/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts
+@@ -1,5 +1,5 @@
+ import {
+-  isViewEntry,
++  historyEntryWorkspaceId,
+   type WorktreeNavHistoryEntry
+ } from '@/store/slices/ui/workspace-navigation-history'
+ import type { HostSectionRow } from '../../../../../../shared/sidebar-list/hosts/host-section-rows'
+@@ -88,9 +88,9 @@ export function resolveCycleAnchorWorktreeId(args: {
+     index >= 0;
+     index--
+   ) {
+-    const entry = args.navHistory[index]
+-    if (entry !== undefined && !isViewEntry(entry) && cyclable.has(entry)) {
+-      return entry
++    const workspaceId = historyEntryWorkspaceId(args.navHistory[index])
++    if (workspaceId !== null && cyclable.has(workspaceId)) {
++      return workspaceId
+     }
+   }
+   return null
+diff --git a/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts b/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
+index 36041ce5c01..7a63ea2dde2 100644
+--- a/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
++++ b/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
+@@ -1,4 +1,4 @@
+-import { isViewEntry } from '@/store/slices/ui/workspace-navigation-history'
++import { historyEntryWorkspaceId } from '@/store/slices/ui/workspace-navigation-history'
+ import { useAppStore } from '@/store'
+ import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
+ import { runtimeEnvironmentIdForWorkspaceOwner } from '@/lib/workspace/ownership/resolve-owner'
+@@ -7,8 +7,7 @@ export function reopenClosedWorkspaceTab(activeWorktreeId: string | null): void
+   const state = useAppStore.getState()
+   // Closing the last tab lands on welcome without discarding the workspace navigation entry.
+   const previous = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
+-  const worktreeId =
+-    activeWorktreeId ?? (typeof previous === 'string' && !isViewEntry(previous) ? previous : null)
++  const worktreeId = activeWorktreeId ?? historyEntryWorkspaceId(previous)
+   if (!worktreeId) {
+     return
+   }
+diff --git a/src/renderer/src/lib/app-commands/app-command-handlers.ts b/src/renderer/src/lib/app-commands/app-command-handlers.ts
+index e4827e19739..e7aafabe664 100644
+--- a/src/renderer/src/lib/app-commands/app-command-handlers.ts
++++ b/src/renderer/src/lib/app-commands/app-command-handlers.ts
+@@ -135,7 +135,7 @@ export function createAppCommandHandlers(
+       'worktree.history.back',
+       () => {
+         const { activeModal } = useAppStore.getState()
+-        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeView, activeModal })) {
++        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeModal })) {
+           return false
+         }
+         return claim('worktree.history.back', () => useAppStore.getState().goBackWorktree())
+@@ -145,7 +145,7 @@ export function createAppCommandHandlers(
+       'worktree.history.forward',
+       () => {
+         const { activeModal } = useAppStore.getState()
+-        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeView, activeModal })) {
++        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeModal })) {
+           return false
+         }
+         return claim('worktree.history.forward', () => useAppStore.getState().goForwardWorktree())
+diff --git a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
+index f7eba9de209..94564ad2370 100644
+--- a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
++++ b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
+@@ -66,7 +66,13 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string):
+   if (!target) {
+     return false
+   }
++  activateWorkspaceTab(target)
++  return true
++}
+ 
++/** Shows `target` as a click on it would. */
++export function activateWorkspaceTab(target: Tab): void {
++  const store = useAppStore.getState()
+   cancelPendingBotThreadOpen()
+   cancelPendingChatOpen()
+   const worktreeId = target.worktreeId
+@@ -80,7 +86,6 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string):
+   if (group?.activeTabId !== target.id) {
+     useAppStore.getState().activateTab(target.id, { worktreeId })
+   }
+-  return true
+ }
+ 
+ // setActiveFile activates only these in the focused group.
+diff --git a/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts b/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
+index 9cd2bd026e7..44d142a75dd 100644
+--- a/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
++++ b/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
+@@ -3,8 +3,12 @@ import {
+   setWorktreeNavViewActivator
+ } from '@/store/slices/ui/workspace-navigation-history'
+ import type { WorktreeNavHistoryViewEntry } from '@/store/slices/ui/workspace-navigation-history'
++import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+ 
+-type ActivateFn = (worktreeId: string, opts: { navigationIntent: 'user-open' }) => unknown
++type ActivateFn = (
++  worktreeId: string,
++  opts: { navigationIntent: 'user-open'; executionHostId?: ExecutionHostId }
++) => unknown
+ type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
+ 
+ export function registerWorktreeActivation(
+@@ -12,6 +16,11 @@ export function registerWorktreeActivation(
+   activateView: ViewActivateFn
+ ): void {
+   // Why: back/forward is the user reopening a workspace they chose, like a sidebar click.
+-  setWorktreeNavActivator((worktreeId) => activate(worktreeId, { navigationIntent: 'user-open' }))
++  setWorktreeNavActivator((worktreeId, executionHostId) =>
++    activate(worktreeId, {
++      navigationIntent: 'user-open',
++      ...(executionHostId ? { executionHostId } : {})
++    })
++  )
+   setWorktreeNavViewActivator(activateView)
+ }
+diff --git a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
+index 7279e1c931a..25d64223e08 100644
+--- a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
++++ b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
+@@ -1,4 +1,5 @@
+ import { useAppStore } from '@/store/index'
++import { setPluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
+ import type { WorktreeNavHistoryViewEntry } from '@/store/slices/ui/workspace-navigation-history'
+ 
+ // Replay via setActiveView: open*Page would mutate previousViewBefore* or duplicate history (navigateToIndex).
+@@ -20,6 +21,13 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
+     })
+     return
+   }
++  if (typeof entry === 'object' && entry.kind === 'page') {
++    if (entry.view === 'plugins') {
++      setPluginPageRoute(entry.pluginPage)
++    }
++    useAppStore.getState().setActiveView(entry.view)
++    return
++  }
+   if (entry === 'tasks') {
+     useAppStore.setState((state) => ({
+       activeView: 'tasks',
+diff --git a/src/renderer/src/lib/workspace/screen-history/WorkspaceScreenRecorderGate.tsx b/src/renderer/src/lib/workspace/screen-history/WorkspaceScreenRecorderGate.tsx
+new file mode 100644
+index 00000000000..8f648931ff4
+--- /dev/null
++++ b/src/renderer/src/lib/workspace/screen-history/WorkspaceScreenRecorderGate.tsx
+@@ -0,0 +1,7 @@
++import { useEffect } from 'react'
++import { installWorkspaceScreenRecorder } from './workspace-screen-recorder'
++
++export function WorkspaceScreenRecorderGate(): null {
++  useEffect(() => installWorkspaceScreenRecorder(), [])
++  return null
++}
+diff --git a/src/renderer/src/lib/workspace/screen-history/saved-screen-history.test.ts b/src/renderer/src/lib/workspace/screen-history/saved-screen-history.test.ts
+new file mode 100644
+index 00000000000..969cac0b26b
+--- /dev/null
++++ b/src/renderer/src/lib/workspace/screen-history/saved-screen-history.test.ts
+@@ -0,0 +1,60 @@
++import { expect, it } from 'vitest'
++import type { WorktreeNavHistoryEntry } from '@/store/slices/ui/workspace-navigation-history'
++import { parseScreenHistory, serializeScreenHistory } from './saved-screen-history'
++
++const chat: WorktreeNavHistoryEntry = {
++  kind: 'workspace-screen',
++  worktreeId: 'folder:bot',
++  hostId: 'runtime:spark',
++  tab: { id: 't1', contentType: 'agent-session', entityId: 's1' },
++  otherTabs: [],
++  sidebarOpen: true,
++  sidebarBody: 'workspaces',
++  rightSidebarOpen: true,
++  rightSidebarTab: 'bot-activity',
++  botPanel: 'runtime:spark/bot',
++  botItem: 'item-84'
++}
++
++it('brings screens back after a restart', () => {
++  const history = {
++    worktreeNavHistory: ['repo::/a', chat, { kind: 'page', view: 'settings', pluginPage: null }],
++    worktreeNavHistoryIndex: 1
++  } satisfies Parameters<typeof serializeScreenHistory>[0]
++  expect(parseScreenHistory(serializeScreenHistory(history))).toEqual(history)
++})
++
++it('saves the page of an open issue, never its text', () => {
++  const issue: WorktreeNavHistoryEntry = {
++    kind: 'task-detail',
++    source: 'github',
++    workItem: {
++      id: 'issue:1',
++      type: 'issue',
++      number: 1,
++      title: 'secret title',
++      state: 'open',
++      url: 'https://github.com/o/r/issues/1',
++      labels: [],
++      updatedAt: '2026-12-20T00:00:00Z',
++      author: null,
++      repoId: 'r'
++    }
++  }
++  const text = serializeScreenHistory({
++    worktreeNavHistory: [issue],
++    worktreeNavHistoryIndex: 0
++  })
++  expect(text).not.toContain('secret title')
++  expect(parseScreenHistory(text)?.worktreeNavHistory).toEqual(['tasks'])
++})
++
++it('drops damaged entries and keeps the cursor on the entry it named', () => {
++  const raw = JSON.stringify({ entries: [{ kind: 'gone' }, 'repo::/a', chat], index: 2 })
++  expect(parseScreenHistory(raw)).toEqual({
++    worktreeNavHistory: ['repo::/a', chat],
++    worktreeNavHistoryIndex: 1
++  })
++  expect(parseScreenHistory('{"entries":')).toBeNull()
++  expect(parseScreenHistory(null)).toBeNull()
++})
+diff --git a/src/renderer/src/lib/workspace/screen-history/saved-screen-history.ts b/src/renderer/src/lib/workspace/screen-history/saved-screen-history.ts
+new file mode 100644
+index 00000000000..554776595b9
+--- /dev/null
++++ b/src/renderer/src/lib/workspace/screen-history/saved-screen-history.ts
+@@ -0,0 +1,113 @@
++import { z } from 'zod'
++import {
++  MAX_WORKSPACE_HISTORY,
++  type WorktreeNavHistoryEntry
++} from '@/store/slices/ui/workspace-navigation-history'
++import { normalizeRightSidebarRoute } from '@/store/slices/right-sidebar/right-sidebar-route'
++import { normalizeExecutionHostId } from '../../../../../shared/execution-host/execution-host'
++import type { TabContentType } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
++
++const STORAGE_KEY = 'orca.screenHistory'
++
++export type ScreenHistory = {
++  worktreeNavHistory: WorktreeNavHistoryEntry[]
++  worktreeNavHistoryIndex: number
++}
++
++const tabRef = z.object({
++  id: z.string(),
++  contentType: z.custom<TabContentType>((value) => typeof value === 'string'),
++  entityId: z.string()
++})
++
++const savedEntry = z.union([
++  z.string().min(1),
++  z.object({
++    kind: z.literal('page'),
++    view: z.enum(['settings', 'activity', 'space', 'plugins', 'mobile']),
++    pluginPage: z.string().nullable()
++  }),
++  z.object({
++    kind: z.literal('workspace-screen'),
++    worktreeId: z.string().min(1),
++    hostId: z
++      .string()
++      .nullable()
++      .transform((id) => normalizeExecutionHostId(id)),
++    tab: tabRef.nullable(),
++    otherTabs: z.array(tabRef),
++    sidebarOpen: z.boolean(),
++    sidebarBody: z.enum(['workspaces', 'agents']),
++    rightSidebarOpen: z.boolean(),
++    rightSidebarTab: z.string().transform((tab) => normalizeRightSidebarRoute(tab).rightSidebarTab),
++    botPanel: z.string().nullable(),
++    botItem: z.string().nullable()
++  })
++])
++
++const savedHistory = z.object({ entries: z.array(z.unknown()), index: z.number().int() })
++
++/** Task details hold the whole issue, so only their page is saved. */
++function toSavedEntry(entry: WorktreeNavHistoryEntry): WorktreeNavHistoryEntry {
++  if (typeof entry === 'string') {
++    return entry
++  }
++  return entry.kind === 'task-detail'
++    ? 'tasks'
++    : entry.kind === 'automations-page'
++      ? 'automations'
++      : entry
++}
++
++export function serializeScreenHistory(history: ScreenHistory): string {
++  return JSON.stringify({
++    entries: history.worktreeNavHistory.map(toSavedEntry),
++    index: history.worktreeNavHistoryIndex
++  })
++}
++
++/** Unreadable entries are dropped one by one; the cursor stays on its entry or the one before it. */
++export function parseScreenHistory(raw: string | null): ScreenHistory | null {
++  let value: unknown
++  try {
++    value = JSON.parse(raw ?? 'null')
++  } catch {
++    return null
++  }
++  const saved = savedHistory.safeParse(value)
++  if (!saved.success) {
++    return null
++  }
++  const entries: WorktreeNavHistoryEntry[] = []
++  let index = -1
++  for (const [position, candidate] of saved.data.entries
++    .slice(0, MAX_WORKSPACE_HISTORY)
++    .entries()) {
++    const entry = savedEntry.safeParse(candidate)
++    if (entry.success) {
++      entries.push(entry.data)
++      if (position <= saved.data.index) {
++        index = entries.length - 1
++      }
++    }
++  }
++  return entries.length > 0
++    ? { worktreeNavHistory: entries, worktreeNavHistoryIndex: Math.max(0, index) }
++    : null
++}
++
++export function readSavedScreenHistory(): ScreenHistory | null {
++  try {
++    return parseScreenHistory(window.localStorage.getItem(STORAGE_KEY))
++  } catch {
++    return null
++  }
++}
++
++export function saveScreenHistory(serialized: string): void {
++  try {
++    window.localStorage.setItem(STORAGE_KEY, serialized)
++  } catch {
++    // Storage can be blocked or full; only history after a restart is lost.
++  }
++}
+diff --git a/src/renderer/src/lib/workspace/screen-history/workspace-screen-layout.ts b/src/renderer/src/lib/workspace/screen-history/workspace-screen-layout.ts
+new file mode 100644
+index 00000000000..7cb71815092
+--- /dev/null
++++ b/src/renderer/src/lib/workspace/screen-history/workspace-screen-layout.ts
+@@ -0,0 +1,122 @@
++import { readBots } from '@/lib/bot-catalog'
++import { readBotGroups } from '@/lib/bot-group-catalog-snapshot'
++import { botRefKey } from '@/lib/bot-hosts'
++import { activateWorkspaceTab } from '@/lib/keyboard/tab-number-shortcuts'
++import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/worktree-creation-surface'
++import { findBotByWorkspace } from '@/components/bots/bot-workspace'
++import { readOpenBotItem, showBotItem } from '@/components/bots/items/use-bot-item-walk'
++import { useAppStore } from '@/store/index'
++import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
++import { selectActiveTabForWorktree } from '@/store/slices/tabs/active-tab-selection'
++import type { WorktreeNavHistoryPageEntry } from '@/store/slices/ui/workspace-navigation-history'
++import {
++  findScreenTab,
++  type ScreenTabRef,
++  type WorkspaceScreenEntry
++} from '@/store/slices/ui/workspace-screen-entry'
++import type { AppState } from '@/store/types'
++import { botOfHomeWorkspace } from '../../../../../shared/bots/bot-homes'
++import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
++
++/** The right panel's item memory for the bot or group whose page `worktreeId` is. */
++function botPanelKey(worktreeId: string): string | null {
++  const bot = findBotByWorkspace(readBots(), worktreeId)
++  if (bot) {
++    return botRefKey(bot)
++  }
++  const group = botOfHomeWorkspace(readBotGroups(), worktreeId)
++  return group ? `group:${botRefKey(group)}` : null
++}
++
++const tabRef = ({ id, contentType, entityId }: Tab): ScreenTabRef => ({ id, contentType, entityId })
++
++/** The screen shown now; null where history records nothing of its own or the page records itself. */
++export function describeShownScreen(
++  state: AppState
++): WorkspaceScreenEntry | WorktreeNavHistoryPageEntry | null {
++  if (state.appRailPreview || selectWorktreeCreationSurfaceShown(state)) {
++    return null
++  }
++  switch (state.activeView) {
++    case 'tasks':
++    case 'automations':
++    case 'artifacts':
++    case 'skills':
++      return null
++    case 'settings':
++    case 'activity':
++    case 'space':
++    case 'mobile':
++    case 'plugins':
++      return {
++        kind: 'page',
++        view: state.activeView,
++        pluginPage: state.activeView === 'plugins' ? usePluginPageRoute.getState().tabKey : null
++      }
++    case 'terminal':
++      break
++  }
++  const worktreeId = state.activeWorktreeId
++  if (!worktreeId) {
++    return null
++  }
++  const focused = selectActiveTabForWorktree(state, worktreeId)
++  const shownIds = new Set((state.groupsByWorktree[worktreeId] ?? []).map((g) => g.activeTabId))
++  const botPanel = botPanelKey(worktreeId)
++  return {
++    kind: 'workspace-screen',
++    worktreeId,
++    hostId: state.activeWorkspaceExecutionHostId,
++    tab: focused && tabRef(focused),
++    otherTabs: (state.unifiedTabsByWorktree[worktreeId] ?? [])
++      .filter((tab) => shownIds.has(tab.id) && tab.id !== focused?.id)
++      .map(tabRef),
++    sidebarOpen: state.sidebarOpen,
++    sidebarBody: state.sidebarBody ?? 'workspaces',
++    rightSidebarOpen: state.rightSidebarOpen,
++    // The panel on screen: a page without the stored tab shows another one.
++    rightSidebarTab: state.rightSidebarEffectiveTab ?? state.rightSidebarTab,
++    botPanel,
++    botItem: botPanel && readOpenBotItem(botPanel)
++  }
++}
++
++/** Sidebars and the open item, after the entry's workspace became active. */
++export function restoreScreenPanels(entry: WorkspaceScreenEntry): void {
++  const store = useAppStore.getState()
++  store.setSidebarBody(entry.sidebarBody)
++  store.setSidebarOpen(entry.sidebarOpen)
++  // A route request, so a bot page's remembered panel does not override it.
++  store.setRightSidebarTab(entry.rightSidebarTab)
++  store.setRightSidebarOpen(entry.rightSidebarOpen)
++  if (entry.botPanel) {
++    showBotItem(entry.botPanel, entry.botItem)
++  }
++}
++
++/** Puts each split back on its tab, then focuses the one that was focused; false while tabs still load. */
++export function restoreScreenTabs(entry: WorkspaceScreenEntry): boolean {
++  const { worktreeId } = entry
++  if (!entry.tab) {
++    return true
++  }
++  const focused = findScreenTab(useAppStore.getState(), worktreeId, entry.tab)
++  if (focused === undefined) {
++    return false
++  }
++  for (const ref of entry.otherTabs) {
++    const state = useAppStore.getState()
++    const tab = findScreenTab(state, worktreeId, ref)
++    const group = state.groupsByWorktree[worktreeId]?.find((each) => each.id === tab?.groupId)
++    if (tab && group && group.activeTabId !== tab.id) {
++      state.activateTab(tab.id, { worktreeId, preservePreview: true, recordFocus: false })
++    }
++  }
++  if (
++    focused &&
++    selectActiveTabForWorktree(useAppStore.getState(), worktreeId)?.id !== focused.id
++  ) {
++    activateWorkspaceTab(focused)
++  }
++  return true
++}
+diff --git a/src/renderer/src/lib/workspace/screen-history/workspace-screen-recorder.ts b/src/renderer/src/lib/workspace/screen-history/workspace-screen-recorder.ts
+new file mode 100644
+index 00000000000..c2b05ac8cec
+--- /dev/null
++++ b/src/renderer/src/lib/workspace/screen-history/workspace-screen-recorder.ts
+@@ -0,0 +1,148 @@
++import { subscribeOpenBotItems } from '@/components/bots/items/use-bot-item-walk'
++import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
++import { useAppStore } from '@/store/index'
++import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
++import {
++  getHistoryEntryKey,
++  setWorktreeNavScreenHooks
++} from '@/store/slices/ui/workspace-navigation-history'
++import { isScreenEntry, type WorkspaceScreenEntry } from '@/store/slices/ui/workspace-screen-entry'
++import { subscribeAppStoreKeys, type AppStoreKey } from '@/store/use-app-store-keys'
++import {
++  readSavedScreenHistory,
++  saveScreenHistory,
++  serializeScreenHistory
++} from './saved-screen-history'
++import {
++  describeShownScreen,
++  restoreScreenPanels,
++  restoreScreenTabs
++} from './workspace-screen-layout'
++
++/** A screen passed through faster than this is no step, so cycling tabs does not flood history. */
++const SETTLE_MS = 400
++/** How long Back waits for a paired server to send the tab it should show. */
++const TAB_LOAD_MS = 10_000
++
++const SEAM_SCREEN_FIELDS: readonly AppStoreKey[] = [
++  'activeView',
++  'activeWorktreeId',
++  'activeWorkspaceExecutionHostId',
++  'activeGroupIdByWorktree',
++  'groupsByWorktree',
++  'unifiedTabsByWorktree',
++  'sidebarOpen',
++  'sidebarBody',
++  'rightSidebarOpen',
++  'rightSidebarTab',
++  'rightSidebarEffectiveTab',
++  'worktreeNavHistory',
++  'worktreeNavHistoryIndex',
++  'isNavigatingHistory'
++]
++
++/** Keeps Back/Forward history on the screens the user stops at, and saves it on this computer. */
++export function installWorkspaceScreenRecorder(): () => void {
++  const persists = isMainWindow()
++  let timer: ReturnType<typeof setTimeout> | null = null
++  let shownKey: string | null = null
++  let savedText: string | null = null
++  // Until the first record after Back/Forward: a split closed since then must not drop Forward.
++  let landed = false
++  let loading: { entry: WorkspaceScreenEntry; until: number } | null = null
++
++  const stopTimer = (): void => {
++    if (timer !== null) {
++      clearTimeout(timer)
++      timer = null
++    }
++  }
++
++  const record = (): void => {
++    stopTimer()
++    if (!loading) {
++      const state = useAppStore.getState()
++      const screen = describeShownScreen(state)
++      if (isScreenEntry(screen)) {
++        state.recordScreenVisit(screen, landed)
++      } else if (screen) {
++        state.recordViewVisit(screen)
++      }
++      landed = false
++    }
++    if (persists && !useAppStore.getState().appRailPreview) {
++      const text = serializeScreenHistory(useAppStore.getState())
++      if (text !== savedText) {
++        savedText = text
++        saveScreenHistory(text)
++      }
++    }
++  }
++
++  const settleLater = (): void => {
++    stopTimer()
++    timer = setTimeout(record, SETTLE_MS)
++  }
++
++  const finishLoading = (): void => {
++    if (!loading) {
++      return
++    }
++    const { entry, until } = loading
++    const state = useAppStore.getState()
++    const left = state.activeView !== 'terminal' || state.activeWorktreeId !== entry.worktreeId
++    // Cleared first: restoring writes the store, which calls back here.
++    loading = null
++    if (!left && Date.now() < until && !restoreScreenTabs(entry)) {
++      loading = { entry, until }
++    }
++  }
++
++  const onChange = (): void => {
++    const state = useAppStore.getState()
++    if (state.isNavigatingHistory) {
++      return
++    }
++    finishLoading()
++    const screen = describeShownScreen(useAppStore.getState())
++    const key = screen && getHistoryEntryKey(screen)
++    if (key !== shownKey || timer === null) {
++      shownKey = key
++      settleLater()
++    }
++  }
++
++  const saved = persists ? readSavedScreenHistory() : null
++  if (saved) {
++    useAppStore.getState().hydrateNavHistory(saved)
++    const state = useAppStore.getState()
++    const current = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
++    // Orca reopens the workspace and its tabs itself, but not a bot page's panel and open item.
++    if (isScreenEntry(current) && current.worktreeId === state.activeWorktreeId) {
++      restoreScreenPanels(current)
++    }
++  }
++  setWorktreeNavScreenHooks({
++    capture: () => {
++      if (timer !== null) {
++        record()
++      }
++    },
++    restore: (entry) => {
++      landed = true
++      restoreScreenPanels(entry)
++      loading = restoreScreenTabs(entry) ? null : { entry, until: Date.now() + TAB_LOAD_MS }
++    }
++  })
++  const unsubscribes = [
++    subscribeAppStoreKeys(SEAM_SCREEN_FIELDS, onChange),
++    subscribeOpenBotItems(onChange),
++    usePluginPageRoute.subscribe(onChange)
++  ]
++  settleLater()
++  return () => {
++    stopTimer()
++    setWorktreeNavScreenHooks(null)
++    unsubscribes.forEach((unsubscribe) => unsubscribe())
++  }
++}
+diff --git a/src/renderer/src/store/slices/ui/app-rail-preview-history.ts b/src/renderer/src/store/slices/ui/app-rail-preview-history.ts
+index 7639e327a27..d2ff159db0a 100644
+--- a/src/renderer/src/store/slices/ui/app-rail-preview-history.ts
++++ b/src/renderer/src/store/slices/ui/app-rail-preview-history.ts
+@@ -1,6 +1,6 @@
+ import type { AppState } from '../../types'
+ import type { AppRailPreview } from './ui-slice-contract-contextual'
+-import type { appendHistoryEntry } from './workspace-navigation-history'
++import { historyEntryWorkspaceId, type appendHistoryEntry } from './workspace-navigation-history'
+ 
+ export function previewWorkspaceHistory(
+   state: Pick<AppState, 'appRailPreview' | 'worktreeNavHistory'>,
+@@ -17,20 +17,24 @@ export function previewWorkspaceHistory(
+   const current = preview.workspaceHistory ?? {
+     worktreeNavHistory: history.worktreeNavHistory,
+     worktreeNavHistoryIndex: workspaceIdAtCursor
+-      ? history.worktreeNavHistory.lastIndexOf(workspaceIdAtCursor, history.worktreeNavHistoryIndex)
++      ? history.worktreeNavHistory.findLastIndex(
++          (entry, i) =>
++            i <= history.worktreeNavHistoryIndex &&
++            historyEntryWorkspaceId(entry) === workspaceIdAtCursor
++        )
+       : -1
+   }
+   const { worktreeNavHistory: visits, worktreeNavHistoryIndex: cursor } = current
+   // Opening a page copies the stack but preserves replay positions in its unchanged prefix.
+   if (
+     targetIndex !== undefined &&
+-    visits[targetIndex] === id &&
++    historyEntryWorkspaceId(visits[targetIndex]) === id &&
+     visits.slice(0, targetIndex).every((entry, i) => entry === state.worktreeNavHistory[i])
+   ) {
+     const workspaceHistory = { worktreeNavHistory: visits, worktreeNavHistoryIndex: targetIndex }
+     return { appRailPreview: { ...preview, workspaceHistory } }
+   }
+-  if (visits[cursor] === id || (navigation === 'back' && cursor <= 0)) {
++  if (historyEntryWorkspaceId(visits[cursor]) === id || (navigation === 'back' && cursor <= 0)) {
+     return {}
+   }
+   if (typeof navigation === 'function') {
+@@ -38,7 +42,9 @@ export function previewWorkspaceHistory(
+     return workspaceHistory === current ? {} : { appRailPreview: { ...preview, workspaceHistory } }
+   }
+   const index =
+-    navigation === 'back' ? visits.lastIndexOf(id, cursor - 1) : visits.indexOf(id, cursor + 1)
++    navigation === 'back'
++      ? visits.findLastIndex((entry, i) => i < cursor && historyEntryWorkspaceId(entry) === id)
++      : visits.findIndex((entry, i) => i > cursor && historyEntryWorkspaceId(entry) === id)
+   if (index < 0) {
+     return {}
+   }
+diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
+new file mode 100644
+index 00000000000..28b08665a97
+--- /dev/null
++++ b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
+@@ -0,0 +1,133 @@
++import type { GitHubWorkItem } from '../../../../../shared/github/work-items/work-item-types'
++import type { JiraIssue } from '../../../../../shared/jira/jira-types'
++import type { LinearIssue } from '../../../../../shared/linear/issue-types'
++import type { GitLabWorkItem } from '../../../../../shared/gitlab/gitlab-types'
++import type { TopLevelView } from '../../../../../shared/ui-chrome/ui-chrome-types'
++import {
++  getTaskSourceCacheScope,
++  type TaskSourceContext
++} from '../../../../../shared/work-items/task-source-context'
++import {
++  automationsPageLocationKey,
++  type AutomationsPageLocation
++} from './automations-page-location'
++import { isScreenEntry, screenEntryKey, type WorkspaceScreenEntry } from './workspace-screen-entry'
++
++// Why: entries may be page sentinels, not just worktree IDs; names keep the "worktree" prefix for call-site stability.
++export type WorktreeNavHistorySimpleViewEntry = 'tasks' | 'automations' | 'artifacts' | 'skills'
++const SIMPLE_VIEW_ENTRIES: readonly WorktreeNavHistorySimpleViewEntry[] = [
++  'tasks',
++  'automations',
++  'artifacts',
++  'skills'
++]
++export type WorktreeNavHistoryTaskDetailEntry =
++  | {
++      kind: 'task-detail'
++      source: 'github'
++      workItem: GitHubWorkItem
++      sourceContext?: TaskSourceContext | null
++      initialTab?: 'conversation' | 'checks' | 'files'
++    }
++  | {
++      kind: 'task-detail'
++      source: 'linear'
++      issue: LinearIssue
++      sourceContext?: TaskSourceContext | null
++    }
++  | {
++      kind: 'task-detail'
++      source: 'gitlab'
++      workItem: GitLabWorkItem
++      sourceContext?: TaskSourceContext | null
++    }
++  | {
++      kind: 'task-detail'
++      source: 'jira'
++      issue: JiraIssue
++      sourceContext?: TaskSourceContext | null
++    }
++/** One Automations sub-page, so titlebar Back steps through them like any other page. */
++export type WorktreeNavHistoryAutomationsPageEntry = {
++  kind: 'automations-page'
++  location: AutomationsPageLocation
++}
++/** A page that keeps no history of its own. */
++export type WorktreeNavHistoryPageEntry = {
++  kind: 'page'
++  view: Exclude<TopLevelView, 'terminal' | WorktreeNavHistorySimpleViewEntry>
++  /** The plugin page the Plugins view shows; null is its catalog. */
++  pluginPage: string | null
++}
++export type WorktreeNavHistoryViewEntry =
++  | WorktreeNavHistorySimpleViewEntry
++  | WorktreeNavHistoryTaskDetailEntry
++  | WorktreeNavHistoryAutomationsPageEntry
++  | WorktreeNavHistoryPageEntry
++export type WorktreeNavHistoryEntry =
++  | (string & {})
++  | WorktreeNavHistoryViewEntry
++  | WorkspaceScreenEntry
++
++function isSimpleViewEntry(
++  entry: WorktreeNavHistoryEntry
++): entry is WorktreeNavHistorySimpleViewEntry {
++  return (
++    typeof entry === 'string' &&
++    SIMPLE_VIEW_ENTRIES.includes(entry as WorktreeNavHistorySimpleViewEntry)
++  )
++}
++
++// Why: view entries count as live unconditionally — findWorktreeById can't resolve page sentinels.
++export function isViewEntry(entry: WorktreeNavHistoryEntry): entry is WorktreeNavHistoryViewEntry {
++  return isSimpleViewEntry(entry) || (typeof entry === 'object' && !isScreenEntry(entry))
++}
++
++/** The workspace an entry shows; null for pages. */
++export function historyEntryWorkspaceId(entry: WorktreeNavHistoryEntry | undefined): string | null {
++  if (entry === undefined || isViewEntry(entry)) {
++    return null
++  }
++  return isScreenEntry(entry) ? entry.worktreeId : entry
++}
++
++export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
++  if (typeof entry === 'string') {
++    return isSimpleViewEntry(entry) ? `view:${entry}` : `worktree:${entry}`
++  }
++  if (isScreenEntry(entry)) {
++    return screenEntryKey(entry)
++  }
++  if (entry.kind === 'page') {
++    return `view:page:${entry.view}:${entry.pluginPage ?? ''}`
++  }
++  if (entry.kind === 'automations-page') {
++    return `view:automations-page:${automationsPageLocationKey(entry.location)}`
++  }
++  if (entry.source === 'github') {
++    const sourceScope =
++      entry.sourceContext?.provider === 'github'
++        ? getTaskSourceCacheScope(entry.sourceContext)
++        : 'legacy'
++    return `view:task-detail:github:${sourceScope}:${entry.workItem.repoId}:${entry.workItem.type}:${entry.workItem.number}:${entry.initialTab ?? 'conversation'}`
++  }
++  if (entry.source === 'gitlab') {
++    const sourceScope =
++      entry.sourceContext?.provider === 'gitlab'
++        ? getTaskSourceCacheScope(entry.sourceContext)
++        : 'legacy'
++    return `view:task-detail:gitlab:${sourceScope}:${entry.workItem.repoId}:${entry.workItem.type}:${entry.workItem.number}`
++  }
++  if (entry.source === 'jira') {
++    const sourceScope =
++      entry.sourceContext?.provider === 'jira'
++        ? getTaskSourceCacheScope(entry.sourceContext)
++        : 'legacy'
++    return `view:task-detail:jira:${sourceScope}:${entry.issue.siteId ?? 'selected'}:${entry.issue.key}`
++  }
++  const sourceScope =
++    entry.sourceContext?.provider === 'linear'
++      ? getTaskSourceCacheScope(entry.sourceContext)
++      : 'legacy'
++  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
++}
+diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
+index d402257e69b..09d230bddc4 100644
+--- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
++++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
+@@ -1,71 +1,43 @@
+ import { previewWorkspaceHistory } from './app-rail-preview-history'
+ import type { StateCreator } from 'zustand'
+ import type { AppState } from '../../types'
+-import type { GitHubWorkItem } from '../../../../../shared/github/work-items/work-item-types'
+-import type { JiraIssue } from '../../../../../shared/jira/jira-types'
+-import type { LinearIssue } from '../../../../../shared/linear/issue-types'
+-import type { GitLabWorkItem } from '../../../../../shared/gitlab/gitlab-types'
+-import {
+-  getTaskSourceCacheScope,
+-  type TaskSourceContext
+-} from '../../../../../shared/work-items/task-source-context'
+ import { isPersonWorkspaceKey } from '../../../../../shared/workspace/identity/person-workspace-key'
+-import {
+-  automationsPageLocationKey,
+-  isAutomationsHistoryEntry,
+-  type AutomationsPageLocation
+-} from './automations-page-location'
++import { isAutomationsHistoryEntry } from './automations-page-location'
+ import type { WindowOwnershipSnapshot as OwnershipSnap } from '../../../../../shared/window-ownership/window-claims'
+ import { isLiveWorkspaceHistoryEntry } from './workspace-navigation-live-entry'
++import {
++  isScreenEntry,
++  recordWorkspaceScreen,
++  screenTabClosed,
++  type WorkspaceScreenEntry
++} from './workspace-screen-entry'
++import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
++import { leaveSettingsThen } from '../../../components/settings/page/settings-leave-guard'
++
++import {
++  getHistoryEntryKey,
++  historyEntryWorkspaceId,
++  isViewEntry,
++  type WorktreeNavHistoryEntry,
++  type WorktreeNavHistorySimpleViewEntry,
++  type WorktreeNavHistoryViewEntry
++} from './workspace-navigation-entry'
++
++export {
++  getHistoryEntryKey,
++  historyEntryWorkspaceId,
++  isViewEntry,
++  type WorktreeNavHistoryAutomationsPageEntry,
++  type WorktreeNavHistoryEntry,
++  type WorktreeNavHistoryPageEntry,
++  type WorktreeNavHistorySimpleViewEntry,
++  type WorktreeNavHistoryTaskDetailEntry,
++  type WorktreeNavHistoryViewEntry
++} from './workspace-navigation-entry'
+ 
+ // Why: bound per-session history growth; 50 keeps goBack/goForward's linear scans cheap yet is never hit in normal use.
+ export const MAX_WORKSPACE_HISTORY = 50
+ 
+-// Why: entries may be page sentinels, not just worktree IDs; names keep the "worktree" prefix for call-site stability.
+-export type WorktreeNavHistorySimpleViewEntry = 'tasks' | 'automations' | 'artifacts' | 'skills'
+-const SIMPLE_VIEW_ENTRIES: readonly WorktreeNavHistorySimpleViewEntry[] = [
+-  'tasks',
+-  'automations',
+-  'artifacts',
+-  'skills'
+-]
+-export type WorktreeNavHistoryTaskDetailEntry =
+-  | {
+-      kind: 'task-detail'
+-      source: 'github'
+-      workItem: GitHubWorkItem
+-      sourceContext?: TaskSourceContext | null
+-      initialTab?: 'conversation' | 'checks' | 'files'
+-    }
+-  | {
+-      kind: 'task-detail'
+-      source: 'linear'
+-      issue: LinearIssue
+-      sourceContext?: TaskSourceContext | null
+-    }
+-  | {
+-      kind: 'task-detail'
+-      source: 'gitlab'
+-      workItem: GitLabWorkItem
+-      sourceContext?: TaskSourceContext | null
+-    }
+-  | {
+-      kind: 'task-detail'
+-      source: 'jira'
+-      issue: JiraIssue
+-      sourceContext?: TaskSourceContext | null
+-    }
+-/** One Automations sub-page, so titlebar Back steps through them like any other page. */
+-export type WorktreeNavHistoryAutomationsPageEntry = {
+-  kind: 'automations-page'
+-  location: AutomationsPageLocation
+-}
+-export type WorktreeNavHistoryViewEntry =
+-  | WorktreeNavHistorySimpleViewEntry
+-  | WorktreeNavHistoryTaskDetailEntry
+-  | WorktreeNavHistoryAutomationsPageEntry
+-export type WorktreeNavHistoryEntry = (string & {}) | WorktreeNavHistoryViewEntry
+-
+ export type WorktreeNavHistorySlice = {
+   // Linear history, oldest -> newest.
+   worktreeNavHistory: WorktreeNavHistoryEntry[]
+@@ -76,16 +48,28 @@ export type WorktreeNavHistorySlice = {
+ 
+   recordWorktreeVisit: (worktreeId: string) => void
+   recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
++  /** `landed`: the first record after Back/Forward, which updates that step instead of adding one. */
++  recordScreenVisit: (screen: WorkspaceScreenEntry, landed: boolean) => void
++  /** Puts back the history saved on this computer, unless this session already made its own. */
++  hydrateNavHistory: (
++    saved: Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
++  ) => void
+   goBackWorktree: () => void
+   goForwardWorktree: () => void
+ }
+ 
+-type ActivateFn = (worktreeId: string) => unknown
++type ActivateFn = (worktreeId: string, hostId?: ExecutionHostId) => unknown
+ type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
++/** The screen recorder: `capture` records the shown screen before it is left, `restore` lays one out. */
++export type WorktreeNavScreenHooks = {
++  capture: () => void
++  restore: (entry: WorkspaceScreenEntry) => void
++}
+ 
+ // Why: injected via setWorktreeNavActivator to avoid an import cycle (activation imports the store).
+ let activator: ActivateFn | null = null
+ let viewActivator: ViewActivateFn | null = null
++let screenHooks: WorktreeNavScreenHooks | null = null
+ 
+ export function setWorktreeNavActivator(fn: ActivateFn | null): void {
+   activator = fn
+@@ -96,59 +80,14 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
+   viewActivator = fn
+ }
+ 
+-function isSimpleViewEntry(
+-  entry: WorktreeNavHistoryEntry
+-): entry is WorktreeNavHistorySimpleViewEntry {
+-  return (
+-    typeof entry === 'string' &&
+-    SIMPLE_VIEW_ENTRIES.includes(entry as WorktreeNavHistorySimpleViewEntry)
+-  )
+-}
+-
+-// Why: view entries count as live unconditionally — findWorktreeById can't resolve page sentinels.
+-export function isViewEntry(entry: WorktreeNavHistoryEntry): entry is WorktreeNavHistoryViewEntry {
+-  return isSimpleViewEntry(entry) || typeof entry === 'object'
++export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null): void {
++  screenHooks = hooks
+ }
+ 
+ function isTaskStackEntry(entry: WorktreeNavHistoryEntry): boolean {
+   return entry === 'tasks' || (typeof entry === 'object' && entry.kind === 'task-detail')
+ }
+ 
+-export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
+-  if (typeof entry === 'string') {
+-    return isSimpleViewEntry(entry) ? `view:${entry}` : `worktree:${entry}`
+-  }
+-  if (entry.kind === 'automations-page') {
+-    return `view:automations-page:${automationsPageLocationKey(entry.location)}`
+-  }
+-  if (entry.source === 'github') {
+-    const sourceScope =
+-      entry.sourceContext?.provider === 'github'
+-        ? getTaskSourceCacheScope(entry.sourceContext)
+-        : 'legacy'
+-    return `view:task-detail:github:${sourceScope}:${entry.workItem.repoId}:${entry.workItem.type}:${entry.workItem.number}:${entry.initialTab ?? 'conversation'}`
+-  }
+-  if (entry.source === 'gitlab') {
+-    const sourceScope =
+-      entry.sourceContext?.provider === 'gitlab'
+-        ? getTaskSourceCacheScope(entry.sourceContext)
+-        : 'legacy'
+-    return `view:task-detail:gitlab:${sourceScope}:${entry.workItem.repoId}:${entry.workItem.type}:${entry.workItem.number}`
+-  }
+-  if (entry.source === 'jira') {
+-    const sourceScope =
+-      entry.sourceContext?.provider === 'jira'
+-        ? getTaskSourceCacheScope(entry.sourceContext)
+-        : 'legacy'
+-    return `view:task-detail:jira:${sourceScope}:${entry.issue.siteId ?? 'selected'}:${entry.issue.key}`
+-  }
+-  const sourceScope =
+-    entry.sourceContext?.provider === 'linear'
+-      ? getTaskSourceCacheScope(entry.sourceContext)
+-      : 'legacy'
+-  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
+-}
+-
+ type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
+ 
+ export function isLiveEntry(
+@@ -156,7 +95,22 @@ export function isLiveEntry(
+   state: WorkspaceCatalog,
+   snap?: OwnershipSnap
+ ): boolean {
+-  return isViewEntry(entry) || isLiveWorkspaceHistoryEntry(entry, state, snap)
++  const workspaceId = historyEntryWorkspaceId(entry)
++  return workspaceId === null || isLiveWorkspaceHistoryEntry(workspaceId, state, snap)
++}
++
++/** Back/Forward may stop here: it still exists and is not the screen already shown. */
++function isNavigableEntry(
++  entry: WorktreeNavHistoryEntry,
++  state: AppState,
++  snap?: OwnershipSnap
++): boolean {
++  const current = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
++  return (
++    isLiveEntry(entry, state, snap) &&
++    !(isScreenEntry(entry) && screenTabClosed(entry, state)) &&
++    (current === undefined || getHistoryEntryKey(entry) !== getHistoryEntryKey(current))
++  )
+ }
+ 
+ // A duplicate returns the whole state, which would overwrite the activation's other changes.
+@@ -171,7 +125,8 @@ export function appendHistoryEntry(
+   s: { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number },
+   entry: WorktreeNavHistoryEntry
+ ): { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number } {
+-  if (typeof entry === 'string' && isPersonWorkspaceKey(entry)) {
++  const workspaceId = historyEntryWorkspaceId(entry)
++  if (workspaceId !== null && isPersonWorkspaceKey(workspaceId)) {
+     return s
+   }
+   // Why: de-dup only against the current entry so A -> B -> A stays a valid stack.
+@@ -179,6 +134,10 @@ export function appendHistoryEntry(
+   if (current !== undefined && getHistoryEntryKey(current) === getHistoryEntryKey(entry)) {
+     return s
+   }
++  // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
++  if (typeof entry === 'string' && historyEntryWorkspaceId(current) === entry) {
++    return s
++  }
+ 
+   // Truncate forward entries so appending starts a new branch.
+   const end = s.worktreeNavHistoryIndex + 1
+@@ -197,9 +156,9 @@ export function findLastVisitedLiveWorkspaceId(
+   catalog: WorkspaceCatalog
+ ): string | null {
+   for (let i = index; i >= 0; i--) {
+-    const entry = history[i]
+-    if (!isViewEntry(entry) && isLiveEntry(entry, catalog)) {
+-      return entry
++    const workspaceId = historyEntryWorkspaceId(history[i])
++    if (workspaceId !== null && isLiveEntry(workspaceId, catalog)) {
++      return workspaceId
+     }
+   }
+   return null
+@@ -210,7 +169,7 @@ export function findPrevLiveWorktreeHistoryIndex(
+   snap?: OwnershipSnap
+ ): number | null {
+   for (let i = state.worktreeNavHistoryIndex - 1; i >= 0; i--) {
+-    if (isLiveEntry(state.worktreeNavHistory[i], state, snap)) {
++    if (isNavigableEntry(state.worktreeNavHistory[i], state, snap)) {
+       return i
+     }
+   }
+@@ -235,7 +194,7 @@ export function findNextLiveWorktreeHistoryIndex(
+   snap?: OwnershipSnap
+ ): number | null {
+   for (let i = state.worktreeNavHistoryIndex + 1; i < state.worktreeNavHistory.length; i++) {
+-    if (isLiveEntry(state.worktreeNavHistory[i], state, snap)) {
++    if (isNavigableEntry(state.worktreeNavHistory[i], state, snap)) {
+       return i
+     }
+   }
+@@ -282,10 +241,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
+ 
+   recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
+   recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
+-  goBackWorktree: () => navigateToIndex(get, set, 'back'),
+-  goForwardWorktree: () => navigateToIndex(get, set, 'forward')
++  recordScreenVisit: (screen, landed) =>
++    set((s) => recordWorkspaceScreen(s, screen, s, appendHistoryEntry, landed)),
++  hydrateNavHistory: (saved) => set((s) => (s.worktreeNavHistory.length <= 1 ? saved : s)),
++  goBackWorktree: () => navigateAfterSettings(get, set, 'back'),
++  goForwardWorktree: () => navigateAfterSettings(get, set, 'forward')
+ })
+ 
++function navigateAfterSettings(
++  get: () => AppState,
++  set: (partial: Partial<AppState>) => void,
++  direction: 'back' | 'forward'
++): void {
++  void leaveSettingsThen(
++    () => get().activeView === 'settings',
++    () => {
++      screenHooks?.capture()
++      navigateToIndex(get, set, direction)
++    }
++  )
++}
++
+ function navigateToIndex(
+   get: () => AppState,
+   set: (partial: Partial<AppState>) => void,
+@@ -331,10 +307,15 @@ function navigateToIndex(
+         )
+         return
+       }
++      const screen = typeof targetEntry === 'object' ? targetEntry : null
++      const workspaceId = typeof targetEntry === 'object' ? targetEntry.worktreeId : targetEntry
+       // Why: `false` is the activator's only failure signal — advance the index only on success.
+-      if (activator(targetEntry) !== false) {
+-        const preview = previewWorkspaceHistory(get(), targetEntry, direction, targetIndex)
++      if (activator(workspaceId, screen?.hostId ?? undefined) !== false) {
++        const preview = previewWorkspaceHistory(get(), workspaceId, direction, targetIndex)
+         set({ worktreeNavHistoryIndex: targetIndex, ...preview })
++        if (screen) {
++          screenHooks?.restore(screen)
++        }
+       }
+     }
+   } finally {
+diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
+new file mode 100644
+index 00000000000..ca29e9d270b
+--- /dev/null
++++ b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
+@@ -0,0 +1,209 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++import type { StoreApi } from 'zustand/vanilla'
++import { makeCreatedAgentWorktree } from '@/lib/workspace/activation/worktree-activation-created-agent.test-fixture'
++import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
++import type { AppState } from '../../types'
++import { makeStructuredChatTab } from '../tabs/tab-group.test-fixture'
++import { createUIStore } from './ui-slice-test-harness'
++import {
++  setWorktreeNavActivator,
++  setWorktreeNavScreenHooks,
++  setWorktreeNavViewActivator
++} from './workspace-navigation-history'
++import type { WorkspaceScreenEntry } from './workspace-screen-entry'
++
++const restored = vi.fn<(entry: WorkspaceScreenEntry) => void>()
++let store: StoreApi<AppState>
++
++function screen(
++  worktreeId: string,
++  tabId: string | null,
++  layout: Partial<WorkspaceScreenEntry> = {}
++): WorkspaceScreenEntry {
++  return {
++    kind: 'workspace-screen',
++    worktreeId,
++    hostId: null,
++    tab: tabId ? { id: tabId, contentType: 'agent-session', entityId: `chat-${tabId}` } : null,
++    otherTabs: [],
++    sidebarOpen: true,
++    sidebarBody: 'workspaces',
++    rightSidebarOpen: true,
++    rightSidebarTab: 'bot-activity',
++    botPanel: 'bot',
++    botItem: null,
++    ...layout
++  }
++}
++
++const chatTab = (worktreeId: string, id: string, entityId = `chat-${id}`): Tab =>
++  makeStructuredChatTab({ id, worktreeId, entityId })
++
++function openTabs(tabs: Record<string, string[]>): void {
++  store.setState({
++    unifiedTabsByWorktree: Object.fromEntries(
++      Object.entries(tabs).map(([worktreeId, ids]) => [
++        worktreeId,
++        ids.map((id) => chatTab(worktreeId, id))
++      ])
++    )
++  })
++}
++
++const workspaces = (...ids: string[]): AppState['worktreesByRepo'] => ({
++  r: ids.map((id) => ({ ...makeCreatedAgentWorktree(), id }))
++})
++
++const show = (entry: WorkspaceScreenEntry, landed = false): void =>
++  store.getState().recordScreenVisit(entry, landed)
++
++const steps = (): (string | null)[] =>
++  store
++    .getState()
++    .worktreeNavHistory.map((entry) =>
++      typeof entry === 'string'
++        ? entry
++        : entry.kind === 'workspace-screen'
++          ? `${entry.worktreeId}/${entry.tab?.id ?? '-'}`
++          : entry.kind
++    )
++
++beforeEach(() => {
++  store = createUIStore()
++  store.setState({
++    folderWorkspaces: [],
++    worktreesByRepo: workspaces('A', 'B')
++  })
++  openTabs({ A: ['1', '2', '3'], B: ['9'] })
++  setWorktreeNavActivator(() => true)
++  setWorktreeNavViewActivator(() => {})
++  setWorktreeNavScreenHooks({ capture: () => {}, restore: restored })
++})
++
++afterEach(() => {
++  restored.mockReset()
++  setWorktreeNavActivator(null)
++  setWorktreeNavViewActivator(null)
++  setWorktreeNavScreenHooks(null)
++})
++
++describe('workspace screens in Back/Forward history', () => {
++  it('goes back to the tab, panel and item as they were left, then forward again', () => {
++    store.getState().recordWorktreeVisit('A')
++    show(screen('A', '1'))
++    show(screen('A', '1', { botItem: 'item-84' }))
++    show(screen('A', '2'))
++    store.getState().recordWorktreeVisit('B')
++    show(screen('B', '9', { rightSidebarOpen: false }))
++    expect(steps()).toEqual(['A/1', 'A/2', 'B/9'])
++
++    store.getState().goBackWorktree()
++    store.getState().goBackWorktree()
++    expect(restored.mock.lastCall?.[0]).toEqual(screen('A', '1', { botItem: 'item-84' }))
++    store.getState().goForwardWorktree()
++    store.getState().goForwardWorktree()
++    expect(restored.mock.lastCall?.[0]).toEqual(screen('B', '9', { rightSidebarOpen: false }))
++  })
++
++  it('drops Forward when a new screen follows Back, but not when the layout changes', () => {
++    show(screen('A', '1'))
++    show(screen('A', '2'))
++    store.getState().goBackWorktree()
++    show(screen('A', '1', { sidebarOpen: false }))
++    expect(steps()).toEqual(['A/1', 'A/2'])
++    show(screen('A', '3'))
++    expect(steps()).toEqual(['A/1', 'A/3'])
++  })
++
++  it('skips closed tabs and deleted workspaces, and never stops on the screen already shown', () => {
++    show(screen('A', '1'))
++    show(screen('A', '2'))
++    show(screen('B', '9'))
++    show(screen('A', '1'))
++    openTabs({ A: ['1', '3'], B: ['9'] })
++    store.setState({ worktreesByRepo: workspaces('A') })
++    store.getState().goBackWorktree()
++    expect(restored).not.toHaveBeenCalled()
++    expect(store.getState().worktreeNavHistoryIndex).toBe(3)
++  })
++
++  it('keeps a screen whose tabs a paired server has not sent yet', () => {
++    show(screen('B', '9'))
++    show(screen('A', '1'))
++    openTabs({ A: ['1'] })
++    store.getState().goBackWorktree()
++    expect(restored.mock.lastCall?.[0]).toEqual(screen('B', '9'))
++  })
++
++  it('finds a chat whose tab got a new id', () => {
++    show(screen('A', '1'))
++    show(screen('B', '9'))
++    store.setState({ unifiedTabsByWorktree: { A: [chatTab('A', 'new', 'chat-1')] } })
++    store.getState().goBackWorktree()
++    expect(restored).toHaveBeenCalledOnce()
++  })
++
++  it('treats the neighbour shown after closing a tab as the same step', () => {
++    show(screen('A', '1'))
++    show(screen('A', '2'))
++    openTabs({ A: ['1', '3'], B: ['9'] })
++    show(screen('A', '3'))
++    expect(steps()).toEqual(['A/1', 'A/3'])
++  })
++
++  it('ignores focus moving between visible splits', () => {
++    const second = { id: '2', contentType: 'agent-session', entityId: 'chat-2' } as const
++    const first = { id: '1', contentType: 'agent-session', entityId: 'chat-1' } as const
++    show(screen('A', '1', { otherTabs: [second] }))
++    show(screen('A', '2', { otherTabs: [first] }))
++    expect(steps()).toEqual(['A/2'])
++  })
++
++  it('keeps Forward when Back lands on a split that was closed meanwhile', () => {
++    const second = { id: '2', contentType: 'agent-session', entityId: 'chat-2' } as const
++    show(screen('A', '1', { otherTabs: [second] }))
++    show(screen('A', '3'))
++    store.getState().goBackWorktree()
++    show(screen('A', '1'), true)
++    expect(steps()).toEqual(['A/1', 'A/3'])
++    store.getState().goForwardWorktree()
++    expect(restored.mock.lastCall?.[0]).toEqual(screen('A', '3'))
++  })
++
++  it('steps back when a page over the workspace closes, keeping it ahead', () => {
++    show(screen('A', '1'))
++    store.getState().recordViewVisit({ kind: 'page', view: 'mobile', pluginPage: null })
++    show(screen('A', '1'))
++    expect(steps()).toEqual(['A/1', 'page'])
++    expect(store.getState().worktreeNavHistoryIndex).toBe(0)
++  })
++
++  it('keeps the open item while the bot list is still loading after a restart', () => {
++    show(screen('A', '1', { botItem: 'item-84' }))
++    show(screen('A', '1', { botPanel: null, sidebarOpen: false }))
++    expect(store.getState().worktreeNavHistory).toEqual([
++      screen('A', '1', { botItem: 'item-84', sidebarOpen: false })
++    ])
++  })
++
++  it('replaces the empty screen a workspace shows before its first tab', () => {
++    show(screen('A', null))
++    show(screen('A', '1'))
++    expect(steps()).toEqual(['A/1'])
++  })
++
++  it('brings the saved history back only into a session that has none of its own', () => {
++    const saved = { worktreeNavHistory: [screen('A', '1'), 'B'], worktreeNavHistoryIndex: 1 }
++    store.getState().hydrateNavHistory(saved)
++    expect(steps()).toEqual(['A/1', 'B'])
++    store.getState().hydrateNavHistory({ worktreeNavHistory: ['A'], worktreeNavHistoryIndex: 0 })
++    expect(steps()).toEqual(['A/1', 'B'])
++  })
++
++  it('stays limited to 50 steps', () => {
++    for (let visit = 0; visit < 60; visit++) {
++      show(screen('A', visit % 2 ? '1' : '2'))
++    }
++    expect(steps()).toHaveLength(50)
++  })
++})
+diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.ts
+new file mode 100644
+index 00000000000..53a499059c4
+--- /dev/null
++++ b/src/renderer/src/store/slices/ui/workspace-screen-entry.ts
+@@ -0,0 +1,135 @@
++import type { AppState } from '../../types'
++import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
++import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
++import type { ActiveRightSidebarTab } from '../../../../../shared/ui-chrome/ui-chrome-types'
++import type { WorktreeNavHistoryEntry } from './workspace-navigation-entry'
++
++export type ScreenTabRef = Pick<Tab, 'id' | 'contentType' | 'entityId'>
++
++/** A workspace as it was viewed. References only, never content: it is saved on this computer. */
++export type WorkspaceScreenEntry = {
++  kind: 'workspace-screen'
++  worktreeId: string
++  hostId: ExecutionHostId | null
++  /** The focused split's tab; null when the workspace showed none. */
++  tab: ScreenTabRef | null
++  /** The tabs the other splits showed. */
++  otherTabs: ScreenTabRef[]
++  sidebarOpen: boolean
++  sidebarBody: AppState['sidebarBody']
++  rightSidebarOpen: boolean
++  rightSidebarTab: ActiveRightSidebarTab
++  /** The bot or group whose right panel showed; null elsewhere, and until the bot list loads. */
++  botPanel: string | null
++  /** The item open in it; null is its list. */
++  botItem: string | null
++}
++
++export type ScreenTabsState = Pick<AppState, 'unifiedTabsByWorktree'>
++type History = Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
++
++export function isScreenEntry(
++  entry: WorktreeNavHistoryEntry | null | undefined
++): entry is WorkspaceScreenEntry {
++  return typeof entry === 'object' && entry !== null && entry.kind === 'workspace-screen'
++}
++
++/** Moving focus between visible splits is the same screen, so order and focus are left out. */
++export function screenEntryKey(entry: WorkspaceScreenEntry): string {
++  const tabs = [...(entry.tab ? [entry.tab] : []), ...entry.otherTabs].map((tab) => tab.id).sort()
++  return `screen:${JSON.stringify([entry.worktreeId, entry.hostId, tabs])}`
++}
++
++/** undefined while the workspace's tabs are still loading, e.g. from a paired server. */
++export function findScreenTab(
++  state: ScreenTabsState,
++  worktreeId: string,
++  ref: ScreenTabRef
++): Tab | null | undefined {
++  if (!Object.hasOwn(state.unifiedTabsByWorktree, worktreeId)) {
++    return undefined
++  }
++  const tabs = state.unifiedTabsByWorktree[worktreeId]
++  return (
++    tabs.find((tab) => tab.id === ref.id) ??
++    // A chat or file keeps its identity when its tab is recreated.
++    tabs.find((tab) => tab.contentType === ref.contentType && tab.entityId === ref.entityId) ??
++    null
++  )
++}
++
++export function screenTabClosed(entry: WorkspaceScreenEntry, state: ScreenTabsState): boolean {
++  return entry.tab !== null && findScreenTab(state, entry.worktreeId, entry.tab) === null
++}
++
++function anyScreenTabClosed(entry: WorkspaceScreenEntry, state: ScreenTabsState): boolean {
++  return (
++    screenTabClosed(entry, state) ||
++    entry.otherTabs.some((tab) => findScreenTab(state, entry.worktreeId, tab) === null)
++  )
++}
++
++function replaceAt(history: History, index: number, entry: WorktreeNavHistoryEntry): History {
++  const worktreeNavHistory = history.worktreeNavHistory.slice()
++  worktreeNavHistory[index] = entry
++  return { worktreeNavHistory, worktreeNavHistoryIndex: index }
++}
++
++function showsSameWorkspace(
++  entry: WorktreeNavHistoryEntry | undefined,
++  screen: WorkspaceScreenEntry
++): boolean {
++  return isScreenEntry(entry)
++    ? entry.worktreeId === screen.worktreeId && entry.hostId === screen.hostId
++    : entry === screen.worktreeId
++}
++
++/**
++ * Where the shown workspace screen goes in history: onto the current entry while it is the same
++ * screen (layout changes), its tab was closed, or Back/Forward just `landed` on it; back one step
++ * when a page over it closed; else a new step that drops Forward.
++ */
++export function recordWorkspaceScreen(
++  history: History,
++  shown: WorkspaceScreenEntry,
++  state: ScreenTabsState,
++  append: (history: History, entry: WorktreeNavHistoryEntry) => History,
++  landed = false
++): History {
++  const index = history.worktreeNavHistoryIndex
++  const current = history.worktreeNavHistory[index]
++  // At startup the workspace shows before the bot list says whose page it is.
++  const screen =
++    shown.botPanel === null && isScreenEntry(current) && showsSameWorkspace(current, shown)
++      ? { ...shown, botPanel: current.botPanel, botItem: current.botItem }
++      : shown
++  if (showsSameWorkspace(current, screen)) {
++    if (!isScreenEntry(current)) {
++      return replaceAt(history, index, screen)
++    }
++    if (screen.tab === null && !Object.hasOwn(state.unifiedTabsByWorktree, screen.worktreeId)) {
++      return history
++    }
++    const continues =
++      landed ||
++      current.tab === null ||
++      screenEntryKey(current) === screenEntryKey(screen) ||
++      anyScreenTabClosed(current, state)
++    if (continues) {
++      return JSON.stringify(current) === JSON.stringify(screen)
++        ? history
++        : replaceAt(history, index, screen)
++    }
++    return append(history, screen)
++  }
++  const previous = history.worktreeNavHistory[index - 1]
++  if (
++    typeof current === 'object' &&
++    current.kind === 'page' &&
++    showsSameWorkspace(previous, screen) &&
++    (!isScreenEntry(previous) || screenEntryKey(previous) === screenEntryKey(screen))
++  ) {
++    return replaceAt(history, index - 1, screen)
++  }
++  return append(history, screen)
++}
+diff --git a/src/shared/keybindings/definitions-core-2.ts b/src/shared/keybindings/definitions-core-2.ts
+index 8b85b8851b0..60cdec10712 100644
+--- a/src/shared/keybindings/definitions-core-2.ts
++++ b/src/shared/keybindings/definitions-core-2.ts
+@@ -1,5 +1,9 @@
+ import type { KeybindingDefinition } from './types'
+-import { platformBindings } from './definitions-support'
++import {
++  HISTORY_BACK_BINDINGS,
++  HISTORY_FORWARD_BINDINGS,
++  platformBindings
++} from './definitions-support'
+ 
+ export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
+   {
+@@ -54,25 +58,18 @@ export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
+     title: 'Worktree History Back',
+     group: 'Global',
+     scope: 'global',
+-    searchKeywords: ['shortcut', 'worktree', 'history', 'back'],
+-    // Why: GNOME claims Ctrl+Alt+Left/Right for workspace switching; Ctrl+Alt+-/= avoids that and terminal Ctrl+_ (readline undo).
+-    defaultBindings: {
+-      darwin: ['Mod+Alt+ArrowLeft'],
+-      linux: ['Mod+Alt+Minus', 'Mod+Alt+ArrowLeft'],
+-      win32: ['Mod+Alt+ArrowLeft', 'Mod+Alt+Minus']
+-    }
++    searchKeywords: ['shortcut', 'worktree', 'history', 'back', 'previous', 'screen', 'tab'],
++    defaultBindings: HISTORY_BACK_BINDINGS,
++    implicitDefaultYields: true
+   },
+   {
+     id: 'worktree.history.forward',
+     title: 'Worktree History Forward',
+     group: 'Global',
+     scope: 'global',
+-    searchKeywords: ['shortcut', 'worktree', 'history', 'forward'],
+-    defaultBindings: {
+-      darwin: ['Mod+Alt+ArrowRight'],
+-      linux: ['Mod+Alt+Equal', 'Mod+Alt+ArrowRight'],
+-      win32: ['Mod+Alt+ArrowRight', 'Mod+Alt+Equal']
+-    }
++    searchKeywords: ['shortcut', 'worktree', 'history', 'forward', 'next', 'screen', 'tab'],
++    defaultBindings: HISTORY_FORWARD_BINDINGS,
++    implicitDefaultYields: true
+   },
+   {
+     id: 'tab.newTerminal',
+diff --git a/src/shared/keybindings/definitions-core-3.ts b/src/shared/keybindings/definitions-core-3.ts
+index b57bf29accd..e5a338ce0a2 100644
+--- a/src/shared/keybindings/definitions-core-3.ts
++++ b/src/shared/keybindings/definitions-core-3.ts
+@@ -1,5 +1,5 @@
+ import type { KeybindingDefinition } from './types'
+-import { platformBindings } from './definitions-support'
++import { NEXT_PANE_BINDINGS, platformBindings } from './definitions-support'
+ 
+ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
+   {
+@@ -304,6 +304,6 @@ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
+     group: 'Terminal Panes',
+     scope: 'terminal',
+     searchKeywords: ['shortcut', 'pane', 'focus', 'next'],
+-    defaultBindings: platformBindings(['Mod+BracketRight'])
++    defaultBindings: NEXT_PANE_BINDINGS
+   }
+ ]
+diff --git a/src/shared/keybindings/definitions-core-4.ts b/src/shared/keybindings/definitions-core-4.ts
+index 9b157787c18..d7bda9f771d 100644
+--- a/src/shared/keybindings/definitions-core-4.ts
++++ b/src/shared/keybindings/definitions-core-4.ts
+@@ -1,16 +1,27 @@
+ import type { KeybindingDefinition } from './types'
+-import { platformBindings } from './definitions-support'
++import { PREVIOUS_PANE_BINDINGS, platformBindings } from './definitions-support'
+ 
+ const WINDOWS_LINUX_TOGGLE_BINDINGS = ['Mod+Shift+F11', 'Mod+Shift+J']
+ 
+ export const KEYBINDING_DEFINITION_CORE_4: readonly KeybindingDefinition[] = [
++  {
++    id: 'app.toggleVisibility',
++    title: 'Show or Hide Orca (from any app)',
++    group: 'Global',
++    scope: 'global',
++    searchKeywords: ['shortcut', 'global', 'system', 'hotkey', 'show', 'hide', 'window', 'toggle'],
++    // Registered with the OS: Ctrl+` off Mac would take the terminal toggle from editors.
++    defaultBindings: { darwin: ['Mod+Backquote'], linux: [], win32: [] },
++    implicitDefaultYields: true,
++    allowInTerminal: true
++  },
+   {
+     id: 'terminal.focusPreviousPane',
+     title: 'Focus previous pane',
+     group: 'Terminal Panes',
+     scope: 'terminal',
+     searchKeywords: ['shortcut', 'pane', 'focus', 'previous'],
+-    defaultBindings: platformBindings(['Mod+BracketLeft'])
++    defaultBindings: PREVIOUS_PANE_BINDINGS
+   },
+   {
+     id: 'terminal.equalizePaneSizes',
+diff --git a/src/shared/keybindings/definitions-support.ts b/src/shared/keybindings/definitions-support.ts
+index fb969cb49da..e282e4f1095 100644
+--- a/src/shared/keybindings/definitions-support.ts
++++ b/src/shared/keybindings/definitions-support.ts
+@@ -23,3 +23,29 @@ export function isDigitIndexActionId(actionId: KeybindingActionId): boolean {
+ export function getKeybindingPlatform(platform: NodeJS.Platform): 'darwin' | 'linux' | 'win32' {
+   return platform === 'darwin' ? 'darwin' : platform === 'win32' ? 'win32' : 'linux'
+ }
++
++// Why: GNOME claims Ctrl+Alt+Left/Right for workspace switching; Ctrl+Alt+-/= avoids that and terminal Ctrl+_ (readline undo).
++export const HISTORY_BACK_BINDINGS: PlatformBindings = {
++  darwin: ['Mod+BracketLeft', 'Mod+Alt+ArrowLeft'],
++  linux: ['Mod+Alt+Minus', 'Mod+Alt+ArrowLeft'],
++  win32: ['Mod+Alt+ArrowLeft', 'Mod+Alt+Minus']
++}
++
++export const HISTORY_FORWARD_BINDINGS: PlatformBindings = {
++  darwin: ['Mod+BracketRight', 'Mod+Alt+ArrowRight'],
++  linux: ['Mod+Alt+Equal', 'Mod+Alt+ArrowRight'],
++  win32: ['Mod+Alt+ArrowRight', 'Mod+Alt+Equal']
++}
++
++// Back/Forward take ⌘[ and ⌘] on Mac; panes keep them for when those are turned off.
++export const PREVIOUS_PANE_BINDINGS: PlatformBindings = {
++  darwin: ['Cmd+Ctrl+BracketLeft', 'Mod+BracketLeft'],
++  linux: ['Mod+BracketLeft'],
++  win32: ['Mod+BracketLeft']
++}
++
++export const NEXT_PANE_BINDINGS: PlatformBindings = {
++  darwin: ['Cmd+Ctrl+BracketRight', 'Mod+BracketRight'],
++  linux: ['Mod+BracketRight'],
++  win32: ['Mod+BracketRight']
++}
+diff --git a/src/shared/keybindings/effective.ts b/src/shared/keybindings/effective.ts
+index 3fea3cce4ef..b26de1af5d2 100644
+--- a/src/shared/keybindings/effective.ts
++++ b/src/shared/keybindings/effective.ts
+@@ -249,6 +249,8 @@ export function isKeybindingPotentialTerminalConflict(definition: KeybindingDefi
+ const MAIN_PROCESS_INTERCEPTED_ACTIONS: Partial<
+   Record<KeybindingActionId, 'beforeBrowserChords' | 'afterBrowserChords'>
+ > = {
++  // The OS delivers it to main ahead of any window.
++  'app.toggleVisibility': 'beforeBrowserChords',
+   'worktree.history.back': 'beforeBrowserChords',
+   'worktree.history.forward': 'beforeBrowserChords',
+   'floatingTerminal.toggle': 'beforeBrowserChords',
+diff --git a/src/shared/keybindings/history-shortcut-defaults.test.ts b/src/shared/keybindings/history-shortcut-defaults.test.ts
+new file mode 100644
+index 00000000000..4678a6e21fd
+--- /dev/null
++++ b/src/shared/keybindings/history-shortcut-defaults.test.ts
+@@ -0,0 +1,57 @@
++import { describe, expect, it } from 'vitest'
++import { KEYBINDING_DEFINITIONS } from './definitions'
++import { getEffectiveKeybindingsForAction } from './effective'
++import { findKeybindingConflicts } from './formatting'
++import { keybindingMatchesAction } from './matching'
++import { resolveWindowShortcutAction } from './window-shortcut-policy'
++
++const CMD_BRACKET = { type: 'keyDown', key: '[', code: 'BracketLeft', meta: true }
++const BACK = { type: 'worktreeHistoryNavigate', direction: 'back' }
++
++describe('history shortcut defaults', () => {
++  it('uses ⌘[ on Mac and leaves Ctrl+[ (Escape in a terminal) alone elsewhere', () => {
++    expect(resolveWindowShortcutAction(CMD_BRACKET, 'darwin')).toEqual(BACK)
++    const ctrlBracket = { ...CMD_BRACKET, meta: false, control: true }
++    expect(resolveWindowShortcutAction(ctrlBracket, 'linux')).toBeNull()
++    expect(resolveWindowShortcutAction(ctrlBracket, 'win32')).toBeNull()
++  })
++
++  it('can be turned off, which hands ⌘[ back to the panes and pages that used it', () => {
++    const off = { 'worktree.history.back': [], 'worktree.history.forward': [] }
++    expect(resolveWindowShortcutAction(CMD_BRACKET, 'darwin', off)).toBeNull()
++    expect(getEffectiveKeybindingsForAction('terminal.focusPreviousPane', 'darwin', off)).toEqual([
++      'Cmd+Ctrl+BracketLeft',
++      'Mod+BracketLeft'
++    ])
++  })
++
++  it('keeps ⌃⌘[ and ⌃⌘] for terminal panes, which no other action uses', () => {
++    for (const [key, code, action] of [
++      ['[', 'BracketLeft', 'terminal.focusPreviousPane'],
++      [']', 'BracketRight', 'terminal.focusNextPane']
++    ] as const) {
++      const input = { type: 'keyDown', key, code, meta: true, control: true }
++      expect(resolveWindowShortcutAction(input, 'darwin')).toBeNull()
++      expect(
++        KEYBINDING_DEFINITIONS.filter((definition) =>
++          keybindingMatchesAction(definition.id, input, 'darwin')
++        ).map((definition) => definition.id)
++      ).toEqual([action])
++    }
++  })
++
++  it('yields to a key the user already gave to another action', () => {
++    const mine = { 'sidebar.left.toggle': ['Mod+BracketLeft'], 'zoom.reset': ['Mod+Backquote'] }
++    expect(getEffectiveKeybindingsForAction('worktree.history.back', 'darwin', mine)).toEqual([
++      'Mod+Alt+ArrowLeft'
++    ])
++    expect(getEffectiveKeybindingsForAction('app.toggleVisibility', 'darwin', mine)).toEqual([])
++  })
++
++  it('lets ⌘[ be saved again for Back although panes share it by default', () => {
++    const saved = { 'worktree.history.back': ['Mod+BracketLeft'] }
++    expect(
++      findKeybindingConflicts('darwin', saved, { includeMainProcessInterception: true })
++    ).toEqual([])
++  })
++})
+diff --git a/src/shared/keybindings/types.ts b/src/shared/keybindings/types.ts
+index 82b59fc236b..f5e72c0ce26 100644
+--- a/src/shared/keybindings/types.ts
++++ b/src/shared/keybindings/types.ts
+@@ -34,6 +34,7 @@ export type KeybindingActionId =
+   | 'worktree.navigateDown'
+   | 'app.settings'
+   | 'app.forceReload'
++  | 'app.toggleVisibility'
+   | 'workspace.create'
+   | 'workspace.rename'
+   | 'workspace.delete'
+-- 
+2.43.0
+

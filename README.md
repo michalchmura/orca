@@ -24,6 +24,7 @@ Upstream states are as of 2026-12-20.
 | `orca agent read --messages` leaves out tool calls, and `--before` reads older pages, back to the chat's latest `/clear`. `typedInOrca` marks the messages Orca recorded its user typing. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0011](patches/0011-feat-agent-page-agent-read-back-leave-out-tool-calls.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | Issue [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, pages with `--cursor` |
 | `orca orchestration send --file` also works with `--chat new`, so a new chat with a bot starts with your images. `--no-reply` lets a plugin or script mail a bot on a paired server with `--on`, with files. A server without this patch refuses the whole message ([details](#sending-files-to-a-bot)). | Both | [0012](patches/0012-feat-orchestration-send-files-with-a-new-chat-and-to.patch) | [#32](https://github.com/michalchmura/orca/pull/32) | Issues [#60436](https://github.com/stablyai/orca/issues/60436) and [#57079](https://github.com/stablyai/orca/issues/57079), open; PRs [#60557](https://github.com/stablyai/orca/pull/60557) and [#51348](https://github.com/stablyai/orca/pull/51348) by others, open, refuse `--chat new` |
 | `orca bot set --bot <name> --claude-account <account>` keeps one bot and all its workers on one saved Claude account, whatever the server selects. If that account is gone, signed out or at its limit, they stop with a message and use no other ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch) | [#33](https://github.com/michalchmura/orca/pull/33) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
+| Cmd+\` shows or hides Orca from any app. Cmd+[ and Cmd+] step back and forward through the screens you viewed, each with its tab, splits, sidebars and open bot item, also on paired servers and after a restart. All three can be changed or turned off in **Settings > Shortcuts** ([details](#shortcuts-to-get-back-to-a-screen)). | Mac app | [0014](patches/0014-feat-navigation-show-or-hide-Orca-from-any-app-and-s.patch) | [#35](https://github.com/michalchmura/orca/pull/35) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PRs [#7203](https://github.com/stablyai/orca/pull/7203), [#58599](https://github.com/stablyai/orca/pull/58599) and [#10002](https://github.com/stablyai/orca/pull/10002) by others, open |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -459,6 +460,50 @@ server opens the bot normally but ignores the account and forgets it, so after g
 server, set it again.
 
 `worker-start --account`, which stablyai/orca#59965 adds, is not part of this patch.
+
+## Shortcuts to get back to a screen
+
+Patch 0014. The keys are Mac defaults. On Windows and Linux show/hide has no default key, and
+Back/Forward keep upstream's keys.
+
+| Key | What it does |
+| --- | --- |
+| Cmd+\` | Orca in front: hides it and returns to the previous app. Otherwise: brings back the window you used last, also when it was hidden, minimized or on another Space. Works in every app. |
+| Cmd+[ (also Cmd+Option+Left) | Goes to the screen you viewed before. |
+| Cmd+] (also Cmd+Option+Right) | Goes forward again. |
+
+**What a step remembers:** workspace, tab, the tabs shown in the other splits, which split had the
+focus, both sidebars, the right panel's tab and the open item of a bot. Settings, Mobile, plugin pages
+and the other pages are steps too.
+
+**What makes a step:** staying on another tab, workspace or page for 0.4 seconds. Sidebar, panel and
+item changes update the current step. Closed tabs and deleted workspaces are skipped.
+
+**What it does not bring back:** a split you closed or resized since, the section open in Settings, and
+an older scroll position of the same chat or file. Each tab keeps only its latest one, as before.
+
+**Where it is stored:** the last 50 steps, in the `orca.screenHistory` entry of the app's localStorage
+on this computer. It holds ids, no titles or chat text.
+
+**Keys that now do something else on Mac.** Orca takes Cmd+[ and Cmd+] before these get them:
+
+| Was | Use instead |
+| --- | --- |
+| Focus the previous or next terminal pane | Ctrl+Cmd+[ and Ctrl+Cmd+], set as the new Mac defaults |
+| Back and forward in a browser tab | The arrows in its toolbar, or set another key under **Browser** |
+| **Back to Items** in a bot's panel | Esc, or set another key under **Bots** |
+| Back on a plugin's page in **Plugins** | Option+Left |
+| Outdent and indent in the code editor | Shift+Tab and Tab |
+
+Removing Cmd+[ from **Worktree history back** gives it back to all of them. A key you had already set
+for something else keeps its meaning: the new default gives way.
+
+Cmd+\` is also how macOS switches between windows of one app. While Orca runs, it takes that key from
+every app. If the system refuses a key, the shortcut's row in Settings says so.
+
+**Compared with iTerm2's** "Show/hide all windows with a system-wide hotkey": the same, except that
+iTerm2 does not hide a full-screen window but switches to the previous app, and opens a new window when
+it has none. Orca hides in both cases and reopens its main window.
 
 ## Server plugin panels on the desktop
 
