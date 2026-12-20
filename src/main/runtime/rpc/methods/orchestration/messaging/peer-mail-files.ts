@@ -1,6 +1,6 @@
-// `send --on <server> --to bot:<name> --item <n> --file`: each file is copied to the paired Orca's
-// attachment store first, with the upload calls a desktop uses to paste into a server's chat; the mail
-// then names the stored paths, and that Orca admits them into the item's chat.
+// `send --on <server> --to bot:<name> --file` with `--item <n>` or `--chat new`: each file is copied to the
+// paired Orca's attachment store first, with the upload calls a desktop uses to paste into a server's chat;
+// the mail then names the stored paths, and that Orca admits them into the item's chat or the new one.
 import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { z } from 'zod'
@@ -9,13 +9,15 @@ import {
   AGENT_SESSION_ATTACHMENT_MAX_BYTES,
   sanitizeAgentSessionAttachmentName,
   AGENT_SESSION_MESSAGE_IMAGE_MAX_COUNT,
-  AGENT_SESSION_MESSAGE_IMAGE_MAX_TOTAL_BYTES
+  AGENT_SESSION_MESSAGE_IMAGE_MAX_TOTAL_BYTES,
+  botNewChatAttachmentTarget
 } from '../../../../../../shared/agent-session/agent-session-attachments'
 import { BOT_ITEM_COMMENT_FILE_MAX_COUNT } from '../../../../../../shared/bots/bot-items'
 import { isAgentInlineImagePath } from '../../../../../../shared/native-chat/input/composer/agent-inline-image-types'
 import { parseBotAddress } from '../../../../../../shared/bot-roster'
 import { uploadBufferWith } from '../../../../../ipc/agent-attachments/agent-session-attachment-upload'
 import type { OrchestrationWorkerServer } from '../../../../orchestration/federation/environment-transport'
+import { BOT_NEW_CHAT } from './bot-chat-address'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 
@@ -31,19 +33,48 @@ function refused(message: string): OrchestrationError {
   })
 }
 
+/** Refuses before any effect files that server would drop: its Orca keeps the words of mail whose files
+ *  it doesn't know, and the words never go without them. */
+export function requirePeerMailFilesTaken(
+  server: Pick<OrchestrationWorkerServer, 'name' | 'sharedHost'> & {
+    takesFiles: boolean
+    takesNewChatFiles: boolean
+  },
+  params: { chat?: string; files?: string[] }
+): void {
+  if (!params.files?.length) {
+    return
+  }
+  const newChat = params.chat === BOT_NEW_CHAT
+  if (newChat && server.sharedHost) {
+    throw refused(
+      `${server.name} is shared with you, and a shared agent takes files only for its items (--item <n>).`
+    )
+  }
+  if (!server.takesFiles || (newChat && !server.takesNewChatFiles)) {
+    throw new OrchestrationError(
+      'server_mail_unsupported',
+      `Server ${server.name} runs an Orca that cannot take files ${newChat ? 'for a new chat' : 'with agent mail'}. Update Orca on ${server.name}, then send again. Nothing was sent.`,
+      { effectsApplied: false, server: server.name }
+    )
+  }
+}
+
 /** The paired Orca's store paths for `files`, in order; undefined when there are none. */
 export async function uploadPeerMailFiles(
   runtime: Pick<OrcaRuntimeService, 'callOrchestrationWorkerServer'>,
   server: OrchestrationWorkerServer,
-  params: { to?: string; item?: string; files?: string[] }
+  params: { to?: string; chat?: string; item?: string; files?: string[] }
 ): Promise<string[] | undefined> {
   const files = params.files ?? []
   if (files.length === 0) {
     return undefined
   }
-  if (params.item === undefined || !params.to || parseBotAddress(params.to) === null) {
+  const bot = params.to ? parseBotAddress(params.to) : null
+  const newChat = params.chat === BOT_NEW_CHAT && params.item === undefined
+  if (bot === null || (params.item === undefined && !newChat)) {
     throw refused(
-      "--file goes with --to bot:<name> --item <n>: the files go to that item's chat, or the Home Chat once that chat is closed."
+      "--file goes with --to bot:<name> and either --item <n> (that item's chat, or the Home Chat once that chat is closed) or --chat new."
     )
   }
   // The limits a local `send --item --file` has, checked before anything is uploaded.
@@ -87,26 +118,30 @@ export async function uploadPeerMailFiles(
         expectedEnvironmentPairingRevision: server.pairingRevision
       }
     )
-  // Uploads belong to the item's chat there, which the item names.
-  const shown = ShownItem.safeParse(
-    await call('bots.items.owner.show', { item: params.item, newest: true })
-  )
-  if (!shown.success) {
-    throw refused(`${server.name} didn't say which chat item ${params.item} is in.`)
-  }
+  const target = newChat
+    ? botNewChatAttachmentTarget(bot)
+    : await itemChat(call, server.name, params.item)
   const stored: string[] = []
   for (const [index, path] of files.entries()) {
     const buffer = await readFile(path)
     if (buffer.byteLength !== sizes[index]) {
       throw refused(`${basename(path)} changed while it was sent.`)
     }
-    const { path: storedPath } = await uploadBufferWith(
-      call,
-      shown.data.item.chat.id,
-      basename(path),
-      buffer
-    )
+    const { path: storedPath } = await uploadBufferWith(call, target, basename(path), buffer)
     stored.push(storedPath)
   }
   return stored
+}
+
+/** Uploads belong to the item's chat there, which the item names. */
+async function itemChat(
+  call: (method: string, params: unknown) => Promise<unknown>,
+  serverName: string,
+  item: string | undefined
+): Promise<string> {
+  const shown = ShownItem.safeParse(await call('bots.items.owner.show', { item, newest: true }))
+  if (!shown.success) {
+    throw refused(`${serverName} didn't say which chat item ${item} is in.`)
+  }
+  return shown.data.item.chat.id
 }

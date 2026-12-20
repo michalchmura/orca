@@ -16,6 +16,12 @@ export function storedSenderName(from: string | undefined): string | undefined {
   return isBackgroundWakeSender(from) ? BACKGROUND_WAKE_SENDER : from
 }
 
+/** Whether this mail gets a `[Reply: ...]` line: not from Orca's own senders, nor from a sender whose
+ *  request says so in its payload (`send --no-reply`; text inside the payload is escaped). */
+export function offersReplyHintFor(from: string | undefined, payload?: string | null): boolean {
+  return offersReplyHint(from) && !payload?.includes('"noReply":true')
+}
+
 /** Whether mail from this sender gets a `[Reply: ...]` line: Orca's own system senders take no reply. */
 export function offersReplyHint(from: string | undefined): boolean {
   return (

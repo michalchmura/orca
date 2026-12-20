@@ -80,13 +80,17 @@ export function answersRequest(
 export function botRequestSender(
   bot: Pick<Bot, 'id' | 'name'> | null,
   paired: ActingMail['pairedSender']
-): Pick<BotRequestRecord, 'fromBotId' | 'fromBotName' | 'fromPairedComputer' | 'cardless'> {
+): Pick<
+  BotRequestRecord,
+  'fromBotId' | 'fromBotName' | 'fromPairedComputer' | 'cardless' | 'noReply'
+> {
   if (paired) {
     return {
       fromBotId: null,
       fromBotName: paired.botName,
       fromPairedComputer: paired.computer,
-      ...(paired.cardless ? { cardless: true } : {})
+      ...(paired.cardless ? { cardless: true } : {}),
+      ...(paired.noReply ? { noReply: true } : {})
     }
   }
   return {

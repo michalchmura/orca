@@ -2,7 +2,7 @@ import {
   formatReportFollowUpLine,
   type ReportFollowUpAction
 } from './orchestration-report-follow-up'
-import { offersReplyHint } from './background-wake-sender'
+import { offersReplyHintFor } from './background-wake-sender'
 import { formatBotItemReportHint, type BotItemReportFact } from '../../bots/bot-item-report-hint'
 import { ORCHESTRATION_LEGACY_RUN_ID } from '../orchestration-rpc-contract'
 import { escapeTerminalControlCharacters } from '../../terminal/output/terminal-control-character-escape'
@@ -183,7 +183,7 @@ function formatLegacyAwareCheckMessages(
       }
       if (!legacyReadOnly && message.follow_up) {
         lines.push(`[${formatReportFollowUpLine(message.follow_up)}]`)
-      } else if (!legacyReadOnly && offersReplyHint(message.from_handle)) {
+      } else if (!legacyReadOnly && offersReplyHintFor(message.from_handle, message.payload)) {
         const replyTarget = message.to_handle ?? checkedTerminal
         const replyFrom =
           replyTarget.startsWith('run:') || replyTarget.startsWith('dispatch:')

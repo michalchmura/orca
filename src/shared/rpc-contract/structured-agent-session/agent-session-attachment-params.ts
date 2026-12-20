@@ -19,7 +19,7 @@ const attachmentUploadFile = () => ({
     .max(AGENT_SESSION_ATTACHMENT_MAX_BYTES, 'Attachment is too large')
 })
 
-export const AttachmentUploadStartParams = lazyZodSchema(() =>
+const ExistingChatUploadStart = lazyZodSchema(() =>
   z.union([
     z.strictObject({
       sessionId: SessionId,
@@ -27,6 +27,13 @@ export const AttachmentUploadStartParams = lazyZodSchema(() =>
       ...attachmentUploadFile()
     }),
     z.strictObject({ item: z.uuid(), ...attachmentUploadFile() })
+  ])
+)
+
+export const AttachmentUploadStartParams = lazyZodSchema(() =>
+  z.union([
+    ExistingChatUploadStart,
+    z.strictObject({ newChatOf: z.string().min(1).max(200), ...attachmentUploadFile() })
   ])
 )
 
