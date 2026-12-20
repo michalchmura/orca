@@ -83,6 +83,13 @@ export function subscribeLiveReadCache(listener: () => void): () => void {
   }
 }
 
+/** A kept draft of an ended ask went: its row may fold now. */
+export function notifyLiveReadCache(): void {
+  for (const listener of cacheListeners) {
+    listener()
+  }
+}
+
 function ensureLiveItem(key: string): LiveItem {
   const entry = liveItems.get(key) ?? {
     item: null,
@@ -186,9 +193,7 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
       notifyRows(entry)
     }
     if (changed) {
-      for (const listener of cacheListeners) {
-        listener()
-      }
+      notifyLiveReadCache()
     }
   } catch (error) {
     markEntryStale(entry)

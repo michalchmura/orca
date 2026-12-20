@@ -5,7 +5,13 @@ import { expect, it } from 'vitest'
 import { createBotItemPendingCommentsHook } from '../../../../../shared/bots/bot-item-pending-comments'
 import { readNativeChatComposerDraft } from '../../native-chat/drafts/native-chat-composer-draft-store'
 import { writeNativeChatDraftCache } from '../../native-chat/drafts/native-chat-draft-views'
-import { botItemCommentDraftScope, returnBotItemCommentDraft } from './bot-item-comment-draft'
+import {
+  botItemAskDraftScope,
+  botItemCommentDraftScope,
+  clearDeliveredBotItemAskDraft,
+  markBotItemAskDraftSent,
+  returnBotItemCommentDraft
+} from './bot-item-comment-draft'
 
 const usePendingComments = createBotItemPendingCommentsHook({ useEffect, useSyncExternalStore })
 const bot = { id: 'agent', hostId: 'local' } as const
@@ -39,4 +45,22 @@ it('puts a refused reply back in an empty comment box', async () => {
 
 it('keeps what the owner typed after sending', async () => {
   expect(await refusedReply('typed', 'something else')).toBe('something else')
+})
+
+it("drops a chat row's answer only once delivered as sent, and never from another question", () => {
+  const scopeOf = (questionId: string): string =>
+    botItemAskDraftScope(bot, { uid: 'row', questionId, question: 'Which one?' })
+  const textOf = (scope: string): string => readNativeChatComposerDraft(scope).text
+  const [first, next] = [scopeOf('e2'), scopeOf('e4')]
+  writeNativeChatDraftCache(first, 'Neither')
+  clearDeliveredBotItemAskDraft(first)
+  expect(textOf(first)).toBe('Neither')
+  markBotItemAskDraftSent(first)
+  writeNativeChatDraftCache(first, 'Neither, and here is why')
+  clearDeliveredBotItemAskDraft(first)
+  expect(textOf(first)).toBe('Neither, and here is why')
+  expect(textOf(next)).toBe('')
+  markBotItemAskDraftSent(first)
+  clearDeliveredBotItemAskDraft(first)
+  expect(textOf(first)).toBe('')
 })
