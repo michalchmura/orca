@@ -15,21 +15,16 @@ import {
   pluginEvent,
   pluginOutcomeResponse,
   pluginRequest,
-  normalizePluginErrorCode,
   readPluginEnvelope,
   type PluginEnvelope
 } from '#shared/plugins/frames/plugin-protocol'
 import type { PluginWorkerHandle, StartPluginWorkerOptions } from './plugin-host-process-types'
-import {
-  requestError,
-  sendPluginWorkerRequest,
-  type PendingCall,
-  type PluginWorkerRequestChannel
-} from './plugin-worker-requests'
+import { sendPluginWorkerRequest, type PluginWorkerRequestChannel } from './plugin-worker-requests'
 import { PluginWorkerRefusedError } from '../worker-supervision/plugin-worker-refused-error'
 import * as workerEnv from './plugin-worker-env'
 import { pipePluginWorkerOutput } from './plugin-worker-output-buffer'
 import { PluginWorkerHostCalls } from './plugin-worker-host-calls'
+import { PluginWorkerInFlight } from './plugin-worker-in-flight'
 import { createPluginWorkerEventWindow } from './plugin-worker-event-window'
 import { createPluginWorkerChatConnections } from './plugin-worker-chat-connections'
 import { createPluginWorkerChatSignIns } from './plugin-worker-chat-sign-ins'
@@ -97,7 +92,6 @@ export async function startPluginWorker(
   pipePluginWorkerOutput(child.stderr, 'error', log)
   workerEnv.attachPluginWorkerWatchdogPipe(child)
 
-  const pendingCommands = new Map<number, PendingCall>()
   const exitCallbacks: ((code: number | null) => void)[] = []
   // One id space for host → worker requests: commands and event deliveries share `res`.
   let nextId = 0
@@ -135,12 +129,14 @@ export async function startPluginWorker(
     }
   })
 
+  const inFlight = new PluginWorkerInFlight(events)
   const requests: PluginWorkerRequestChannel = {
-    pending: pendingCommands,
+    pending: inFlight.requests,
     send: sendToChild,
     nextId: () => nextId++,
     // A connection holder that Orca ends takes nothing more, long before it has exited.
     isRunning: () => !exited && !disposed && !treeEnd,
+    onSettled: inFlight.onSettled,
     tag
   }
   const chat = holdsConnection
@@ -148,22 +144,13 @@ export async function startPluginWorker(
     : null
   const signIns = holdsConnection ? createPluginWorkerChatSignIns(requests) : null
 
-  function rejectAllPending(reason: string): void {
-    for (const [callId, entry] of pendingCommands) {
-      clearTimeout(entry.timer)
-      pendingCommands.delete(callId)
-      entry.reject(requestError('unavailable', reason))
-    }
-    events.clear()
-  }
-
   child.on('exit', (code) => {
     exited = true
     exitCode = code
     if (holdsConnection) {
       reapPluginWorkerGroup(child, job)
     }
-    rejectAllPending(`${tag} worker exited before responding`)
+    inFlight.rejectAll(`${tag} worker exited before responding`)
     chat?.endAll('the plugin stopped')
     const reportExit = (): void => {
       exitCallbacks.forEach((callback) => callback(code))
@@ -178,7 +165,7 @@ export async function startPluginWorker(
   })
   child.on('disconnect', () => {
     // IPC may close while the worker remains alive; kill it to enter normal supervision.
-    rejectAllPending(`${tag} worker disconnected before responding`)
+    inFlight.rejectAll(`${tag} worker disconnected before responding`)
     if (!exited) {
       killWorker()
     }
@@ -208,7 +195,7 @@ export async function startPluginWorker(
       fail(failure)
       killWorker()
       // fail() stops acting after readiness; reject post-ready in-flight calls here too.
-      rejectAllPending(failure.message)
+      inFlight.rejectAll(failure.message)
     })
     child.on('exit', (code) => fail(new Error(`${tag} worker exited before ready (code ${code})`)))
     const inFlightHostCalls = new PluginWorkerHostCalls()
@@ -222,18 +209,7 @@ export async function startPluginWorker(
       switch (message.kind) {
         case 'res': {
           lastActivityAt = Date.now()
-          const entry = pendingCommands.get(message.id)
-          if (events.settle(message.id) || !entry) {
-            return
-          }
-          clearTimeout(entry.timer)
-          pendingCommands.delete(message.id)
-          if (message.error) {
-            const code = normalizePluginErrorCode(message.error.code)
-            entry.reject(requestError(code, message.error.message || 'plugin command failed'))
-          } else {
-            entry.resolve(message.result)
-          }
+          inFlight.settle(message)
           return
         }
         case 'req': {
@@ -285,7 +261,7 @@ export async function startPluginWorker(
             ? new PluginWorkerRefusedError(reason)
             : new Error(reason)
         )
-        rejectAllPending(reason)
+        inFlight.rejectAll(reason)
         killWorker()
       }
     })
@@ -370,7 +346,8 @@ export async function startPluginWorker(
       events.deliver(event, payload)
     },
     lastActivityAt: () => lastActivityAt,
-    inFlightCount: () => pendingCommands.size + events.inFlightCount(),
+    inFlightCount: inFlight.count,
+    whenIdle: inFlight.whenIdle,
     dispose(closeWithinMs = shutdownGraceMs) {
       disposed = true
       events.clear()

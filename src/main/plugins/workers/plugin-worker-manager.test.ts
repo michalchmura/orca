@@ -42,6 +42,7 @@ function createManager(onStart: (worker: FakeWorker) => void = () => undefined) 
         requestFromPanel: async () => null,
         runHook: async () => null,
         notifyDataChanged: () => undefined,
+        whenIdle: async () => undefined,
         lastActivityAt: () => Date.now(),
         inFlightCount: () => 0,
         dispose: (closeWithinMs) => {
