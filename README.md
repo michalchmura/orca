@@ -25,6 +25,7 @@ Upstream states are as of 2026-12-20.
 | `orca orchestration send --file` also works with `--chat new`, so a new chat with a bot starts with your images. `--no-reply` lets a plugin or script mail a bot on a paired server with `--on`, with files. A server without this patch refuses the whole message ([details](#sending-files-to-a-bot)). | Both | [0012](patches/0012-feat-orchestration-send-files-with-a-new-chat-and-to.patch) | [#32](https://github.com/michalchmura/orca/pull/32) | Issues [#60436](https://github.com/stablyai/orca/issues/60436) and [#57079](https://github.com/stablyai/orca/issues/57079), open; PRs [#60557](https://github.com/stablyai/orca/pull/60557) and [#51348](https://github.com/stablyai/orca/pull/51348) by others, open, refuse `--chat new` |
 | `orca bot set --bot <name> --claude-account <account>` keeps one bot and all its workers on one saved Claude account, whatever the server selects. If that account is gone, signed out or at its limit, they stop with a message and use no other ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch) | [#33](https://github.com/michalchmura/orca/pull/33) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
 | Cmd+\` shows or hides Orca from any app. Cmd+[ and Cmd+] step back and forward through the screens you viewed, each with its tab, splits, sidebars and open bot item, also on paired servers and after a restart. All three can be changed or turned off in **Settings > Shortcuts** ([details](#shortcuts-to-get-back-to-a-screen)). | Mac app | [0014](patches/0014-feat-navigation-show-or-hide-Orca-from-any-app-and-s.patch) | [#35](https://github.com/michalchmura/orca/pull/35) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PRs [#7203](https://github.com/stablyai/orca/pull/7203), [#58599](https://github.com/stablyai/orca/pull/58599) and [#10002](https://github.com/stablyai/orca/pull/10002) by others, open |
+| `orca repo list --icons --json` adds each project's icon, ready for a web page: a picture, an emoji, one of Orca's drawings as SVG with its color, or letters. It also works for paired servers that run official Orca ([details](#project-icons-for-pages)). | Both | [0015](patches/0015-feat-cli-list-each-project-s-icon-ready-to-draw-with.patch) | [#36](https://github.com/michalchmura/orca/pull/36) | None; issue [#49255](https://github.com/stablyai/orca/issues/49255), open, asks to set icons |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -504,6 +505,30 @@ every app. If the system refuses a key, the shortcut's row in Settings says so.
 **Compared with iTerm2's** "Show/hide all windows with a system-wide hotkey": the same, except that
 iTerm2 does not hide a full-screen window but switches to the previous app, and opens a new window when
 it has none. Orca hides in both cases and reopens its main window.
+
+## Project icons for pages
+
+Patch 0015. `orca repo list --icons --json` adds `icon` to each row of `result.repos`; add
+`--environment <server>` for a paired server.
+
+| `icon.type` | Other fields |
+| --- | --- |
+| `image` | `dataUrl`: PNG, JPEG, WebP, GIF or ICO, at most 64 KiB. Covers uploads, pictures from the repo, website icons and GitHub avatars. |
+| `emoji` | `emoji` |
+| `drawing` | `name`, `color`, `svg`. The SVG draws in `currentColor`. |
+| `letters` | `text`, `color`. Also what a project without a chosen icon shows. |
+
+A `color` is `#rrggbb`, or `null` for the page's own text color. Escape `emoji` and `text`: users choose
+them. `icon` holds no address or path, but the rest of the row still does, as before: use `icon` for
+display, not `repoIcon`.
+
+**When there is no `icon`**, show your own fallback. The picture could not be read or is too large, or
+the server is too old to send it. A headless server cannot shrink pictures, so there a picture over
+64 KiB has no `icon`.
+
+**Mixed versions.** Only the CLI needs the patch. An Orca CLI without it refuses `--icons` with
+`invalid_argument`; run the command without the flag then. It is a flag because pictures make the
+output much larger and may be downloaded first, and agents run the plain command often.
 
 ## Server plugin panels on the desktop
 
