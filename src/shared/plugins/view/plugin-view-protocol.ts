@@ -64,7 +64,14 @@ export const PLUGIN_CHAT_REFUSED_CODE = 'chat_refused'
 export type PluginViewWslHost = { environmentId: string; running: boolean }
 
 export type PluginViewRequestBody =
-  | { kind: 'open-panel'; pluginKey: string; panelId: string; capture?: PluginViewCapture }
+  | {
+      kind: 'open-panel'
+      pluginKey: string
+      panelId: string
+      capture?: PluginViewCapture
+      /** `plugin open --focus`: the panel's frame takes the keyboard inside the window. */
+      focus?: true
+    }
   | {
       kind: 'open-editor'
       pluginKey: string
@@ -180,3 +187,6 @@ export const PLUGIN_VIEW_NOT_SHOWN_CODE = 'not_shown'
 
 /** A capture named a full page, which official Orca cannot take. */
 export const PLUGIN_VIEW_PAGE_CAPTURE_CODE = 'page_capture_unsupported'
+
+/** `open --focus` showed the panel, but its frame did not take the keyboard. */
+export const PLUGIN_VIEW_NOT_FOCUSED_CODE = 'not_focused'

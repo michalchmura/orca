@@ -41,7 +41,9 @@ export function PluginPage({
   }, [closePluginsPage, gone])
   useEffect(() => {
     // Back and Forward keep focus while their arrow still works; every other way in moves it to the page.
-    if (shown && !document.activeElement?.matches('.sidebar-toggle:enabled')) {
+    // So does a page that `orca plugin open --focus` already gave the keyboard.
+    const keepsFocus = '.sidebar-toggle:enabled, [data-plugin-page-host] webview'
+    if (shown && !document.activeElement?.matches(keepsFocus)) {
       document.querySelector<HTMLElement>('[data-plugin-page-title]')?.focus()
     }
   }, [shown, tabKey])
