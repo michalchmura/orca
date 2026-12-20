@@ -22,6 +22,8 @@ import type { AgentStatusState } from '../../../../../shared/agent-status/contra
 import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
 import type { SqlAgentSessionJournal } from '../../../agent-session-journal/store/journal-sql-store'
 import type { LiveTextRead } from '../../journal-ingress/structured-agent-session-event-sink'
+import { agentReadOpenPrompt } from './agent-read-open-prompt'
+import { replaceWrappedDispatchCapabilities } from '../../../../runtime/orchestration/terminal-authority/views/worker-terminal-redaction'
 import { withSubscriberLiveText } from '../subscribers/agent-session-subscriber-live-text'
 import { readAgentSessionHistoryFrame } from './agent-session-history-page'
 import { CLIENT_HISTORY_READER } from './agent-session-item-wire-form'
@@ -294,7 +296,7 @@ function entryOf(
     return null
   }
   const shown: AgentReadEntry = {
-    ...entry,
+    ...withOpenPrompt(entry, item),
     ...(entry.authorType === 'human' ? { typedInOrca: typedInOrcaByItsUser(item) } : {}),
     ...(item.shortened ? { shortened: true } : {})
   }
@@ -308,6 +310,19 @@ function entryOf(
     text: marker.kind === 'status' ? String(marker.text) : '',
     ...agentReadEntryMeta(item, 'system'),
     shortened: true
+  }
+}
+
+/** An open prompt reads with what its card shows; a closed one stays its one line. */
+function withOpenPrompt(entry: AgentReadEntry, { body }: AgentJournalRenderItem): AgentReadEntry {
+  if (entry.kind !== 'approval' && entry.kind !== 'question') {
+    return entry
+  }
+  const open = entry.pending && (body.kind === 'approval' || body.kind === 'question')
+  return {
+    ...entry,
+    text: replaceWrappedDispatchCapabilities(entry.text).value,
+    ...(open ? { prompt: agentReadOpenPrompt(body) } : {})
   }
 }
 
