@@ -27,7 +27,7 @@ import { logStartupMilestone } from '../diagnostics/startup-diagnostics'
 import type { DesktopCore } from '../../core-desktop/desktop-core'
 import type { Store } from '../../persistence/loading-store/store'
 import { isWorkspaceBoardAvailable } from '../../../shared/settings/workspace-board-availability'
-import { PluginStatusBarState } from '../../plugins/status-bar/plugin-status-bar-state'
+import { createDesktopPluginDisplays } from '../../plugins/badge/desktop-plugin-displays'
 import { createDesktopPluginAppearance } from '../../plugins/appearance/desktop-plugin-appearance'
 import {
   createPluginEditorTypographySource,
@@ -159,7 +159,7 @@ export async function initializeMainProcessPlugins(
       getPluginKillListEntry: getPluginBlock,
       hostEntryPath: resolvePluginHostEntryPath(app.getAppPath(), app.isPackaged),
       getDesktopFrameServices: getPluginDesktopFrameServices,
-      statusBar: new PluginStatusBarState(),
+      ...createDesktopPluginDisplays(),
       appearance,
       editorTypography: createPluginEditorTypographySource(store),
       bundledPluginRoot

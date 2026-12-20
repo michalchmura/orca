@@ -14,6 +14,7 @@ import {
   useMenuHeldInPlace,
   type AppRailCustomizeRow
 } from './app-rail-menu-focus'
+import { pluginBadgeText } from '../../../../shared/plugins/contributions/plugin-badge-counts'
 import { AppRailCustomizeRows } from './AppRailCustomizeMenuContent'
 
 export type AppRailMoreDestination = {
@@ -21,6 +22,8 @@ export type AppRailMoreDestination = {
   label: string
   icon: React.ReactNode
   current: boolean
+  /** Shown beside the label, and added up on More's own icon. */
+  count?: number
   /** The page moves focus itself when it opens (Automations' title), so the menu must not refocus its trigger. */
   ownsFocusOnOpen?: boolean
   onSelect: () => void
@@ -70,6 +73,11 @@ export function AppRailMoreMenuContent({
         >
           {destination.icon}
           {destination.label}
+          {destination.count ? (
+            <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+              {pluginBadgeText(destination.count)}
+            </span>
+          ) : null}
         </DropdownMenuItem>
       ))}
       {destinations.length > 0 ? <DropdownMenuSeparator /> : null}
