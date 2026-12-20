@@ -1,48 +1,48 @@
-From 4d3d29b76535faf4a7615b31638a52aaebaf087d Mon Sep 17 00:00:00 2001
+From 44ef42e6f7e154a4fc8fd4df4f83f097d8e524e1 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
-Date: Sun, 20 Dec 2026 12:12:43 +0000
-Subject: [PATCH 09/10] feat(agent): give agent read entries an id, time and
- sender, and page back
+Date: Sun, 20 Dec 2026 12:44:30 +0000
+Subject: [PATCH 11/11] feat(agent): page agent read back, leave out tool
+ calls, mark typed messages
 
-`orca agent read` returned only role and text for the newest entries, most of
-them tool calls. Each entry now says its stable id and time, and each message
-who wrote it, from what the host recorded at send; `--messages` leaves out
-tool calls and `--before <id>` reads older entries, back to the latest /clear.
+On top of the entry id, time and author: `--messages` leaves out tool calls and
+`--before <position>` reads older pages, back to the latest /clear.
+`typedInOrca` on a human entry says whether the host recorded its user typing
+it, since a message without any record also reads as human.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  docs/site/content/docs/cli/reference.mdx      |   3 +
  src/cli/agents/agent-conversations.ts         |  22 +-
  src/cli/agents/agent-read-older-host.test.ts  |  29 +++
- src/cli/specs/agent-conversations.ts          |  12 +-
+ src/cli/specs/agent-conversations.ts          |  11 +-
  ...ctured-agent-session-conversation-reads.ts |  11 +-
- ...agent-session-agent-read-live-text.test.ts |   6 +-
- ...ed-agent-session-agent-read-paging.test.ts | 123 +++++++++
- .../history/agent-read-journal-page.ts        | 236 ++++++++++++++----
- .../agent-conversation-read.ts                | 139 +++++++++--
- ...ent-conversation-transcript-paging.test.ts |  91 +++++++
+ ...agent-session-agent-read-live-text.test.ts |   1 +
+ ...ed-agent-session-agent-read-paging.test.ts | 123 ++++++++++
+ .../history/agent-read-journal-page.ts        | 222 ++++++++++++++----
+ .../agent-conversation-read.ts                | 128 ++++++++--
+ ...ent-conversation-transcript-paging.test.ts |  96 ++++++++
  .../worker-transcript-local-read.ts           |  28 +--
  .../transcripts/worker-transcript-read.ts     |  20 +-
- .../agent-conversation-contracts.ts           |  31 ++-
- .../agent-read-provenance.test.ts             |  56 +++++
- .../agent-read-provenance.ts                  |  64 +++++
+ .../agent-conversation-contracts.ts           |  11 +-
+ .../agent-read-typed-in-orca.test.ts          |  35 +++
+ .../agent-read-typed-in-orca.ts               |  18 ++
  .../rpc-contract/agent-conversation-params.ts |   6 +-
- 16 files changed, 765 insertions(+), 112 deletions(-)
+ 16 files changed, 662 insertions(+), 102 deletions(-)
  create mode 100644 src/cli/agents/agent-read-older-host.test.ts
  create mode 100644 src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
  create mode 100644 src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
- create mode 100644 src/shared/agent-conversations/agent-read-provenance.test.ts
- create mode 100644 src/shared/agent-conversations/agent-read-provenance.ts
+ create mode 100644 src/shared/agent-conversations/agent-read-typed-in-orca.test.ts
+ create mode 100644 src/shared/agent-conversations/agent-read-typed-in-orca.ts
 
 diff --git a/docs/site/content/docs/cli/reference.mdx b/docs/site/content/docs/cli/reference.mdx
-index 5579369c627..3d612d2565c 100644
+index 5579369c627..4f742938169 100644
 --- a/docs/site/content/docs/cli/reference.mdx
 +++ b/docs/site/content/docs/cli/reference.mdx
 @@ -295,6 +295,7 @@ orca agent list --json
  orca agent show orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --json
  orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --limit 10
  orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --json
-+orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --messages --before <entry-id> --json
++orca agent read orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 --messages --before <position> --json
  orca agent send orca_session_id:3540ecf3-47c3-4876-b825-81bf5d6b3595 "Run the tests again" --json
  orca agent wait 0d6f3f0e-6b0d-4b8e-9d4c-3f2a1b0c9d8e --timeout 300 --json
  ```
@@ -50,7 +50,7 @@ index 5579369c627..3d612d2565c 100644
  
  `agent read` reads the conversation, not a screen: a chat's history, or a terminal agent's own transcript. The agent need not be running and reading never starts it. A terminal agent can be read while Orca knows where its transcript is (it is open, or asleep in a workspace; on Windows, a sleeping WSL agent only once its tab is reopened). The read can start with a state (`state` in `--json`) for the latest turn its own history records: `working` means that history shows an unfinished turn, so its reply may not be there yet, and `done` means the turn ended with its reply in the read. A terminal agent that exited mid-turn may keep reading `working`; check `orca agent show`. No state means unknown, never done. `agent list` and `agent show` report the last state known to Orca, which may differ. To send an agent Orca mail, use `orca orchestration send` with its terminal handle (a terminal agent) or `orca_session_id:<id>` (a chat), not `orca terminal send`; a sleeping terminal agent can't be messaged, so reopen its workspace first.
  
-+With `--json`, every entry has an `id` and a `createdAt` (epoch milliseconds, `null` when Orca does not know), and every message a `sender`: `person` (typed in Orca by its user), `agent` (its reply, or a message another agent or the CLI sent), `orca` (an automation run or another message Orca wrote) or `unknown`. `--messages` leaves out tool calls. To read further back, pass `nextBefore` to `--before` until it is `null`. A chat reads back to its latest `/clear`. A host on an older Orca refuses both flags and sends none of these fields.
++`--messages` leaves out tool calls. To read further back, pass the `nextBefore` of a `--json` answer to `--before` until it is `null`. A chat reads back to its latest `/clear`. In `--json`, `authorType: "human"` is also what a message reads as when the host has no record of its sender; `typedInOrca` on those entries is `true` only when the host recorded its user typing it in Orca. A host on an older Orca refuses both flags.
 +
  `agent send` sends a message to a chat agent on the host it runs on (add `--environment <host>` for a paired host). A busy chat queues it behind its current turn; `--now` steers the running turn instead. It reports the message as accepted, which means the chat took it, not that the agent read or answered it, and prints a request ID. Terminal agents are refused. If the reply is lost, rerun the exact command with `--retry-request <request-id>`: it only replays that send, never sends twice, and is refused once the host no longer keeps its receipt (normally up to about 30 days, on the same host and from the same caller).
  
@@ -127,26 +127,25 @@ index 00000000000..57e3f4a60e1
 +  }
 +})
 diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
-index 20017c8c386..888238d775c 100644
+index 20017c8c386..06ba7c25ac5 100644
 --- a/src/cli/specs/agent-conversations.ts
 +++ b/src/cli/specs/agent-conversations.ts
-@@ -32,18 +32,24 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
+@@ -32,18 +32,23 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
    {
      path: ['agent', 'read'],
      summary: 'Read what an agent said, by its Orca session ID',
 -    usage: 'orca agent read <id> [--limit <n>] [--json]',
 -    allowedFlags: [...GLOBAL_FLAGS, 'id', 'limit'],
-+    usage: 'orca agent read <id> [--limit <n>] [--messages] [--before <entry-id>] [--json]',
++    usage: 'orca agent read <id> [--limit <n>] [--messages] [--before <position>] [--json]',
 +    allowedFlags: [...GLOBAL_FLAGS, 'id', 'limit', 'messages', 'before'],
 +    booleanFlags: ['messages'],
      positionalArgs: ['id'],
      notes: [
        "Reads the conversation, not a terminal screen: a chat's history, or a terminal agent's own transcript. The agent need not be running, and reading never starts it.",
        '--limit is the number of newest entries (default 20, at most 100).',
-+      '--messages leaves out tool calls. --before <entry-id> reads the entries older than that one.',
-+      '--json gives every entry an `id` and `createdAt` (epoch ms, null when unknown), and every message a `sender`: person (typed in Orca by its user), agent (its reply, or a message another agent or this CLI sent), orca (an automation run or another message Orca wrote) or unknown. A terminal agent’s transcript records no sender, so its user messages are unknown.',
-+      '`nextBefore` is the --before that reads the next older page; null means nothing older can be read. A page can hold fewer entries than --limit, or none, and still have one. A chat reads back to its latest /clear.',
-+      'An older Orca host refuses --messages and --before, and sends none of these fields.',
++      '--messages leaves out tool calls. --before <position> reads an older page; the position is the `nextBefore` of the page before it.',
++      '--json: `authorType: human` is also what a message reads as when the host has no record of its sender. `typedInOrca` on those entries is true only when the host recorded its user typing it in Orca. `nextBefore` is null when nothing older can be read; a page can hold fewer entries than --limit, or none, and still have one. A chat reads back to its latest /clear.',
++      'An older Orca host refuses --messages and --before.',
        'The output can start with a state for the latest turn this history records: `working` means it shows an unfinished turn, so its reply may not be there yet. A terminal agent that exited mid-turn may keep reading `working`; check `orca agent show`. No state means unknown, never done. `orca agent list` and `show` report the last state known to Orca, which may differ.',
        'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
      ],
@@ -195,36 +194,17 @@ index 3cd24899eae..0aafeacaea3 100644
          (readers) => runtimeState.currentEventSink(sessionId)?.liveText(readers) ?? []
        )
 diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
-index d8bbbdc4735..4dd698f300a 100644
+index f098e461f8e..f6c6e4e0e2b 100644
 --- a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
 +++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
-@@ -85,7 +85,7 @@ it('reads a working reply between saves with no viewer attached, without flushin
-   const { chat, stream, events } = await streamingReply('The saved opening.')
-   stream(text)
+@@ -96,6 +96,7 @@ it('reads a working reply between saves with no viewer attached, without flushin
    expect(chat.host.collaboratorsForTests().subscribers.subscriberCount(SESSION)).toBe(0)
--  expect(await chat.host.reads.agentReadPage(SESSION, 1)).toEqual({
-+  expect(await chat.host.reads.agentReadPage(SESSION, 1)).toMatchObject({
-     entries: [{ kind: 'message', role: 'assistant', text }],
+   expect(await chat.host.reads.agentReadPage(SESSION, 1)).toEqual({
+     entries: [expectedReply(text)],
++    nextBefore: expect.any(String),
      limited: true,
      state: 'working'
-@@ -98,7 +98,7 @@ it('reads a working reply between saves with no viewer attached, without flushin
-   expect(await events.written!()).toEqual({ ok: true })
-   live?.dispose()
-   live = undefined
--  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toEqual([
-+  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toMatchObject([
-     { kind: 'message', role: 'assistant', text }
-   ])
- })
-@@ -109,7 +109,7 @@ it('reads live growth when the history window is nearly full of earlier output',
-   const { chat, stream } = await streamingReply('Opening.', 'o'.repeat(1800 * 1024))
-   const text = `Opening. ${'n'.repeat(200 * 1024)}`
-   stream(text)
--  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toEqual([
-+  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toMatchObject([
-     { kind: 'message', role: 'assistant', text }
-   ])
- })
+   })
 diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
 new file mode 100644
 index 00000000000..20465b47da4
@@ -355,20 +335,20 @@ index 00000000000..20465b47da4
 +  ).rejects.toBeInstanceOf(AgentReadEntryNotFound)
 +})
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 9006d92c6cf..1ea93e5a598 100644
+index 916f6de9e34..7bfca173285 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-@@ -1,11 +1,20 @@
+@@ -1,14 +1,20 @@
 -import type { AgentReadEntry } from '../../../../../shared/agent-conversations/agent-conversation-contracts'
 +import {
 +  AGENT_READ_MAX_WINDOWS,
 +  type AgentReadEntry
 +} from '../../../../../shared/agent-conversations/agent-conversation-contracts'
-+import {
-+  agentReadCreatedAt,
-+  agentReadSenderOf
-+} from '../../../../../shared/agent-conversations/agent-read-provenance'
- import { agentChatEntryOf } from '../../../../../shared/agent-conversations/agent-chat-entries'
++import { typedInOrcaByItsUser } from '../../../../../shared/agent-conversations/agent-read-typed-in-orca'
+ import {
+   agentChatEntryOf,
+   agentReadEntryMeta
+ } from '../../../../../shared/agent-conversations/agent-chat-entries'
  import {
    AGENT_SESSION_HISTORY_MAX_LIMIT,
 +  type AgentSessionHistoryPage,
@@ -380,7 +360,7 @@ index 9006d92c6cf..1ea93e5a598 100644
  import type { AgentStatusState } from '../../../../../shared/agent-status/contracts/agent-status-types'
  import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
  import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
-@@ -21,86 +30,196 @@ import {
+@@ -24,86 +30,196 @@ import {
  export type AgentReadJournalPage = {
    entries: AgentReadEntry[]
    limited: boolean
@@ -623,7 +603,7 @@ index 9006d92c6cf..1ea93e5a598 100644
  }
  
  /** The latest turn as this snapshot records it. `done` only for an explicitly successful turn
-@@ -109,7 +228,7 @@ function pageEntries(
+@@ -112,7 +228,7 @@ function pageEntries(
  function journalTurnState(
    latest: AgentSessionLatestTurn | null | undefined,
    acceptedUnopened: boolean,
@@ -632,7 +612,7 @@ index 9006d92c6cf..1ea93e5a598 100644
    unresolvedPrompt: boolean
  ): AgentStatusState | undefined {
    if (unresolvedPrompt) {
-@@ -118,8 +237,8 @@ function journalTurnState(
+@@ -121,8 +237,8 @@ function journalTurnState(
    if (acceptedUnopened || latest?.turn.state === 'running') {
      return 'working'
    }
@@ -643,45 +623,21 @@ index 9006d92c6cf..1ea93e5a598 100644
    return latest?.turn.state === 'completed' &&
      readAgentJournalTurnOutcome(latest.turn) === 'success' &&
      reply?.kind === 'message' &&
-@@ -136,14 +255,25 @@ function entryOf(
-   item: AgentJournalRenderItem,
-   waiting: (itemId: string) => boolean
- ): AgentReadEntry | null {
-+  const origin = { id: item.itemId, createdAt: agentReadCreatedAt(item) }
-   const entry: AgentReadEntry | null =
-     item.body.kind === 'status' && item.body.presentation === 'history-item-too-large'
--      ? { kind: 'message', role: 'system', text: String(item.body.text), shortened: true }
-+      ? {
-+          kind: 'message',
-+          role: 'system',
-+          text: String(item.body.text),
-+          shortened: true,
-+          sender: 'orca'
-+        }
-       : agentChatEntryOf(item, waiting)
+@@ -152,7 +268,11 @@ function entryOf(
    if (!entry) {
      return null
    }
 -  const shown: AgentReadEntry = item.shortened ? { ...entry, shortened: true } : entry
 +  const shown: AgentReadEntry = {
-+    ...(entry.kind === 'message' ? { sender: agentReadSenderOf(item), ...entry } : entry),
-+    ...origin,
++    ...entry,
++    ...(entry.authorType === 'human' ? { typedInOrca: typedInOrcaByItsUser(item) } : {}),
 +    ...(item.shortened ? { shortened: true } : {})
 +  }
    if (entryBytes(shown) <= HISTORY_PAGE_CONTENT_BUDGET_BYTES) {
      return shown
    }
-@@ -152,6 +282,8 @@ function entryOf(
-     kind: 'message',
-     role: 'system',
-     text: marker.kind === 'status' ? String(marker.text) : '',
-+    sender: 'orca',
-+    ...origin,
-     shortened: true
-   }
- }
 diff --git a/src/main/runtime/agent-conversations/agent-conversation-read.ts b/src/main/runtime/agent-conversations/agent-conversation-read.ts
-index 4df475fa3c7..8c1a6d44022 100644
+index c4c1d309db8..e9c8cf72703 100644
 --- a/src/main/runtime/agent-conversations/agent-conversation-read.ts
 +++ b/src/main/runtime/agent-conversations/agent-conversation-read.ts
 @@ -1,12 +1,15 @@
@@ -816,7 +772,7 @@ index 4df475fa3c7..8c1a6d44022 100644
    return {
      orcaSessionId,
      kind: 'terminal',
-@@ -167,10 +188,77 @@ async function readTerminalTranscript(
+@@ -167,10 +188,81 @@ async function readTerminalTranscript(
      source: 'transcript',
      entries,
      limited: transcript.limited,
@@ -825,8 +781,8 @@ index 4df475fa3c7..8c1a6d44022 100644
    }
  }
  
-+/** A transcript entry's ID says where its record starts, so paging back never scans for it. */
-+const transcriptEntryId = (messageId: string, offset: number): string => `${messageId}@${offset}`
++/** A message and where its record starts, so paging back never scans for it. */
++const transcriptPosition = (messageId: string, offset: number): string => `${messageId}@${offset}`
 +
 +type TranscriptPage = Pick<AgentReadResult, 'entries' | 'state' | 'limited'> & {
 +  ok: true
@@ -860,7 +816,7 @@ index 4df475fa3c7..8c1a6d44022 100644
 +      return read
 +    }
 +    const offsets = read.messageOffsets ?? []
-+    const entries = transcriptEntries(read.messages, offsets)
++    const entries = transcriptEntries(read.messages).map(notTypedInOrca)
 +    if (window === 0 && before === undefined) {
 +      page.state = transcriptTurnState(read.turn, read.messages, entries)
 +    }
@@ -872,7 +828,7 @@ index 4df475fa3c7..8c1a6d44022 100644
 +    const pages = read.hasOlder && !isZstdTranscriptPath(read.filePath)
 +    page.nextBefore =
 +      pages && oldest && beforeOffset !== undefined
-+        ? transcriptEntryId(oldest.id, beforeOffset)
++        ? transcriptPosition(oldest.id, beforeOffset)
 +        : null
 +    // Only leaving tool calls out, or an older page of nothing but them, reads on.
 +    const enough = messages ? limit : before === undefined ? 0 : 1
@@ -882,6 +838,10 @@ index 4df475fa3c7..8c1a6d44022 100644
 +  }
 +  return page
 +}
++
++/** Terminals record no sender, and mail is typed into them like a person's words. */
++const notTypedInOrca = (entry: AgentReadEntry): AgentReadEntry =>
++  entry.authorType === 'human' ? { ...entry, typedInOrca: false } : entry
 +
 +function withoutTools(entry: AgentReadEntry): AgentReadEntry[] {
 +  if (entry.kind !== 'message' || !entry.tools) {
@@ -894,42 +854,12 @@ index 4df475fa3c7..8c1a6d44022 100644
  /** The newest turn marker in the bytes read: a prompt with no end after it is `working`; `done`
   *  needs an explicit end whose reply is the newest entry here. Anything else is unknown. */
  function transcriptTurnState(
-@@ -194,9 +282,12 @@ function transcriptTurnState(
- 
- /** One entry per transcript message, its tool calls folded in, so `limit` messages are at most
-  *  `limit` entries. */
--function transcriptEntries(messages: readonly NativeChatMessage[]): AgentReadEntry[] {
-+function transcriptEntries(
-+  messages: readonly NativeChatMessage[],
-+  offsets: readonly number[] = []
-+): AgentReadEntry[] {
-   const entries: AgentReadEntry[] = []
--  for (const message of messages) {
-+  for (const [index, message] of messages.entries()) {
-     if (message.role === 'reasoning' || message.role === 'tool') {
-       continue
-     }
-@@ -215,7 +306,13 @@ function transcriptEntries(messages: readonly NativeChatMessage[]): AgentReadEnt
-         kind: 'message',
-         role: message.role,
-         text,
--        ...(tools.length > 0 ? { tools } : {})
-+        ...(tools.length > 0 ? { tools } : {}),
-+        // Terminals record no sender, and mail is typed into them like a person's words.
-+        sender: message.role === 'assistant' ? 'agent' : 'unknown',
-+        ...(offsets[index] === undefined
-+          ? {}
-+          : { id: transcriptEntryId(message.id, offsets[index]) }),
-+        createdAt: message.timestamp
-       })
-     }
-   }
 diff --git a/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts b/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
 new file mode 100644
-index 00000000000..59b3684f7a4
+index 00000000000..7d0367bfeb7
 --- /dev/null
 +++ b/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,96 @@
 +import { randomUUID } from 'node:crypto'
 +import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
@@ -1006,17 +936,22 @@ index 00000000000..59b3684f7a4
 +  expect(entries.map((entry) => entry.kind === 'message' && entry.text)).toEqual(
 +    [0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220].map((index) => `message ${index}`)
 +  )
-+  expect(entries[1]).toMatchObject({ sender: 'agent', createdAt: 1_700_000_000_020 })
++  expect(entries[1]).toMatchObject({ id: 'uuid-20', createdAt: 1_700_000_000_020 })
 +  expect(JSON.stringify(entries)).not.toContain(dir)
 +})
 +
-+it('refuses an id whose record is no longer there', async () => {
++it('never calls a terminal message typed by the person', async () => {
++  await writeFile(transcript, row(0, 'You have 1 orchestration message', 'user'))
++  expect((await read({})).entries).toMatchObject([{ authorType: 'human', typedInOrca: false }])
++})
++
++it('refuses a position whose record is no longer there', async () => {
 +  await writeFile(transcript, [say(0), say(1), say(2)].join(''))
-+  const id = (await read({})).entries[1]!.id!
-+  expect((await read({ before: id })).entries).toHaveLength(1)
++  const before = (await read({ limit: 2 })).nextBefore!
++  expect((await read({ before })).entries).toHaveLength(1)
 +
 +  await writeFile(transcript, [say(7), say(8), say(9)].join(''))
-+  await expect(read({ before: id })).rejects.toMatchObject({ code: 'agent_message_not_found' })
++  await expect(read({ before })).rejects.toMatchObject({ code: 'agent_message_not_found' })
 +  await expect(read({ before: 'made-up' })).rejects.toMatchObject({
 +    code: 'agent_message_not_found'
 +  })
@@ -1166,43 +1101,20 @@ index 4040cc52313..2119a1b3e4c 100644
      }
    } catch (error) {
 diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
-index 87a6d159c4a..aec6afb132c 100644
+index e2ec4124460..82e5e3afdbc 100644
 --- a/src/shared/agent-conversations/agent-conversation-contracts.ts
 +++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
-@@ -38,12 +38,29 @@ export type AgentShowResult = {
+@@ -48,6 +48,9 @@ export type AgentReadEntry = AgentReadEntryBody & {
+   createdAt?: number
+   /** Provenance derived strictly from host-written metadata, never by parsing message text. */
+   authorType?: AgentReadAuthorType
++  /** On a `human` entry: true when the host recorded its user typing it in Orca; false when it has
++   *  no such record or the message came another way. Absent from hosts that predate it. */
++  typedInOrca?: boolean
+   shortened?: true
+ }
  
- export type AgentReadTool = { name: string; state?: string }
- 
--/** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole. */
--export type AgentReadEntry = AgentReadEntryBody & { shortened?: true }
-+/** `person`: typed in Orca by its user. `agent`: this agent's reply, or a message another agent or the
-+ *  orca CLI sent. `orca`: Orca's own, such as an automation run. */
-+export type AgentReadSender = 'person' | 'agent' | 'orca' | 'unknown'
-+
-+/** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole.
-+ *  Hosts that predate `id`, `createdAt` and `sender` send none of them. */
-+export type AgentReadEntry = AgentReadEntryBody & {
-+  shortened?: true
-+  /** Opaque and stable across reads; `--before` takes it. */
-+  id?: string
-+  /** Epoch ms; null when the host does not know. */
-+  createdAt?: number | null
-+}
- 
- type AgentReadEntryBody =
-   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
--  | { kind: 'message'; role: string; text: string; tools?: AgentReadTool[] }
-+  | {
-+      kind: 'message'
-+      role: string
-+      text: string
-+      tools?: AgentReadTool[]
-+      sender?: AgentReadSender
-+    }
-   | ({ kind: 'tool' } & AgentReadTool)
-   | { kind: 'approval' | 'question'; text: string; pending: boolean }
-   | { kind: 'error'; text: string }
-@@ -62,10 +79,15 @@ export type AgentReadResult = {
+@@ -72,10 +75,15 @@ export type AgentReadResult = {
    entries: AgentReadEntry[]
    /** Conversation content was omitted or an entry was shortened. */
    limited: boolean
@@ -1218,7 +1130,7 @@ index 87a6d159c4a..aec6afb132c 100644
  
  /** Codes `orca agent` refusals carry in `--json`; the message says what to do. */
  export const AGENT_CONVERSATION_REFUSAL_CODES = {
-@@ -76,7 +98,8 @@ export const AGENT_CONVERSATION_REFUSAL_CODES = {
+@@ -86,7 +94,8 @@ export const AGENT_CONVERSATION_REFUSAL_CODES = {
    unavailable: 'agent_unavailable',
    noTranscript: 'agent_no_transcript',
    terminalUnsupported: 'agent_terminal_unsupported',
@@ -1228,137 +1140,70 @@ index 87a6d159c4a..aec6afb132c 100644
  } as const
  
  export const AGENT_WAIT_DEFAULT_MS = 60_000
-diff --git a/src/shared/agent-conversations/agent-read-provenance.test.ts b/src/shared/agent-conversations/agent-read-provenance.test.ts
+diff --git a/src/shared/agent-conversations/agent-read-typed-in-orca.test.ts b/src/shared/agent-conversations/agent-read-typed-in-orca.test.ts
 new file mode 100644
-index 00000000000..5b6f9232da1
+index 00000000000..72401685fa5
 --- /dev/null
-+++ b/src/shared/agent-conversations/agent-read-provenance.test.ts
-@@ -0,0 +1,56 @@
++++ b/src/shared/agent-conversations/agent-read-typed-in-orca.test.ts
+@@ -0,0 +1,35 @@
 +import { expect, it } from 'vitest'
-+import type {
-+  AgentJournalMessageItem,
-+  AgentJournalRenderItem
-+} from '../agent-session/journal/agent-session-journal-types'
-+import { agentReadCreatedAt, agentReadSenderOf } from './agent-read-provenance'
++import type { AgentJournalMessageItem } from '../agent-session/journal/agent-session-journal-types'
++import { agentChatEntryOf } from './agent-chat-entries'
++import { typedInOrcaByItsUser } from './agent-read-typed-in-orca'
 +
-+const item = (
-+  body: Partial<AgentJournalMessageItem>,
-+  fields: Partial<AgentJournalRenderItem> = {}
-+): AgentJournalRenderItem => ({
-+  itemId: 'orca:m',
-+  revision: 1,
-+  sequence: 1,
-+  observedAt: 1_000,
-+  body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hi' }], ...body },
-+  ...fields
-+})
-+const mailFrom = (...addresses: string[]): AgentJournalMessageItem['from'] => ({
-+  kind: 'agent',
-+  senders: addresses.map((address) => ({
-+    party: { address, terminalHandle: null, orcaSessionId: null },
-+    name: null
-+  })),
-+  orchestration: null
-+})
-+
-+it('names the person only for what the host saw them type', () => {
-+  expect(agentReadSenderOf(item({ typedBy: { by: 'host' } }))).toBe('person')
-+  expect(agentReadSenderOf(item({ typedBy: { by: 'device', deviceId: 'd' } }))).toBe('person')
-+
-+  // Another account's device, a connector's asker, and a message from before the stamp.
-+  expect(agentReadSenderOf(item({ typedBy: { by: 'device', deviceId: 'd', own: false } }))).toBe(
-+    'unknown'
-+  )
-+  expect(agentReadSenderOf(item({ origin: 'connector' }))).toBe('unknown')
-+  expect(agentReadSenderOf(item({}))).toBe('unknown')
-+})
-+
-+it("tells another agent's message from Orca's own", () => {
-+  expect(agentReadSenderOf(item({ typedBy: { by: 'agent' } }))).toBe('agent')
-+  expect(agentReadSenderOf(item({ from: mailFrom('orca:items', 'term_1') }))).toBe('agent')
-+  expect(agentReadSenderOf(item({ role: 'assistant' }))).toBe('agent')
-+
-+  expect(agentReadSenderOf(item({ from: mailFrom('orca:items') }))).toBe('orca')
-+  // A host stamps who started a run, so the origin outranks the stamp.
-+  expect(agentReadSenderOf(item({ origin: 'automation-run', typedBy: { by: 'host' } }))).toBe(
-+    'orca'
-+  )
-+})
-+
-+it('gives no time for a row only a crash recovery wrote', () => {
-+  expect(agentReadCreatedAt(item({}))).toBe(1_000)
-+  expect(agentReadCreatedAt(item({}, { recovered: true, recoveredAt: 1_000 }))).toBeNull()
-+  expect(agentReadCreatedAt(item({}, { recovered: true, recoveredAt: 2_000 }))).toBe(1_000)
-+})
-diff --git a/src/shared/agent-conversations/agent-read-provenance.ts b/src/shared/agent-conversations/agent-read-provenance.ts
-new file mode 100644
-index 00000000000..59cc057a424
---- /dev/null
-+++ b/src/shared/agent-conversations/agent-read-provenance.ts
-@@ -0,0 +1,64 @@
-+import type { AgentJournalRenderItem } from '../agent-session/journal/agent-session-journal-types'
-+import {
-+  readAgentMessageSource,
-+  type AgentMessageSource
-+} from '../agent-session/journal/agent-session-message-source'
-+import { isAgentSessionContextClear } from '../agent-session/conversation-context/agent-session-context-clear'
-+import { BOT_ITEM_MAIL_SENDER } from '../bots/bot-item-mail-sender'
-+import { BACKGROUND_WAKE_SENDER } from '../orchestration/mailbox/background-wake-sender'
-+import type { AgentReadSender } from './agent-conversation-contracts'
-+
-+/** Mail handles only Orca may write from; `callerMailProvenance` refuses them to anyone else. */
-+const ORCA_MAIL_SENDERS: ReadonlySet<string> = new Set([
-+  BOT_ITEM_MAIL_SENDER,
-+  BACKGROUND_WAKE_SENDER,
-+  'orca:side-chat'
-+])
-+
-+function mailSender(from: AgentMessageSource): AgentReadSender {
-+  return from.senders.length > 0 &&
-+    from.senders.every((sender) => ORCA_MAIL_SENDERS.has(sender.party.address))
-+    ? 'orca'
-+    : 'agent'
++const read = (body: Partial<AgentJournalMessageItem>) => {
++  const item = {
++    itemId: 'orca:m',
++    revision: 1,
++    sequence: 1,
++    observedAt: 1_000,
++    body: {
++      kind: 'message' as const,
++      role: 'user' as const,
++      blocks: [{ type: 'text' as const, text: 'hi' }],
++      ...body
++    }
++  }
++  return [agentChatEntryOf(item, () => false)?.authorType, typedInOrcaByItsUser(item)]
 +}
 +
-+/** Who wrote a chat message, from what the host stamped on it, never from its words: a message with
-+ *  no stamp (from before Orca kept them, or a provider's own) is `unknown`. */
-+export function agentReadSenderOf(item: AgentJournalRenderItem): AgentReadSender {
-+  const { body } = item
-+  if (body.kind !== 'message') {
-+    return isAgentSessionContextClear(body) ? 'orca' : 'unknown'
-+  }
-+  if (body.role !== 'user') {
-+    return body.role === 'assistant' ? 'agent' : 'unknown'
-+  }
++it('tells what the host saw its user type from everything else that reads as human', () => {
++  expect(read({ typedBy: { by: 'host' } })).toEqual(['human', true])
++  expect(read({ typedBy: { by: 'device', deviceId: 'd' } })).toEqual(['human', true])
++
++  // Never recorded, another agent's CLI, another account's device, Slack, and Orca's own continue.
++  expect(read({})).toEqual(['human', false])
++  expect(read({ typedBy: { by: 'agent' } })).toEqual(['human', false])
++  expect(read({ typedBy: { by: 'device', deviceId: 'd', own: false } })).toEqual(['human', false])
++  expect(read({ origin: 'connector' })).toEqual(['human', false])
++  expect(read({ origin: 'restart-continuation', typedBy: { by: 'host' } })).toEqual([
++    'human',
++    false
++  ])
++})
+diff --git a/src/shared/agent-conversations/agent-read-typed-in-orca.ts b/src/shared/agent-conversations/agent-read-typed-in-orca.ts
+new file mode 100644
+index 00000000000..782dd3f30ab
+--- /dev/null
++++ b/src/shared/agent-conversations/agent-read-typed-in-orca.ts
+@@ -0,0 +1,18 @@
++import type { AgentJournalRenderItem } from '../agent-session/journal/agent-session-journal-types'
++
++/** Whether the host recorded its own user typing this message in Orca. `authorType: 'human'` is also
++ *  what a message without any record reads as, and one the orca CLI, a connector or another
++ *  account's device sent. */
++export function typedInOrcaByItsUser({ body }: Pick<AgentJournalRenderItem, 'body'>): boolean {
 +  if (
-+    body.origin === 'automation-run' ||
-+    body.origin === 'bot-created' ||
-+    body.origin === 'took-over' ||
-+    body.origin === 'restart-continuation' ||
-+    body.memorySource !== undefined ||
-+    body.command?.idle
++    body.kind !== 'message' ||
++    body.role !== 'user' ||
++    body.from !== undefined ||
++    body.origin !== undefined ||
++    body.memorySource !== undefined
 +  ) {
-+    return 'orca'
-+  }
-+  if (body.from !== undefined) {
-+    const from = readAgentMessageSource(body.from)
-+    return from ? mailSender(from) : 'unknown'
++    return false
 +  }
 +  const { typedBy } = body
-+  // A connector asker, or a device signed in to another account, is not this host's user.
-+  if (
-+    body.origin === 'connector' ||
-+    !typedBy ||
-+    (typedBy.by === 'device' && typedBy.own === false)
-+  ) {
-+    return 'unknown'
-+  }
-+  return typedBy.by === 'agent' ? 'agent' : 'person'
-+}
-+
-+/** When the item was first seen; null for a row a crash recovery wrote, whose own time is lost. */
-+export function agentReadCreatedAt(item: AgentJournalRenderItem): number | null {
-+  return item.recovered && item.recoveredAt === item.observedAt ? null : item.observedAt
++  return typedBy?.by === 'host' || (typedBy?.by === 'device' && typedBy.own !== false)
 +}
 diff --git a/src/shared/rpc-contract/agent-conversation-params.ts b/src/shared/rpc-contract/agent-conversation-params.ts
 index f259091c1fd..dab120c6e52 100644
