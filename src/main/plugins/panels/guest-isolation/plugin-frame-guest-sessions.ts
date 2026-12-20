@@ -15,6 +15,12 @@ import type { ValidDiscoveredPlugin } from '../../discovery/plugin-discovery'
 import { pluginFrameContentRevision } from '../../development/plugin-dev-revision'
 import type { KeybindingOverrides } from '../../../../shared/keybindings/types'
 import { createPluginFrameRequestHandler } from '../plugin-frame-protocol'
+import {
+  createPairedFrameRequestHandler,
+  isPairedFrameKey,
+  publishPairedFrame,
+  type PluginPairedFrameSource
+} from '../paired-frames/plugin-paired-frame-documents'
 import { pluginFrameAttachKey } from './plugin-frame-request-policy'
 import { applyPluginFrameSessionPolicies } from './plugin-frame-session-policies'
 import {
@@ -114,15 +120,17 @@ async function configureSession(frameKey: string): Promise<Session> {
   if (!sess.protocol.isProtocolHandled(PLUGIN_FRAME_SCHEME)) {
     sess.protocol.handle(
       PLUGIN_FRAME_SCHEME,
-      createPluginFrameRequestHandler(
-        {
-          findApprovedPluginByFrameKey,
-          currentTheme: currentPluginFrameThemeSnapshot,
-          log: (pluginKey, line) => console.warn(`[plugins] ${pluginKey}: ${line}`),
-          readDeclarativeRuntime
-        },
-        frameKey
-      )
+      isPairedFrameKey(frameKey)
+        ? createPairedFrameRequestHandler(frameKey, currentPluginFrameThemeSnapshot)
+        : createPluginFrameRequestHandler(
+            {
+              findApprovedPluginByFrameKey,
+              currentTheme: currentPluginFrameThemeSnapshot,
+              log: (pluginKey, line) => console.warn(`[plugins] ${pluginKey}: ${line}`),
+              readDeclarativeRuntime
+            },
+            frameKey
+          )
     )
   }
   applyPluginFrameSessionPolicies(sess, frameKey)
@@ -215,13 +223,36 @@ export async function preparePluginFrameGuest(
   })
 }
 
+/** A paired server's page, in a partition of its own (paired-frames/). */
+export async function preparePairedFrameGuest(
+  source: PluginPairedFrameSource
+): Promise<PluginFrameGuest | null> {
+  const { frameKey, url } = publishPairedFrame(source)
+  try {
+    const firstUse = !sessionsByKey.has(frameKey)
+    const sess = await ensureSession(frameKey)
+    if (firstUse) {
+      // No uninstall here ever clears it, so what it stored lasts one run of the app.
+      await sess.clearStorageData()
+    }
+    readyKeys.add(frameKey)
+  } catch (error) {
+    console.warn(`[plugins] frame session for ${source.pluginKey} on a server failed:`, error)
+    return null
+  }
+  return { partition: pluginFramePartition(frameKey), url }
+}
+
+const isServedFrameKey = (frameKey: string): boolean =>
+  isPairedFrameKey(frameKey) || findApprovedPluginByFrameKey(frameKey) !== null
+
 function admitAttach(partition: string, src: string): boolean {
   const frameKey = pluginFrameAttachKey(readPluginFramePartitionKey(partition), src)
   return (
     frameKey !== null &&
     !dirtyFrameKeys.has(frameKey) &&
     readyKeys.has(frameKey) &&
-    findApprovedPluginByFrameKey(frameKey) !== null
+    isServedFrameKey(frameKey)
   )
 }
 
@@ -317,13 +348,13 @@ export async function clearPluginFrameStorage(pluginKey: string): Promise<void> 
  *  and a kill-listed one loses its storage too. */
 export async function revokeUnapprovedPluginFrames(): Promise<void> {
   for (const [frameKey, pending] of sessionsByKey) {
-    if (findApprovedPluginByFrameKey(frameKey)) {
+    if (isServedFrameKey(frameKey)) {
       continue
     }
     const sess = await pending.catch(() => null)
     // Why re-check: an approval (e.g. a reinstall) can land while the session resolves, and its
     // fresh guest must survive this stale verdict.
-    if (sess && !findApprovedPluginByFrameKey(frameKey)) {
+    if (sess && !isServedFrameKey(frameKey)) {
       closePluginFrameGuests(sess)
     }
   }

@@ -15,6 +15,8 @@ import {
   type PluginFrameElement
 } from '../../plugins/frames/plugin-frame-element'
 import { usePluginFrameHost } from '../../plugins/frames/use-plugin-frame-host'
+import { usePairedFrameTarget } from '../../plugins/frames/use-paired-frame'
+import { PluginPairedFrameNotice } from '../../plugins/frames/PluginPairedFrameNotice'
 import { usePluginFrameEntry } from '../../plugins/frames/use-plugin-frame-entry'
 import { editorShortcutMatches } from '../commands/editor-shortcuts'
 import {
@@ -38,6 +40,8 @@ type PluginCustomEditorFrameProps = {
   editor: ActivePluginCustomEditor
   /** The tab's file id; every save of it first flushes this frame. */
   fileId?: string
+  /** The file's workspace: on a paired server, that server's copy of the plugin edits it. */
+  worktreeId?: string
   content: string
   readOnly: boolean
   onContentChange: (content: string) => void
@@ -61,6 +65,7 @@ function FrameMessage({ children }: { children: React.ReactNode }): React.JSX.El
 export default function PluginCustomEditorFrame({
   editor,
   fileId,
+  worktreeId,
   content,
   readOnly,
   onContentChange,
@@ -105,9 +110,15 @@ export default function PluginCustomEditorFrame({
 
   const {
     entry: liveEntry,
+    paired,
     markUnresponsive,
     remountGone
-  } = usePluginFrameEntry('editor', editor.pluginKey, editor.id)
+  } = usePluginFrameEntry(
+    'editor',
+    editor.pluginKey,
+    editor.id,
+    usePairedFrameTarget(worktreeId ?? null)
+  )
   const progressRef = useRef<(step: 'delivered' | 'subscribed') => void>(() => {})
   const mergingRef = useRef<(merging: boolean) => void>(() => {})
   const countedRef = useRef(false)
@@ -225,7 +236,9 @@ export default function PluginCustomEditorFrame({
   }, [fileId, host])
 
   if (entry.status === 'loading') {
-    return (
+    return paired?.problem ? (
+      <PluginPairedFrameNotice paired={paired} />
+    ) : (
       <FrameMessage>
         {t('auto.components.editor.PluginCustomEditorFrame.loading', 'Loading editor…')}
       </FrameMessage>
@@ -272,6 +285,7 @@ export default function PluginCustomEditorFrame({
       style={captureSize ?? undefined}
       data-plugin-editor-surface={fileId}
     >
+      {paired ? <PluginPairedFrameNotice paired={paired} /> : null}
       {saveBlocked ? (
         <div className="border-b border-border px-3 py-1.5 text-xs text-destructive">
           {t(

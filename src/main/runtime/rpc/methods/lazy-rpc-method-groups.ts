@@ -18,6 +18,11 @@ const SERVICE_GROUPS = [
   group([], async () => (await import('./plugins/plugin-list-rpc')).PLUGIN_LIST_METHODS, {
     exactNames: ['plugins.list']
   }),
+  group(
+    ['plugins.pairedFrame.'],
+    async () => (await import('./plugins/plugin-paired-frame-methods')).PLUGIN_PAIRED_FRAME_METHODS,
+    { streamingNames: ['plugins.pairedFrame.open'] }
+  ),
   group(['plugins.'], async () => {
     const [a, b, c, d, e] = await Promise.all([
       import('./plugins/plugins'),
