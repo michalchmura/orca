@@ -1,4 +1,4 @@
-From c76b53f834fccb97afb541ec0db895fc0bf2fb8e Mon Sep 17 00:00:00 2001
+From 871cf0a365b87a59034d639c4dfd4751008ae803 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 21:35:52 +0000
 Subject: [PATCH] feat(plugins): open a plugin panel with the keyboard in it
@@ -10,17 +10,17 @@ keys with the window.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../plugins/view/plugin-open-focus-flag.ts    | 23 ++++++++
- src/cli/plugins/view/plugin-view.ts           |  3 ++
- src/cli/specs/plugin-view.ts                  |  7 +--
+ .../plugins/view/plugin-open-focus-flag.ts    | 23 +++++++
+ src/cli/plugins/view/plugin-view.ts           |  3 +
+ src/cli/specs/plugin-view.ts                  |  7 +-
  src/main/plugins/view/plugin-view-desktop.ts  |  5 +-
- .../plugins/view/plugin-view-panel-settle.ts  | 54 +++++++++++++++++++
- .../view/plugin-view-request-handler.ts       | 24 ++++++++-
+ .../plugins/view/plugin-view-panel-settle.ts  | 65 +++++++++++++++++++
+ .../view/plugin-view-request-handler.ts       | 49 +++++++++++++-
  .../view/plugin-open-focus-capability.ts      |  2 +
- .../plugins/view/plugin-view-protocol.ts      | 12 ++++-
+ .../plugins/view/plugin-view-protocol.ts      | 12 +++-
  .../protocol/protocol-version.ts              |  4 +-
- .../rpc-contract/plugins/plugins-params.ts    |  7 ++-
- 10 files changed, 132 insertions(+), 9 deletions(-)
+ .../rpc-contract/plugins/plugins-params.ts    |  7 +-
+ 10 files changed, 166 insertions(+), 11 deletions(-)
  create mode 100644 src/cli/plugins/view/plugin-open-focus-flag.ts
  create mode 100644 src/shared/plugins/view/plugin-open-focus-capability.ts
 
@@ -136,10 +136,10 @@ index 244c86763ed..ac6e3ab48d6 100644
        )
        const error = failed(reply)
 diff --git a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
-index e04ac5c3bdf..43fa2e67ab9 100644
+index e04ac5c3bdf..f510357b076 100644
 --- a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
 +++ b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
-@@ -64,6 +64,60 @@ export function measurePluginPanelSurface(
+@@ -64,6 +64,71 @@ export function measurePluginPanelSurface(
    return width > 0 && height > 0 ? { x, y, width, height } : null
  }
  
@@ -150,9 +150,30 @@ index e04ac5c3bdf..43fa2e67ab9 100644
 +  focusTurn++
 +}
 +
-+function guestReady(guest: Electron.WebviewTag): boolean {
++/** One `open --focus`, from its arrival: a later open, the person's own input or the deadline ends it. */
++export type PluginPanelFocusTicket = { current(): boolean; end(): void }
++
++export function takePluginPanelFocusTicket(timeoutMs = 5_000): PluginPanelFocusTicket {
++  const turn = ++focusTurn
++  const giveUpAt = performance.now() + timeoutMs
++  let moved = false
++  const onInput = (): void => {
++    moved = true
++  }
++  window.addEventListener('pointerdown', onInput, true)
++  window.addEventListener('keydown', onInput, true)
++  return {
++    current: () => turn === focusTurn && !moved && performance.now() < giveUpAt,
++    end: () => {
++      window.removeEventListener('pointerdown', onInput, true)
++      window.removeEventListener('keydown', onInput, true)
++    }
++  }
++}
++
++function guestAttached(guest: Electron.WebviewTag): boolean {
 +  try {
-+    // Throws until the guest is attached and loaded; a focus before that is lost.
++    // Throws until the guest is attached. A focus from then on holds while its document still loads.
 +    guest.getWebContentsId()
 +    return true
 +  } catch {
@@ -161,47 +182,37 @@ index e04ac5c3bdf..43fa2e67ab9 100644
 +}
 +
 +/**
-+ * `plugin open --focus`: the shown panel's guest takes the keyboard once it is ready. False when it
-+ * has no frame to take it (a components panel's runner is inert), or the person moved on first.
++ * `plugin open --focus`: the shown panel's guest takes the keyboard once it is attached. False when it
++ * has no frame to take it (a components panel's runner is inert), or the ticket ended first.
 + */
-+export async function focusPluginPanelGuest(tabKey: string, timeoutMs = 5_000): Promise<boolean> {
-+  const turn = ++focusTurn
-+  let moved = false
-+  const onInput = (): void => {
-+    moved = true
-+  }
-+  window.addEventListener('pointerdown', onInput, true)
-+  window.addEventListener('keydown', onInput, true)
-+  try {
-+    const giveUpAt = performance.now() + timeoutMs
-+    let shown = false
-+    while (turn === focusTurn && !moved && performance.now() < giveUpAt) {
-+      const surface = document.querySelector(`[data-plugin-panel-surface="${CSS.escape(tabKey)}"]`)
-+      if (!surface && shown) {
-+        return false
-+      }
-+      shown ||= surface !== null
-+      const guest = [...(surface?.querySelectorAll<Electron.WebviewTag>('webview') ?? [])].find(
-+        (one) => !one.closest('[inert]')
-+      )
-+      if (guest && guestReady(guest)) {
-+        guest.focus()
-+        return document.activeElement === guest
-+      }
-+      await new Promise((resolve) => setTimeout(resolve, 50))
++export async function focusPluginPanelGuest(
++  tabKey: string,
++  ticket: PluginPanelFocusTicket
++): Promise<boolean> {
++  let shown = false
++  while (ticket.current()) {
++    const surface = document.querySelector(`[data-plugin-panel-surface="${CSS.escape(tabKey)}"]`)
++    if (!surface && shown) {
++      return false
 +    }
-+    return false
-+  } finally {
-+    window.removeEventListener('pointerdown', onInput, true)
-+    window.removeEventListener('keydown', onInput, true)
++    shown ||= surface !== null
++    const guest = [...(surface?.querySelectorAll<Electron.WebviewTag>('webview') ?? [])].find(
++      (one) => !one.closest('[inert]')
++    )
++    if (guest && guestAttached(guest)) {
++      guest.focus()
++      return document.activeElement === guest
++    }
++    await new Promise((resolve) => setTimeout(resolve, 50))
 +  }
++  return false
 +}
 +
  /** An html panel's guest `<webview>` rect in CSS pixels, so main can capture the guest itself. */
  export function measurePluginPanelGuest(
    tabKey: string
 diff --git a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
-index 751c2c26692..1de849b308d 100644
+index 751c2c26692..f8291678988 100644
 --- a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
 +++ b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
 @@ -1,6 +1,7 @@
@@ -212,36 +223,65 @@ index 751c2c26692..1de849b308d 100644
    PLUGIN_VIEW_NOT_SHOWN_CODE,
    type PluginViewCapture,
    type PluginViewReply,
-@@ -22,7 +23,9 @@ import {
+@@ -22,7 +23,11 @@ import {
  } from '@/store/plugins/file-editors/plugin-custom-editors'
  import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
  import {
 +  focusPluginPanelGuest,
    measurePluginPanelGuest,
 +  supersedePluginPanelFocus,
++  takePluginPanelFocusTicket,
++  type PluginPanelFocusTicket,
    measurePluginPanelSurface,
    nextPaintedFrames,
    waitForColorScheme,
-@@ -100,9 +103,12 @@ async function openPanel(
-   if (!known) {
-     return fail(requestId, 'panel_unavailable', `This window does not list ${tabKey} yet.`)
+@@ -84,8 +89,27 @@ function showWorkspace(requestId: string, leaveSettings: boolean): Failure | nul
+   return null
+ }
+ 
+-async function openPanel(
+-  request: Extract<PluginViewRequest, { kind: 'open-panel' }>
++type OpenPanelRequest = Extract<PluginViewRequest, { kind: 'open-panel' }>
++
++async function openPanel(request: OpenPanelRequest): Promise<PluginViewReply> {
++  // Why on arrival: a later open, or the person's own input during the catalog wait, must win.
++  if (!request.focus) {
++    if (!request.capture?.ifShown) {
++      supersedePluginPanelFocus()
++    }
++    return showPanel(request, null)
++  }
++  const ticket = takePluginPanelFocusTicket()
++  try {
++    return await showPanel(request, ticket)
++  } finally {
++    ticket.end()
++  }
++}
++
++async function showPanel(
++  request: OpenPanelRequest,
++  ticket: PluginPanelFocusTicket | null
+ ): Promise<PluginViewReply> {
+   const { requestId, pluginKey, panelId, capture } = request
+   // Why fetch first: a folder `dev load` just added is not in this window's list yet.
+@@ -102,7 +126,9 @@ async function openPanel(
    }
-+  supersedePluginPanelFocus()
    const page = openPluginPageView(request, tabKey, capturePanel)
    if (page) {
 -    return page
-+    return request.focus
-+      ? page.then((reply) => (reply.ok ? focused(request, tabKey) : reply))
++    return ticket
++      ? page.then((reply) => (reply.ok ? focused(request, tabKey, ticket) : reply))
 +      : page
    }
    if (capture?.ifShown) {
      // Never open or switch: the person may have moved on to another tab.
-@@ -118,12 +124,28 @@ async function openPanel(
+@@ -118,12 +144,29 @@ async function openPanel(
    const state = useAppStore.getState()
    state.setRightSidebarTab(tabKey)
    state.setRightSidebarOpen(true)
-+  if (request.focus) {
-+    return focused(request, tabKey)
++  if (ticket) {
++    return focused(request, tabKey, ticket)
 +  }
    if (!capture) {
      return { requestId, ok: true }
@@ -250,10 +290,11 @@ index 751c2c26692..1de849b308d 100644
  }
  
 +async function focused(
-+  { requestId }: Extract<PluginViewRequest, { kind: 'open-panel' }>,
-+  tabKey: string
++  { requestId }: OpenPanelRequest,
++  tabKey: string,
++  ticket: PluginPanelFocusTicket
 +): Promise<PluginViewReply> {
-+  return (await focusPluginPanelGuest(tabKey))
++  return (await focusPluginPanelGuest(tabKey, ticket))
 +    ? { requestId, ok: true }
 +    : fail(
 +        requestId,

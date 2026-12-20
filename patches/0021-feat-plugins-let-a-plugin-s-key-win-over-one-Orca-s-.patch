@@ -1,4 +1,4 @@
-From b69cf872a3b1a0240bcbf0d1a00a583e93034061 Mon Sep 17 00:00:00 2001
+From 2ccfcc0246ed27db4d4a092ff6ce4e8bdbbff1d6 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 21:35:47 +0000
 Subject: [PATCH] feat(plugins): let a plugin's key win over one Orca's main
@@ -11,17 +11,80 @@ and from a focused page or plugin frame.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../browser-guest-shortcut-dispatch.ts        | 26 +++----
+ .../browser-guest-shortcut-dispatch.test.ts   | 47 ++++++++++++
+ .../browser-guest-shortcut-dispatch.ts        | 57 +++++++++++----
  .../plugins/commands/plugin-chord-claims.ts   | 52 ++++++++++++++
  .../plugin-content-pack-registry.ts           |  3 +
  .../main-window-shortcut-routing.test.ts      | 72 +++++++++++++++++++
- .../main-window-shortcut-routing.ts           | 17 +++++
+ .../main-window-shortcut-routing.ts           | 18 +++++
  .../browser-page-command-target.ts            |  5 ++
- 6 files changed, 163 insertions(+), 12 deletions(-)
+ 7 files changed, 242 insertions(+), 12 deletions(-)
  create mode 100644 src/main/plugins/commands/plugin-chord-claims.ts
 
+diff --git a/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.test.ts b/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.test.ts
+index 3ab85e4495f..eedf637b165 100644
+--- a/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.test.ts
++++ b/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.test.ts
+@@ -1,6 +1,7 @@
+ import { EventEmitter } from 'node:events'
+ import { describe, expect, it } from 'vitest'
+ import { forwardGuestShortcutInput } from './browser-guest-shortcut-dispatch'
++import { setPluginChordCommands } from '../../../../plugins/commands/plugin-chord-claims'
+ import { setupGuestShortcutForwarding } from './browser-guest-shortcut-forwarding'
+ import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../shared/workspace/identity/floating-workspace-id'
+ import type { KeybindingOverrides } from '../../../../../shared/keybindings/types'
+@@ -223,3 +224,49 @@ describe('setupGuestShortcutForwarding pageZoomId for non-browser-page guests',
+     dispose()
+   })
+ })
++
++describe('forwardGuestShortcutInput plugin keys', () => {
++  function press(key: string, pluginKey: string, browserPage: boolean): string[] {
++    setPluginChordCommands(() => [
++      {
++        pluginKey: 'local.sample',
++        id: 'go',
++        title: 'Go',
++        context: 'global',
++        handler: { type: 'worker' },
++        keybindings: [{ key: pluginKey, when: 'global' }]
++      }
++    ])
++    const sent: string[] = []
++    const renderer = { send: (channel: string) => sent.push(channel) }
++    forwardGuestShortcutInput(
++      {
++        browserTabId: 'frame-1',
++        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only send() is used on the resolved host WebContents.
++        resolveRenderer: () => renderer as unknown as Electron.WebContents,
++        forwardBrowserPageZoom: () => sent.push('page-zoom'),
++        browserPage
++      },
++      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only preventDefault() is invoked on the before-input-event object.
++      { preventDefault: () => {} } as unknown as Electron.Event,
++      {
++        type: 'keyDown',
++        key,
++        code: `Key${key.toUpperCase()}`,
++        meta: mod,
++        control: !mod,
++        alt: false,
++        shift: false
++      }
++    )
++    setPluginChordCommands(() => [])
++    return sent
++  }
++
++  it('runs a plugin bound to a key Orca takes from the page, and leaves the page its own keys', () => {
++    expect(press('n', 'Mod+N', false)).toEqual(['ui:browserPageTabShortcut'])
++    expect(press('n', 'Mod+N', true)).toEqual(['ui:browserPageTabShortcut'])
++    // Mod+L is the browser page's address bar, whatever a plugin binds
++    expect(press('l', 'Mod+L', true)).toEqual(['ui:focusBrowserAddressBar'])
++  })
++})
 diff --git a/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts b/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
-index 45838f1b3a0..3b8a7832a4f 100644
+index 45838f1b3a0..1e8505ced41 100644
 --- a/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
 +++ b/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
 @@ -8,7 +8,8 @@ import type { KeybindingOverrides } from '../../../../../shared/keybindings/type
@@ -34,32 +97,36 @@ index 45838f1b3a0..3b8a7832a4f 100644
  import type { ResolveRenderer } from '../../browser-guest-renderer-target'
  import {
    matchesGuestTabShortcut,
-@@ -142,6 +143,15 @@ export function forwardGuestShortcutInput(
-   if (!renderer) {
-     return false
-   }
-+  // Why: only a key Orca would take from the page as its own action; a plugin's key on it wins, as in Orca's own UI.
-+  const pluginClaims = (): boolean =>
+@@ -87,6 +88,28 @@ export function forwardGuestShortcutInput(
+       const renderer = resolveRenderer(browserTabId)
+       return renderer !== null && isLocalRenderer?.(renderer) === true
+     })()
++  // Why: a key Orca takes from the page as its own action runs a plugin bound to it instead, as in Orca's
++  // own UI; keys the page keeps (its zoom, address bar and browser chords, undelivered dictation) stay.
++  const pluginClaims =
 +    action !== null &&
-+    (action.type !== 'dictationKeyDown' || forwardsDictation) &&
-+    !(page && action.type === 'toggleRightSidebar') &&
 +    action.type !== 'forceReload' &&
++    (action.type !== 'dictationKeyDown' || forwardsDictation) &&
++    !(action.type === 'zoom' && (page || ctx.ownsPageZoom)) &&
++    !(
++      page &&
++      (action.type === 'toggleRightSidebar' || matchesBrowserPageChord(input, keybindings))
++    ) &&
 +    !mayBeAltGraph &&
 +    !textInputOwnsComposition(input) &&
 +    pluginClaimsChord(input, process.platform, keybindings, { context: 'app' })
-   // Route floating guests to their own workspace for tab-number shortcuts.
-   const isFloatingGuest = resolveWorktreeId?.(browserTabId) === FLOATING_TERMINAL_WORKTREE_ID
-   if (
-@@ -210,6 +220,8 @@ export function forwardGuestShortcutInput(
-     keybindingMatchesAction('sidebar.projects.toggleCollapse', input, process.platform, keybindings)
-   ) {
-     renderer.send('ui:toggleProjectsCollapse')
-+  } else if (pluginClaims()) {
-+    renderer.send('ui:browserPageTabShortcut', replayableShortcut(input))
-   } else if (action?.type === 'toggleLeftSidebar') {
-     // Why: Orca takes Mod+B over page shortcuts, as it does in terminals and editors.
-     renderer.send('ui:toggleLeftSidebar')
-@@ -262,17 +274,7 @@ export function forwardGuestShortcutInput(
++  if (pluginClaims) {
++    event.preventDefault()
++    // A held key runs the command once; its repeats never reach the page.
++    if (!input.isAutoRepeat) {
++      resolveRenderer(browserTabId)?.send('ui:browserPageTabShortcut', replayableShortcut(input))
++    }
++    return true
++  }
+   if (action?.type === 'zoom') {
+     if (!page && !ctx.ownsPageZoom) {
+       // Why: a plugin frame has no page zoom; Orca zooms what it would with focus outside a pane.
+@@ -262,17 +285,7 @@ export function forwardGuestShortcutInput(
      matchesGuestReboundWorktreeChord(input, process.platform, keybindings)
    ) {
      // Why: replay into the renderer's own shortcut owners so a page answers these chords exactly as the rest of Orca does.
@@ -78,6 +145,30 @@ index 45838f1b3a0..3b8a7832a4f 100644
    } else {
      return false
    }
+@@ -280,3 +293,23 @@ export function forwardGuestShortcutInput(
+   event.preventDefault()
+   return true
+ }
++
++const BROWSER_PAGE_CHORDS = [
++  'browser.focusAddressBar',
++  'browser.showHistory',
++  'browser.hardReload',
++  'browser.reload',
++  'browser.find',
++  'browser.annotateElement',
++  'browser.back',
++  'browser.forward'
++] as const
++
++function matchesBrowserPageChord(
++  input: GuestShortcutInput,
++  keybindings: KeybindingOverrides | undefined
++): boolean {
++  return BROWSER_PAGE_CHORDS.some((id) =>
++    keybindingMatchesAction(id, input, process.platform, keybindings)
++  )
++}
 diff --git a/src/main/plugins/commands/plugin-chord-claims.ts b/src/main/plugins/commands/plugin-chord-claims.ts
 new file mode 100644
 index 00000000000..04274d67f1b
@@ -245,7 +336,7 @@ index 7a3dbc6c983..a711e4ef9fc 100644
 +  expect(send).not.toHaveBeenCalled()
 +})
 diff --git a/src/main/window/main-window/main-window-shortcut-routing.ts b/src/main/window/main-window/main-window-shortcut-routing.ts
-index 480cc70fa51..38e9f5102b2 100644
+index 480cc70fa51..9d086a5ac75 100644
 --- a/src/main/window/main-window/main-window-shortcut-routing.ts
 +++ b/src/main/window/main-window/main-window-shortcut-routing.ts
 @@ -27,6 +27,8 @@ import {
@@ -257,13 +348,14 @@ index 480cc70fa51..38e9f5102b2 100644
  
  export function installMainWindowShortcutRouting(args: {
    focus: MainWindowFocusLifecycle
-@@ -62,6 +64,21 @@ export function installMainWindowShortcutRouting(args: {
+@@ -62,6 +64,22 @@ export function installMainWindowShortcutRouting(args: {
      if (dispatch === 'consume') {
        return true
      }
 +    // Why here: a plugin's key replaces only what Orca would run, and Force Reload must not need the renderer.
 +    if (
 +      action.type !== 'forceReload' &&
++      !textInputOwnsComposition(options.input) &&
 +      pluginClaimsChord(
 +        options.input,
 +        process.platform,
