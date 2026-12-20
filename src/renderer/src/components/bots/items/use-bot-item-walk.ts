@@ -1,7 +1,7 @@
 // The open item and the walk it steps through: the section it opened from. Stepping onto a Closed item not
 // paged in yet reads the next page first; the current item stays up meanwhile, and a failed read keeps the
 // place for Retry.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   botItemWalkDrop,
   botItemWalkExtend,
@@ -10,6 +10,7 @@ import {
   botItemWalkStep,
   type BotItemWalk
 } from '../../../../../shared/bots/items/bot-item-walk'
+import { useLatestHandler } from '@/lib/use-latest-handler'
 import type { GroupClosedPaging, GroupClosedWalk } from '../groups/bot-group-closed-page-load'
 import { track } from '@/diagnostics/telemetry/telemetry'
 import type { BotItemRestoreResult } from './bot-item-cold-restore'
@@ -45,6 +46,36 @@ type Open = {
 // unmounts the panel, and coming back reopens it. Explicit null records a session clear so a
 // refused localStorage remove cannot resurrect a stale entry on remount.
 const openByBot = new Map<string, Open | null>()
+const openItemListeners = new Set<() => void>()
+const shownPanels = new Map<string, (uid: string | null) => void>()
+
+/** The item the bot's panel shows; null for its list. */
+export function readOpenBotItem(botKey: string): string | null {
+  const open = openByBot.get(botKey)
+  return open && open.phase !== 'cold_deferred' ? open.uid : null
+}
+
+export function subscribeOpenBotItems(listener: () => void): () => void {
+  openItemListeners.add(listener)
+  return () => openItemListeners.delete(listener)
+}
+
+/** Opens `uid` in the bot's panel, or its list for null, now or when the panel next mounts. */
+export function showBotItem(botKey: string, uid: string | null): void {
+  // A panel not shown since the start would still reopen the item saved on this computer.
+  if (openByBot.has(botKey) && readOpenBotItem(botKey) === uid) {
+    return
+  }
+  const show = shownPanels.get(botKey)
+  if (show) {
+    show(uid)
+  } else if (uid === null) {
+    writeStoredOpenItem(botKey, null)
+    openByBot.set(botKey, null)
+  } else {
+    openByBot.set(botKey, { uid, expected: select(botKey, uid), walk: null, gone: false })
+  }
+}
 
 export type BotItemWalkOptions = { skipColdRestore?: boolean }
 
@@ -148,6 +179,9 @@ export function useBotItemWalk(
       openByBot.set(botKey, liveRef.current)
     }
   }, [botKey])
+  useEffect(() => {
+    openItemListeners.forEach((listener) => listener())
+  }, [botKey, current])
   useEffect(() => cancelStep, [cancelStep])
 
   const commit = useCallback(
@@ -223,6 +257,22 @@ export function useBotItemWalk(
     const expected = select(botKey, uid, ownerKey)
     settle({ uid, ownerKey, expected, walk, closedWalk, gone: false })
   }
+
+  const show = useLatestHandler((uid: string | null): void => {
+    if (uid) {
+      open(uid)
+    } else {
+      writeStoredOpenItem(botKey, null)
+      settle(null)
+    }
+  })
+  // Layout: a restore from an effect of the commit that mounts this panel must find it.
+  useLayoutEffect(() => {
+    shownPanels.set(botKey, show)
+    return () => {
+      shownPanels.delete(botKey)
+    }
+  }, [botKey, show])
 
   const moved = (from: Open, walk: BotItemWalk, to: string): Open => ({
     uid: to,

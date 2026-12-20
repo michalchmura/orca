@@ -48,6 +48,8 @@ export type SettingsApi = {
 }
 
 export type KeybindingsApi = {
+  /** Show/hide bindings the OS refused; absent in browsers, which have no system-wide keys. */
+  getUnregisteredSystemBindings?: () => Promise<string[]>
   get: () => Promise<KeybindingFileSnapshot>
   ensureFile: () => Promise<KeybindingFileSnapshot>
   setAction: (args: {

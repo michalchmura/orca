@@ -74,7 +74,13 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string): 
   if (!target) {
     return false
   }
+  activateWorkspaceTab(target)
+  return true
+}
 
+/** Shows `target` as a click on it would. */
+export function activateWorkspaceTab(target: Tab): void {
+  const store = useAppStore.getState()
   cancelPendingBotThreadOpen()
   cancelPendingChatOpen()
   const worktreeId = target.worktreeId
@@ -88,7 +94,6 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string): 
   if (group?.activeTabId !== target.id) {
     useAppStore.getState().activateTab(target.id, { worktreeId })
   }
-  return true
 }
 
 // setActiveFile activates only these in the focused group.

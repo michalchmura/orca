@@ -23,3 +23,29 @@ export function isDigitIndexActionId(actionId: KeybindingActionId): boolean {
 export function getKeybindingPlatform(platform: NodeJS.Platform): 'darwin' | 'linux' | 'win32' {
   return platform === 'darwin' ? 'darwin' : platform === 'win32' ? 'win32' : 'linux'
 }
+
+// Why: GNOME claims Ctrl+Alt+Left/Right for workspace switching; Ctrl+Alt+-/= avoids that and terminal Ctrl+_ (readline undo).
+export const HISTORY_BACK_BINDINGS: PlatformBindings = {
+  darwin: ['Mod+BracketLeft', 'Mod+Alt+ArrowLeft'],
+  linux: ['Mod+Alt+Minus', 'Mod+Alt+ArrowLeft'],
+  win32: ['Mod+Alt+ArrowLeft', 'Mod+Alt+Minus']
+}
+
+export const HISTORY_FORWARD_BINDINGS: PlatformBindings = {
+  darwin: ['Mod+BracketRight', 'Mod+Alt+ArrowRight'],
+  linux: ['Mod+Alt+Equal', 'Mod+Alt+ArrowRight'],
+  win32: ['Mod+Alt+ArrowRight', 'Mod+Alt+Equal']
+}
+
+// Back/Forward take ⌘[ and ⌘] on Mac; panes keep them for when those are turned off.
+export const PREVIOUS_PANE_BINDINGS: PlatformBindings = {
+  darwin: ['Cmd+Ctrl+BracketLeft', 'Mod+BracketLeft'],
+  linux: ['Mod+BracketLeft'],
+  win32: ['Mod+BracketLeft']
+}
+
+export const NEXT_PANE_BINDINGS: PlatformBindings = {
+  darwin: ['Cmd+Ctrl+BracketRight', 'Mod+BracketRight'],
+  linux: ['Mod+BracketRight'],
+  win32: ['Mod+BracketRight']
+}

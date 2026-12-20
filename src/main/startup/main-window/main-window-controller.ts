@@ -23,6 +23,7 @@ import {
 } from '../../window/visibility/main-window-visibility'
 import { clearTrayAttentionOnFocus, setTrayAttention } from '../../tray/system-tray'
 import { createSystemTrayDeferred } from './main-window-actions'
+import { installAppVisibilityToggle } from './app-visibility-toggle'
 import { showRendererRecoveryPrompt } from './main-window-renderer-recovery-prompt'
 import { installMainWindowAgentStatusListeners } from './main-window-agent-status'
 import { mainProcessState as state } from '../main-process-state'
@@ -211,6 +212,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
   if (!state.hasOpenedMainWindow && !state.isServeMode && !isWindowlessLaunch()) {
     watchMainWindowLaunch(window, { isQuitting: () => state.isQuitting })
   }
+  installAppVisibilityToggle()
   const createTray = createSystemTrayDeferred(window, () => logStartupMilestone('tray-created'))
   window.once('ready-to-show', () => {
     logStartupMilestone('ready-to-show')

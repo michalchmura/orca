@@ -1,3 +1,4 @@
+import { setPluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 import { useAppStore } from '@/store/index'
 import { nextGitHubItemOpenAct } from '@/lib/work-items/github/github-item-open-act'
 import type { WorktreeNavHistoryViewEntry } from '@/store/slices/ui/workspace-navigation-history'
@@ -10,6 +11,13 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
       useAppStore.setState({ automationsPageFocusTitleOnOpen: true })
     }
     useAppStore.getState().setActiveView(entry)
+    return
+  }
+  if (typeof entry === 'object' && entry.kind === 'page') {
+    if (entry.view === 'plugins') {
+      setPluginPageRoute(entry.pluginPage)
+    }
+    useAppStore.getState().setActiveView(entry.view)
     return
   }
   if (typeof entry === 'object' && entry.kind === 'automations-page') {

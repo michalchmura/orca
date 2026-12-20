@@ -41,6 +41,8 @@ export function buildShortcutDefinitionCatalog(
     floatingWorkspaceShortcutsActive: boolean
     /** Fail-open like the setting: only a profile stamped as new drops the board row. */
     workspaceBoardAvailable?: boolean
+    /** Show/hide bindings the OS refused; null where this client has no system-wide keys. */
+    unregisteredSystemBindings?: readonly string[] | null
   },
   t: Translate = translate
 ): ShortcutDefinitionCatalog {
@@ -61,7 +63,8 @@ export function buildShortcutDefinitionCatalog(
     ...hiddenKeybindingActionIds({
       disabledTuiAgents: options.disabledTuiAgents,
       workspaceBoardAvailable: options.workspaceBoardAvailable
-    })
+    }),
+    ...(options.unregisteredSystemBindings === null ? (['app.toggleVisibility'] as const) : [])
   ]
   // Rows, conflicts and the live map agree: an inactive action is neither listed nor checked.
   const groups = groupDefinitions(pluginDefinitions, inactiveActionIds)
@@ -112,6 +115,16 @@ export function buildShortcutDefinitionCatalog(
     conflictByAction.set(conflict.actionId, [
       ...(conflictByAction.get(conflict.actionId) ?? []),
       options.missionControlConflictMessage
+    ])
+  }
+  if (options.unregisteredSystemBindings?.length) {
+    conflictByAction.set('app.toggleVisibility', [
+      ...(conflictByAction.get('app.toggleVisibility') ?? []),
+      t(
+        'settings.shortcuts.systemBindingRefused',
+        'Your system did not accept {{binding}}. Another app may use it. Choose a different shortcut.',
+        { binding: formatKeybindingList(options.unregisteredSystemBindings, options.platform) }
+      )
     ])
   }
   return {
