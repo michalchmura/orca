@@ -55,12 +55,17 @@ registers, and cancels their runs. It leaves the fork's own workflows alone: tho
 ## PR check
 
 `.github/workflows/nq-pr-check.yml` runs on every PR into `nq/automation` and on every push to it.
-Its one job, `pr-check`, takes about a minute and builds nothing. It runs actionlint (with
+Its one job, `pr-check`, takes about two minutes and builds nothing. It runs actionlint (with
 shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, shellcheck on `scripts/*.sh`, the
 tests in `scripts/*.test.mjs` (the server updater, against a fake GitHub and a stubbed systemd), and
 `git am --3way` of `patches/*.patch`, then `patches/mac/*.patch`, on upstream `main` and on the latest
 upstream release. A patch that does not apply fails the check, except that `patches/mac/` only warns
 on `main`. Branch protection on `nq/automation` requires a PR and a passing `pr-check`.
+
+Last, it runs upstream's `teammate-rules.test.ts` on the patched release. That test fails when a patch
+adds an RPC method without saying whether teammates of a shared bot may call it. Classify the method
+in `src/main/runtime/rpc/callers/teammate-method-classes.json`, in the same patch. An unlisted method
+is refused at run time.
 
 ## How the hourly job works
 
@@ -284,7 +289,7 @@ Panels with `ui: "components"` are not supported.
   host, so it can only reach the server's, with the permissions approved there. Methods that need
   your click (`shell.openExternal`, `files.saveAs`) are refused.
 - **Server side:** the plugin session's token stays on the server. Only the device that opened a
-  page can call through it.
+  page can call through it. Teammates of a bot you share are refused, as for all plugin methods.
 - **Opening files:** the Mac opens a file only in the workspace of that server you are looking at.
 
 ## Server plugin panels on the desktop

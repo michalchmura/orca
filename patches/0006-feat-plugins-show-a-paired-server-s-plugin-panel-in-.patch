@@ -1,7 +1,7 @@
-From 25bcb884dbd7b8df1b3971a9b3f08d97cb8cd791 Mon Sep 17 00:00:00 2001
+From 2e849c7b4adfccc7851e172260cbe92e66163d78 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 09:56:04 +0000
-Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
+Subject: [PATCH 6/7] feat(plugins): show a paired server's plugin panel in the
  desktop window
 
 While a workspace or bot of a paired server has the focus, a plugin panel that
@@ -39,9 +39,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/panels/plugin-panel-bridge.ts     |  24 +-
  .../plugins/panels/plugin-panel-controller.ts |  27 +-
  .../runtime/plugin-service-host-call.ts       |   3 +-
+ .../rpc/callers/teammate-method-classes.json  |   3 +
  .../rpc/dispatch/rpc-params-type-parity.ts    |   9 +-
  .../rpc/methods/lazy-rpc-method-groups.ts     |   5 +
- .../plugin-paired-frame-methods.test.ts       | 162 ++++++++++
+ .../plugin-paired-frame-methods.test.ts       | 217 +++++++++++++
  .../plugins/plugin-paired-frame-methods.ts    | 206 ++++++++++++
  .../rpc/methods/rpc-method-registry.ts        |   2 +
  src/preload/api/plugins/plugin-host-api.ts    |   3 +
@@ -55,7 +56,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/frames/plugin-frame-bridge.ts     |   3 +
  .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
  .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
- 31 files changed, 1643 insertions(+), 52 deletions(-)
+ 32 files changed, 1701 insertions(+), 52 deletions(-)
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
@@ -1231,6 +1232,20 @@ index 6586f50df49..9f6066dc39c 100644
              pluginsDataDir: input.pluginsDataDir,
              desktop: input.desktop,
              panels: input.panels,
+diff --git a/src/main/runtime/rpc/callers/teammate-method-classes.json b/src/main/runtime/rpc/callers/teammate-method-classes.json
+index 45aeae61d4f..abb3519c751 100644
+--- a/src/main/runtime/rpc/callers/teammate-method-classes.json
++++ b/src/main/runtime/rpc/callers/teammate-method-classes.json
+@@ -1207,6 +1207,9 @@
+     "plugins.invokeCommand",
+     "plugins.list",
+     "plugins.open",
++    "plugins.pairedFrame.call",
++    "plugins.pairedFrame.focus",
++    "plugins.pairedFrame.open",
+     "plugins.panelAction",
+     "plugins.readPanelEntry",
+     "plugins.refresh",
 diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
 index dbc21a21ed1..245f210a9cd 100644
 --- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
@@ -1269,10 +1284,10 @@ index 103509a6cad..3b09c6b5e3d 100644
        import('./plugins/plugins'),
 diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
 new file mode 100644
-index 00000000000..16ebc00f98c
+index 00000000000..86c6fc03726
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,217 @@
 +import { mkdtemp, rm } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -1284,6 +1299,7 @@ index 00000000000..16ebc00f98c
 +} from '../../../../plugins/plugin-service.test-fixture'
 +import type { PluginPairedFrameEvent } from '../../../../../shared/plugins/frames/plugin-paired-frame'
 +import { RpcDispatcher } from '../../dispatcher'
++import type { RpcCallerScope } from '../../callers/rpc-caller-scope'
 +import type { OrcaRuntimeService } from '../../../orca-runtime'
 +import { setPluginServiceForRpc } from './plugin-rpc-slots'
 +import { PLUGIN_PAIRED_FRAME_METHODS } from './plugin-paired-frame-methods'
@@ -1433,6 +1449,60 @@ index 00000000000..16ebc00f98c
 +      worktreeId: 'repo::/srv/shop',
 +      relativePath: '.agents/web.json'
 +    })
++  })
++
++  it("refuses a shared bot's teammates all three methods, and serves the owner's paired desktop", async () => {
++    await start(OPTED_IN, [{ kind: 'workspace:write' }])
++    const { ready } = await open('mac')
++    const { pluginKey } = installed
++    const file = { workspaceId: 'repo::/srv/shop', path: 'a.json' }
++    const viewerId = ready?.viewerId
++    const calls: [string, unknown][] = [
++      [
++        'plugins.pairedFrame.open',
++        { pluginKey, surface: 'panel', contributionId: 'main', workspaceId: 'repo::/srv/shop' }
++      ],
++      ['plugins.pairedFrame.call', { viewerId, action: 'editor.open', params: file }],
++      ['plugins.pairedFrame.focus', { viewerId, workspaceId: 'repo::/srv/shop' }]
++    ]
++    // The same device and viewer id throughout, so only the caller's scope can decide.
++    const answers = async (callerScope: RpcCallerScope) => {
++      const answered: {
++        ok: boolean
++        result?: unknown
++        error?: { code: string; message: string }
++      }[] = []
++      for (const [method, params] of calls) {
++        await dispatcher().dispatchStreaming(
++          { id: method, authToken: 't', method, params },
++          (raw) => answered.push(JSON.parse(raw)),
++          { clientId: 'mac', pairedDeviceId: 'mac', connectionId: 'c', callerScope }
++        )
++      }
++      return answered
++    }
++    const teammate = { kind: 'bot-share', botId: 'bot', accountId: 'alice' } as const
++    for (const scope of [teammate, { ...teammate, workspaceTier: true } as const]) {
++      const refused = await answers(scope)
++      // The class table's own refusal: a later gate would also stop some of these.
++      expect(refused.map((answer) => answer.error)).toEqual(
++        calls.map(([method]) => ({
++          code: 'forbidden',
++          message: `Method '${method}' is not available to a shared agent's teammates`
++        }))
++      )
++      expect(shown).toEqual([])
++    }
++    const served = await answers({ kind: 'runtime-paired', grants: [] })
++    expect(served.filter((answer) => !answer.ok)).toEqual([])
++    expect(served.map((answer) => answer.result)).toEqual(
++      expect.arrayContaining([
++        expect.objectContaining({ type: 'ready' }),
++        { outcome: { ok: true, value: { opened: true } } },
++        { focused: true }
++      ])
++    )
++    expect(shown).toEqual(['id:repo::/srv/shop'])
 +  })
 +})
 diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts
