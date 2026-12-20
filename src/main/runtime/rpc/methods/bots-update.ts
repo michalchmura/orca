@@ -1,6 +1,7 @@
 // `bots.update`: the owner-only fields refused to anyone else, then the update and what follows it.
 import type { BotHostUpdates, BotUpdateParams } from '../../../../shared/rpc-contract/bots-params'
 import { ownerOnly } from './bots-caller-gates'
+import { requirePersonToWiden, widensPermission } from '../callers/permission-widening-gate'
 import { prepareBotAgentSetupUpdate } from '../../../bots/settings/bot-agent-setup-validation'
 import { botShareScopedView } from '../../../bots/team-share/bot-share-scoped-view'
 import { dropUnreadBotRequests } from './orchestration/messaging/bot-request-outcome'
@@ -69,6 +70,14 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
   ) {
     const refusal = 'Only your owner changes your Who can ask or permissions, in Orca.'
     ownerOnly(context, refusal)
+    if (u.permissionMode !== undefined) {
+      const fallback = context.runtime.requireStore().getSettings().agentPermissionDefault
+      const current = context.runtime.bots.list().find((bot) => bot.id === params.botId)
+      requirePersonToWiden(
+        context,
+        widensPermission(current?.permissionMode ?? fallback, u.permissionMode ?? fallback)
+      )
+    }
     // A teammate's Orca may rename the shared agent, not change who reaches it or its permission.
     if (isTeammate) {
       throw new InvalidArgumentError(refusal)

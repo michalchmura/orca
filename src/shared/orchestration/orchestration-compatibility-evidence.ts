@@ -30,10 +30,13 @@ export type OrchestrationCompatibilityEvidence = {
   host?: OrchestrationCompatibilityHostStamp
   /** Injected Orca session identity is authoritative when present; dispatch resolves it and validates any declared handle against it. */
   agentSessionId?: string
+  /** That session's per-launch secret, so a copied session id alone never passes as its agent. */
+  agentSessionProof?: string
 }
 
 const SECRET_KEYS = new Set([
   'launchToken',
+  'agentSessionProof',
   'connectionIncarnation',
   'attachmentId',
   'compatibilityEvidence',

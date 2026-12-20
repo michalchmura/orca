@@ -34,7 +34,11 @@ import { UiSetWorkspaceNotificationMuted } from '../../../../../shared/rpc-contr
 // Keep schema/PersistedUIState parity assertions in the typecheck graph so drift fails before reaching paired clients.
 
 import { TerminalQuickCommandsUpdate } from '../../../../../shared/rpc-contract/terminal/terminal-quick-command-params'
-import { AgentLaunchSettingsMutation } from '../../../../../shared/rpc-contract/agent-launch/agent-launch-settings-params'
+import {
+  requirePersonToWiden,
+  settingsUpdateMayWiden
+} from '../../callers/permission-widening-gate'
+import { AGENT_LAUNCH_SETTINGS_METHOD } from './client-agent-launch-settings-method'
 import {
   assertTerminalQuickCommandMutationReadableForClient,
   projectTerminalQuickCommandsForClient
@@ -113,15 +117,7 @@ export const CLIENT_UI_METHODS = [
     params: null,
     handler: (_params, { runtime }) => ({ settings: runtime.clientSettings.getAgentLaunch() })
   }),
-  defineMethod({
-    name: 'settings.mutateAgentLaunch',
-    permission: 'settings-write',
-    share: 'not-shared',
-    params: AgentLaunchSettingsMutation,
-    handler: async (params, { runtime }) => ({
-      settings: await runtime.clientSettings.mutateAgentLaunch(params)
-    })
-  }),
+  AGENT_LAUNCH_SETTINGS_METHOD,
   defineMethod({
     name: 'settings.get',
     permission: 'workspace',
@@ -163,6 +159,7 @@ export const CLIENT_UI_METHODS = [
       if (params.workspaceDir !== undefined && (plugin || isAgentRpcCaller(caller))) {
         throw new InvalidArgumentError('Change the workspace folder from Orca Settings.')
       }
+      requirePersonToWiden(context, settingsUpdateMayWiden(params, runtime))
       if (params.botsEnabled !== undefined) {
         assertTeamAllowsBots()
       }
