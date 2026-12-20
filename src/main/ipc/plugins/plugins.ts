@@ -2,10 +2,12 @@ import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
 import type { Store } from '../../persistence/loading-store/store'
+import { panelActionCallSchema } from '../../../shared/plugins/frames/plugin-frame-bridge'
 import type { PluginHostCallOutcome } from '../../../shared/plugins/frames/plugin-protocol'
 import { getPluginsDataDir } from '../../plugins/discovery/plugin-discovery'
 import { takeRequiredPluginFailures } from '../../plugins/catalog/required-plugin-failures'
 import type { PluginService } from '../../plugins/plugin-service'
+import { pairedFrameRoute } from '../../plugins/panels/paired-frames/plugin-paired-frame-registry'
 import { rendererPanelOwner } from './plugin-panel-owner-key'
 import { registerPluginPanelPushHandlers } from './plugin-panel-push-ipc'
 import { registerPluginStatusBarHandlers } from './plugin-status-bar-ipc'
@@ -201,6 +203,13 @@ export function registerPluginHandlers(
   ipc.handle(
     'plugins:panelAction',
     async (event, args: unknown): Promise<PluginHostCallOutcome> => {
+      const paired = pairedFrameRoute(rendererPanelOwner(event.sender.id), args)
+      if (paired) {
+        const call = panelActionCallSchema.safeParse(args)
+        return call.success
+          ? paired.call(call.data.action, call.data.params)
+          : { ok: false, code: 'invalid_request', error: 'malformed panel action call' }
+      }
       await pluginService.whenReady()
       return pluginService.panels.execute(rendererPanelOwner(event.sender.id), args, {
         desktop: true,

@@ -9,6 +9,8 @@ import {
 } from '../../plugins/frames/plugin-frame-element'
 import { PluginDeclarativePanel } from './declarative/PluginDeclarativePanel'
 import { usePluginFrameHost } from '../../plugins/frames/use-plugin-frame-host'
+import { useFocusedPairedFrameTarget } from '../../plugins/frames/use-paired-frame'
+import { PluginPairedFrameNotice } from '../../plugins/frames/PluginPairedFrameNotice'
 import { usePluginFrameEntry } from '../../plugins/frames/use-plugin-frame-entry'
 import {
   reportPluginPanelFailure,
@@ -49,10 +51,11 @@ function PluginPanel({
     ? (panels.find((entry) => entry.tabKey === tabKey) ?? null)
     : null
   const frameRef = useRef<PluginFrameElement | null>(null)
-  const { entry, markUnresponsive, remountGone } = usePluginFrameEntry(
+  const { entry, paired, markUnresponsive, remountGone } = usePluginFrameEntry(
     'panel',
     panel?.pluginKey ?? null,
-    panel?.id ?? null
+    panel?.id ?? null,
+    useFocusedPairedFrameTarget()
   )
   const guest = usablePluginFrameGuest(entry.status === 'ready' ? entry.guest : undefined)
   const declarative = entry.status === 'ready' && entry.ui === 'components'
@@ -131,7 +134,9 @@ function PluginPanel({
   }
 
   if (entry.status === 'loading') {
-    return (
+    return paired?.problem ? (
+      <PluginPairedFrameNotice paired={paired} />
+    ) : (
       <PluginPanelMessage>
         {t('auto.components.right.sidebar.PluginPanel.loading', 'Loading plugin panel...')}
       </PluginPanelMessage>
@@ -191,15 +196,18 @@ function PluginPanel({
   }
 
   return (
-    <PluginFrameView
-      key={panelFrameKey}
-      frameRef={frameRef}
-      guest={guest}
-      name={`${PLUGIN_PANEL_FRAME_NAME_PREFIX}${tabKey}`}
-      srcDoc={panelDocument ?? ''}
-      onLoad={onFrameLoad}
-      title={panel.title}
-    />
+    <>
+      {paired ? <PluginPairedFrameNotice paired={paired} /> : null}
+      <PluginFrameView
+        key={panelFrameKey}
+        frameRef={frameRef}
+        guest={guest}
+        name={`${PLUGIN_PANEL_FRAME_NAME_PREFIX}${tabKey}`}
+        srcDoc={panelDocument ?? ''}
+        onLoad={onFrameLoad}
+        title={panel.title}
+      />
+    </>
   )
 }
 

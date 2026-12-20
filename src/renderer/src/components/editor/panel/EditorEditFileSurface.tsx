@@ -309,6 +309,7 @@ export function EditorEditFileSurface({
       key={`${activeFile.id}\u0000${customEditor.key}`}
       editor={customEditor}
       fileId={activeFile.id}
+      worktreeId={activeFile.worktreeId}
       content={currentContent}
       readOnly={activeFile.readOnly === true}
       onContentChange={handleContentChange}

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 import { isPluginJsonObject } from '../manifest/plugin-json-object'
 import { PLUGIN_PROTOCOL_VERSION } from './plugin-protocol'
+import type { PluginPairedFrameState } from './plugin-paired-frame'
 
 /**
  * Host side of plugin frames (panels and custom editors). A frame has an opaque origin
@@ -100,6 +101,8 @@ export type PluginFrameEntry = {
   guest?: PluginFrameGuest
   /** A declarative panel: the guest runs a module and Orca renders its tree; `html` is empty. */
   ui?: 'components'
+  /** The window asked a paired server for this frame: whose it is, or why it is not the server's. */
+  paired?: PluginPairedFrameState
 }
 
 /** Pong fast path without parse-issue allocations (~90x accepted cost), bounding near-miss spam cost. */

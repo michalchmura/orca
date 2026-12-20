@@ -17,6 +17,7 @@ import {
 import type { PluginPanelCaller } from '../../../shared/plugins/workers/plugin-panel-bridge-protocol'
 import type { PluginLinkClick } from '../../../shared/plugins/view/plugin-view-protocol'
 import type { PluginPanelBridgeServices } from '../workers/host-api/plugin-host-panel-method-bindings'
+import { pluginDelegateForFrame } from '../panels/plugin-frame-viewers'
 import type { PluginPanelBridge } from '../panels/plugin-panel-bridge'
 import { pluginStatusBarRevision } from '../status-bar/plugin-status-bar-state'
 import type {
@@ -126,7 +127,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
     services:
       input.runtimeDelegate && hostCallRuntime
         ? hostCallRuntime.bindPluginHostServices({
-            delegate: input.runtimeDelegate,
+            delegate: pluginDelegateForFrame(input.runtimeDelegate, input.caller?.panel?.id),
             pluginsDataDir: input.pluginsDataDir,
             desktop: input.desktop,
             panels: input.panels,

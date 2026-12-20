@@ -5,6 +5,7 @@ import { panelSessionTokenSchema } from '../../../shared/plugins/frames/plugin-f
 import type { PluginService } from '../../plugins/plugin-service'
 import { addFanoutListener } from '../../runtime/events/event-listener-fanout'
 import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
+import { pairedFrameRoute } from '../../plugins/panels/paired-frames/plugin-paired-frame-registry'
 import { rendererPanelOwner } from './plugin-panel-owner-key'
 
 const panelPushArgsSchema = lazyZodSchema(() =>
@@ -26,9 +27,20 @@ export function registerPluginPanelPushHandlers(
   const pushes = new Map<string, { stop: () => void; releaseDestroyed: () => void }>()
   const openGenerations = new Map<string, number>()
   ipc.handle('plugins:openPanelPush', async (event, args: unknown): Promise<boolean> => {
-    await pluginService.whenReady()
-    const parsed = panelPushArgsSchema.safeParse(args)
     const { sender } = event
+    const parsed = panelPushArgsSchema.safeParse(args)
+    const paired = parsed.success
+      ? pairedFrameRoute(rendererPanelOwner(sender.id), parsed.data)
+      : null
+    if (parsed.success && paired) {
+      paired.openPush((push) => {
+        if (!sender.isDestroyed()) {
+          sender.send(PLUGIN_PANEL_PUSH_CHANNEL, { sessionToken: parsed.data.sessionToken, push })
+        }
+      })
+      return true
+    }
+    await pluginService.whenReady()
     const session = parsed.success
       ? pluginService.panels.sessionCaller(rendererPanelOwner(sender.id), parsed.data.sessionToken)
       : null
@@ -68,6 +80,7 @@ export function registerPluginPanelPushHandlers(
   ipc.handle('plugins:closePanelPush', (event, args: unknown): void => {
     const parsed = panelPushArgsSchema.safeParse(args)
     if (parsed.success) {
+      pairedFrameRoute(rendererPanelOwner(event.sender.id), parsed.data)?.closePush()
       const key = `${event.sender.id}\0${parsed.data.sessionToken}`
       openGenerations.delete(key)
       const push = pushes.get(key)
