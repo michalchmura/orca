@@ -1,8 +1,8 @@
-From 068b2591a71f4d9393e4445c32b22b43351333b2 Mon Sep 17 00:00:00 2001
+From 212ad1fe117a0597b253e6ccc7a7d67029bde6b2 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:24:20 +0000
-Subject: [PATCH 07/12] feat(bots): take typed text and images as a Needs you
- answer in the chat row
+Subject: [PATCH] feat(bots): take typed text and images as a Needs you answer
+ in the chat row
 
 The row now mounts the item page's own comment box under its options, so
 paste, drop, the file picker, limits and host uploads are the same ones.
@@ -17,7 +17,7 @@ Refs #70416
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../bots/items/BotItemCommentBox.tsx          |  22 +--
+ .../bots/items/BotItemCommentBox.tsx          |  24 ++--
  .../bots/items/bot-item-comment-draft.test.ts |  26 +++-
  .../bots/items/bot-item-comment-draft.ts      |  46 +++++++
  .../components/bots/items/bot-item-gutter.ts  |   3 +
@@ -31,11 +31,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../bot-items/bot-item-live-cache.ts          |  11 +-
  .../bot-items/bot-item-live-read.ts           |  15 +-
  .../native-chat-row-height-estimate.ts        |   4 +-
- 14 files changed, 466 insertions(+), 82 deletions(-)
+ 14 files changed, 467 insertions(+), 83 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
 
 diff --git a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
-index 1a2469d7975..7a28db9e0a2 100644
+index 1a2469d7975..24b9b865240 100644
 --- a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
 +++ b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
 @@ -53,7 +53,7 @@ import { BOT_ITEM_LIMITS, type BotItem } from '../../../../../shared/bots/bot-it
@@ -69,15 +69,15 @@ index 1a2469d7975..7a28db9e0a2 100644
    const ime = useImeEnterGestureOwnership()
    const { draft, setDraft, flushDraftAppends } = useNativeChatDraft(scopeKey, ime.isComposing)
    const [caret, setCaret] = useState(draft.length)
-@@ -247,7 +250,7 @@ function BotItemCommentField({
-   // The thumbnails' order numbers their pills, as in chat.
-   const imageRow = useMemo(() => images.map(({ id }) => id), [images])
-   const pending = nativeChatImageSendBlock(images).holdsSend || attachments.pastedTextSaving
--  const sendDisabled = empty || pending || mentions.sendHeld
-+  const sendDisabled = empty || pending || mentions.sendHeld || row?.sendBlocked === true
-   const sendComment = (): void => {
-     if (sendDisabled || !admitNativeChatPastedText(scopeKey, draft, setNotice)) {
+@@ -261,7 +264,7 @@ function BotItemCommentField({
+     ).trim()
+     const paths = sent.map((image) => image.path)
+     const skills = commentSkills(text, submitted.document)
+-    if (!skills) {
++    if (!skills || row?.sendBlocked) {
        return
+     }
+     // Refused, the comment stays in the box, saying why.
 @@ -270,7 +273,7 @@ function BotItemCommentField({
        setNotice(botItemHeldAnswersLimitNotice(t, result))
        return
@@ -112,15 +112,17 @@ index 1a2469d7975..7a28db9e0a2 100644
                  onChange={editorChange}
                  onSelect={editorSelect}
                  onPasteCapture={editorPaste}
-@@ -423,7 +425,7 @@ function BotItemCommentField({
+@@ -423,8 +425,8 @@ function BotItemCommentField({
              />
            </span>
            <NativeChatComposerPrimaryButton
 -            aria-label={t('bots.items.comment.submit', 'Comment')}
+-            disabled={sendDisabled}
 +            aria-label={row?.submitLabel ?? t('bots.items.comment.submit', 'Comment')}
-             disabled={sendDisabled}
++            disabled={sendDisabled || row?.sendBlocked}
              onClick={() => send()}
            >
+             <ArrowUp className="size-4" />
 diff --git a/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts b/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
 index 9742078ab4e..dbcef3f78e5 100644
 --- a/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
