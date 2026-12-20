@@ -1,0 +1,401 @@
+From d7ae74df9c36c339f9840e129721b779ab862f99 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 20:21:40 +0000
+Subject: [PATCH] feat(agent): show an open prompt's text and choices in agent
+ read --json
+
+While a chat's approval or question is open, its entry has a `prompt`: the
+heading, tool, message, reason, command or plan, and the choices or questions as
+the card shows them. It holds no ids of the choices, so it cannot answer.
+
+Dispatch tokens are masked as in worker approvals, before long texts are cut.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/site/content/docs/cli/reference.mdx      |   2 +
+ src/cli/specs/agent-conversations.ts          |   1 +
+ ...ed-agent-session-agent-read-paging.test.ts |  20 +++
+ .../history/agent-read-journal-page.ts        |  17 ++-
+ .../history/agent-read-open-prompt.test.ts    | 115 ++++++++++++++++++
+ .../history/agent-read-open-prompt.ts         |  89 ++++++++++++++
+ .../agent-conversation-contracts.ts           |  47 ++++++-
+ 7 files changed, 289 insertions(+), 2 deletions(-)
+ create mode 100644 src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.test.ts
+ create mode 100644 src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.ts
+
+diff --git a/docs/site/content/docs/cli/reference.mdx b/docs/site/content/docs/cli/reference.mdx
+index 5637542c71e..d17128727c6 100644
+--- a/docs/site/content/docs/cli/reference.mdx
++++ b/docs/site/content/docs/cli/reference.mdx
+@@ -318,6 +318,8 @@ Every agent, chat or terminal, has an Orca session ID (`orca_session_id:<id>`),
+ 
+ `--messages` leaves out tool calls. To read further back, pass the `nextBefore` of a `--json` answer to `--before` until it is `null`. A chat reads back to its latest `/clear`. In `--json`, `authorType: "human"` is also what a message reads as when the host has no record of its sender; `typedInOrca` on those entries is `true` only when the host recorded its user typing it in Orca. A host on an older Orca refuses both flags.
+ 
++While a chat's approval or question is open (`pending: true`), its `--json` entry has a `prompt` with what the card shows: `title`, `tool`, `description`, `reason`, `detail` (the command or tool input), `plan`, `url`, `path`, and the `options` or `questions` with their choices. It is for showing only; a person answers in Orca. Orca masks its own dispatch tokens there, not other secrets a command or plan holds. Each text is cut at 16,000 characters and all of one prompt at 64,000; `shortened` is then `true`. A terminal agent has no `prompt`.
++
+ `agent send` sends a message to a chat agent on the host it runs on (add `--environment <host>` for a paired host). A busy chat queues it behind its current turn; `--now` steers the running turn instead. It reports the message as accepted, which means the chat took it, not that the agent read or answered it, and prints a request ID. Terminal agents are refused. If the reply is lost, rerun the exact command with `--retry-request <request-id>`: it only replays that send, never sends twice, and is refused once the host no longer keeps its receipt (normally up to about 30 days, on the same host and from the same caller).
+ 
+ `agent wait <request-id>` waits, up to `--timeout` seconds (default 60, at most 600), for the turn that took that message, on the same host as the send. `done` means that turn ended, with its outcome; only `success` means it answered, and `shared` means the message joined a turn another message opened. `timed_out` means it is still queued or running; `unproven` means Orca can't tell which turn handled it; `fenced` means the chat's conversation was replaced; `refused` means the agent refused it before any turn. It exits 0 only for `done`, 2 for `timed_out` and 1 otherwise.
+diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
+index 06ba7c25ac5..3fb15cea330 100644
+--- a/src/cli/specs/agent-conversations.ts
++++ b/src/cli/specs/agent-conversations.ts
+@@ -42,6 +42,7 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
+       '--messages leaves out tool calls. --before <position> reads an older page; the position is the `nextBefore` of the page before it.',
+       '--json: `authorType: human` is also what a message reads as when the host has no record of its sender. `typedInOrca` on those entries is true only when the host recorded its user typing it in Orca. `nextBefore` is null when nothing older can be read; a page can hold fewer entries than --limit, or none, and still have one. A chat reads back to its latest /clear.',
+       'An older Orca host refuses --messages and --before.',
++      '--json: while an approval or question is open (`pending: true`), its `prompt` says what the card shows: `title`, `tool`, `description`, `reason`, `detail` (the command or tool input), `plan`, `url`, `path`, and its `options` or `questions`. It is for showing only; a person answers in Orca. Orca masks its own dispatch tokens there, not other secrets a command or plan holds. A text over 16,000 characters is cut, and `prompt.shortened` is then true. A terminal agent has no `prompt`.',
+       'The output can start with a state for the latest turn this history records: `working` means it shows an unfinished turn, so its reply may not be there yet. A terminal agent that exited mid-turn may keep reading `working`; check `orca agent show`. No state means unknown, never done. `orca agent list` and `show` report the last state known to Orca, which may differ.',
+       'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
+     ],
+diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
+index 20465b47da4..74e692cb397 100644
+--- a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
++++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
+@@ -121,3 +121,23 @@ it('never reads what /clear put away, also by an id read before it', async () =>
+     chat.host.reads.agentReadPage(SESSION, 10, { before: 'orca:gone' })
+   ).rejects.toBeInstanceOf(AgentReadEntryNotFound)
+ })
++
++it('shows an open prompt whole and a closed one as its masked line, without a token in either', async () => {
++  const token = `dcap_${'Ab3_'.repeat(8)}`
++  const approval = (state: 'pending' | 'cancelled'): AgentJournalItemBody => ({
++    kind: 'approval',
++    title: `Allow ${token}?`,
++    detail: `echo ${token}`,
++    options: [{ id: 'allow', label: 'Allow', intent: 'allow_once' }],
++    resolution: { state, selectedOptionId: null, resolvedBy: null, resolvedAt: null }
++  })
++  const chat = await chatWith([approval('cancelled'), approval('pending')])
++  const { entries } = await chat.host.reads.agentReadPage(SESSION, 5)
++  const text = 'Allow [dispatch capability redacted]?'
++  expect(entries).toMatchObject([
++    { kind: 'approval', text, pending: false },
++    { text, pending: true, prompt: { title: text, detail: 'echo [dispatch capability redacted]' } }
++  ])
++  expect(entries[0]).not.toHaveProperty('prompt')
++  expect(JSON.stringify(entries)).not.toContain('Ab3_')
++})
+diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
+index 7bfca173285..1137edd2ba2 100644
+--- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
++++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
+@@ -19,6 +19,8 @@ import type { AgentStatusState } from '../../../../../shared/agent-status/contra
+ import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
+ import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
+ import type { LiveTextRead } from '../../journal-ingress/structured-agent-session-event-sink'
++import { agentReadOpenPrompt } from './agent-read-open-prompt'
++import { replaceWrappedDispatchCapabilities } from '../../../../runtime/orchestration/terminal-authority/views/worker-terminal-redaction'
+ import { withSubscriberLiveText } from '../subscribers/agent-session-subscriber-live-text'
+ import { readAgentSessionHistoryFrame } from './agent-session-history-page'
+ import { CLIENT_HISTORY_READER } from './agent-session-item-wire-form'
+@@ -269,7 +271,7 @@ function entryOf(
+     return null
+   }
+   const shown: AgentReadEntry = {
+-    ...entry,
++    ...withOpenPrompt(entry, item),
+     ...(entry.authorType === 'human' ? { typedInOrca: typedInOrcaByItsUser(item) } : {}),
+     ...(item.shortened ? { shortened: true } : {})
+   }
+@@ -286,6 +288,19 @@ function entryOf(
+   }
+ }
+ 
++/** An open prompt reads with what its card shows; a closed one stays its one line. */
++function withOpenPrompt(entry: AgentReadEntry, { body }: AgentJournalRenderItem): AgentReadEntry {
++  if (entry.kind !== 'approval' && entry.kind !== 'question') {
++    return entry
++  }
++  const open = entry.pending && (body.kind === 'approval' || body.kind === 'question')
++  return {
++    ...entry,
++    text: replaceWrappedDispatchCapabilities(entry.text).value,
++    ...(open ? { prompt: agentReadOpenPrompt(body) } : {})
++  }
++}
++
+ /** An entry's serialized size, with its separator in the page's entries array. */
+ const entryBytes = (entry: AgentReadEntry) => Buffer.byteLength(JSON.stringify(entry)) + 1
+ 
+diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.test.ts
+new file mode 100644
+index 00000000000..d95baac0ece
+--- /dev/null
++++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.test.ts
+@@ -0,0 +1,115 @@
++import { expect, it } from 'vitest'
++import type {
++  AgentJournalApprovalItem,
++  AgentJournalQuestionItem,
++  AgentJournalResolution
++} from '../../../../../shared/agent-session/journal/agent-session-journal-types'
++import { agentReadOpenPrompt } from './agent-read-open-prompt'
++
++// Made up, in the shape of the tokens a worker's prompt carries.
++const SECRET = `dcap_${'Ab3_'.repeat(8)}`
++const MASK = '[dispatch capability redacted]'
++const resolution: AgentJournalResolution = {
++  state: 'pending',
++  selectedOptionId: null,
++  resolvedBy: null,
++  resolvedAt: null
++}
++const approval: AgentJournalApprovalItem = {
++  kind: 'approval',
++  title: 'Allow Bash?',
++  toolName: 'Bash',
++  detail: null,
++  options: [{ id: 'secret-option-id', label: 'Allow', intent: 'allow_once' }],
++  resolution
++}
++
++it('masks a token in every text of a prompt, also one split over two lines', () => {
++  const texts = `say ${SECRET} now`
++  const option = { id: 'choice-1', label: texts, description: texts, preview: texts }
++  const prompts = [
++    agentReadOpenPrompt({
++      ...approval,
++      title: texts,
++      toolName: texts,
++      description: texts,
++      decisionReason: texts,
++      blockedPath: texts,
++      detail: `curl -H ${SECRET.slice(0, 15)}\\\n${SECRET.slice(15)}`,
++      options: [option]
++    }),
++    agentReadOpenPrompt({
++      ...approval,
++      subject: { kind: 'plan', text: texts },
++      options: []
++    }),
++    agentReadOpenPrompt({
++      ...approval,
++      subject: { kind: 'url', url: `https://example.test/${SECRET}` },
++      options: []
++    }),
++    agentReadOpenPrompt({
++      kind: 'question',
++      question: texts,
++      options: [],
++      questions: [
++        { id: 'q1', question: texts, header: texts, multiSelect: false, options: [option] }
++      ],
++      resolution
++    })
++  ]
++  expect(JSON.stringify(prompts)).not.toMatch(/dcap_|Ab3_/)
++  expect(prompts[0]).toMatchObject({
++    title: `say ${MASK} now`,
++    description: `say ${MASK} now`,
++    detail: `curl -H ${MASK}\n${MASK}`,
++    options: [{ label: `say ${MASK} now`, preview: `say ${MASK} now` }]
++  })
++})
++
++it('cuts long texts after masking, marks the prompt, and keeps every choice’s label', () => {
++  const cut = agentReadOpenPrompt({ ...approval, detail: `${'x'.repeat(15_990)} ${SECRET} tail` })
++  expect(cut.detail).toBe(`${'x'.repeat(15_990)} ${MASK.slice(0, 9)}…`)
++  expect(cut.shortened).toBe(true)
++  expect(agentReadOpenPrompt({ ...approval, detail: 'x'.repeat(16_000) })).not.toHaveProperty(
++    'shortened'
++  )
++
++  const options = Array.from({ length: 64 }, (_, index) => ({
++    id: `choice-${index}`,
++    label: `Choice ${index}`,
++    preview: '界'.repeat(8_000)
++  }))
++  const body: AgentJournalQuestionItem = {
++    kind: 'question',
++    question: 'Which?',
++    options,
++    resolution
++  }
++  const crowded = agentReadOpenPrompt(body)
++  expect(crowded.questions?.[0]?.options.map(({ label }) => label)).toEqual(
++    options.map(({ label }) => label)
++  )
++  expect(crowded.shortened).toBe(true)
++  expect(JSON.stringify(crowded).length).toBeLessThan(70_000)
++})
++
++it('gives nothing an answer needs: no option, question or prompt ids', () => {
++  const question = agentReadOpenPrompt({
++    kind: 'question',
++    question: 'Which?',
++    options: [{ id: 'secret-option-id', label: 'Green' }],
++    freeTextQuestionId: 'secret-question-id',
++    resolution
++  })
++  expect(question).toEqual({
++    questions: [
++      { question: 'Which?', multiSelect: false, freeText: true, options: [{ label: 'Green' }] }
++    ]
++  })
++  expect(agentReadOpenPrompt(approval)).toEqual({
++    title: 'Allow Bash?',
++    tool: 'Bash',
++    options: [{ label: 'Allow', intent: 'allow_once' }]
++  })
++})
+diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.ts
+new file mode 100644
+index 00000000000..aedd8aafdbd
+--- /dev/null
++++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.ts
+@@ -0,0 +1,89 @@
++import {
++  AGENT_READ_PROMPT_TEXT_MAX,
++  AGENT_READ_PROMPT_TOTAL_MAX,
++  type AgentReadPrompt,
++  type AgentReadPromptOption
++} from '../../../../../shared/agent-conversations/agent-conversation-contracts'
++import type {
++  AgentJournalApprovalItem,
++  AgentJournalPromptOption,
++  AgentJournalQuestionItem
++} from '../../../../../shared/agent-session/journal/agent-session-journal-types'
++import {
++  isPlanApprovalSubject,
++  isUrlApprovalSubject
++} from '../../../../../shared/agent-session/requests/prompts/agent-session-approval-subject'
++import { agentSessionPromptQuestions } from '../../../../../shared/agent-session/requests/prompts/agent-session-question-answer'
++import { ellipsizeCodeUnits } from '../../../../../shared/text/surrogate-safe-text-slice'
++import { replaceWrappedDispatchCapabilities } from '../../../../runtime/orchestration/terminal-authority/views/worker-terminal-redaction'
++
++/** An open prompt for `orca agent read`, masked before it is cut so a cut never splits a token. */
++export function agentReadOpenPrompt(
++  body: AgentJournalApprovalItem | AgentJournalQuestionItem
++): AgentReadPrompt {
++  const texts = new PromptTexts()
++  const prompt: AgentReadPrompt =
++    body.kind === 'approval' ? approvalPrompt(body, texts) : questionPrompt(body, texts)
++  return { ...prompt, ...(texts.shortened ? { shortened: true } : {}) }
++}
++
++class PromptTexts {
++  shortened = false
++  private left = AGENT_READ_PROMPT_TOTAL_MAX
++
++  text(value: string): string {
++    const masked = replaceWrappedDispatchCapabilities(value).value
++    const limit = Math.min(AGENT_READ_PROMPT_TEXT_MAX, this.left)
++    this.left -= Math.min(masked.length, limit)
++    this.shortened ||= masked.length > limit
++    return ellipsizeCodeUnits(masked, limit)
++  }
++
++  /** The field under its name, or nothing when the prompt has no such text. */
++  field<K extends string>(key: K, value: string | null | undefined): Partial<Record<K, string>> {
++    const fields: Partial<Record<string, string>> = value ? { [key]: this.text(value) } : {}
++    return fields
++  }
++}
++
++function approvalPrompt(body: AgentJournalApprovalItem, texts: PromptTexts): AgentReadPrompt {
++  const { subject } = body
++  const plan = isPlanApprovalSubject(subject) ? subject.text : null
++  return {
++    ...texts.field('title', body.title),
++    ...texts.field('tool', body.toolName),
++    ...texts.field('description', body.description),
++    ...texts.field('reason', body.decisionReason),
++    // A plan's detail repeats its text.
++    ...(plan ? texts.field('plan', plan) : texts.field('detail', body.detail)),
++    ...texts.field('url', isUrlApprovalSubject(subject) ? subject.url : null),
++    ...texts.field('path', body.blockedPath),
++    options: promptOptions(body.options, texts)
++  }
++}
++
++function questionPrompt(body: AgentJournalQuestionItem, texts: PromptTexts): AgentReadPrompt {
++  return {
++    questions: agentSessionPromptQuestions(body).map((question) => ({
++      question: texts.text(question.question),
++      ...texts.field('header', question.header),
++      multiSelect: question.multiSelect,
++      ...(question.freeTextQuestionId ? { freeText: true as const } : {}),
++      options: promptOptions(question.options, texts)
++    }))
++  }
++}
++
++function promptOptions(
++  options: readonly AgentJournalPromptOption[],
++  texts: PromptTexts
++): AgentReadPromptOption[] {
++  // Labels first: a long preview must not use up what the choices need.
++  const labels = options.map((option) => texts.text(option.label))
++  return options.map((option, index) => ({
++    label: labels[index] ?? '',
++    ...texts.field('description', option.description),
++    ...texts.field('preview', option.preview),
++    ...(option.intent ? { intent: option.intent } : {})
++  }))
++}
+diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
+index 82e5e3afdbc..4fd1e70a2db 100644
+--- a/src/shared/agent-conversations/agent-conversation-contracts.ts
++++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
+@@ -54,11 +54,56 @@ export type AgentReadEntry = AgentReadEntryBody & {
+   shortened?: true
+ }
+ 
++export type AgentReadPromptOption = {
++  label: string
++  description?: string
++  /** A mockup or snippet the choice shows. */
++  preview?: string
++  /** Approvals only: what the choice does to this one request; absent when it does neither. */
++  intent?: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
++}
++
++/** What an open prompt shows its reader, to show and never to answer with: it carries no IDs of the
++ *  choices. Every text has dispatch capability tokens masked. */
++export type AgentReadPrompt = {
++  /** The card's heading, such as `Allow Bash?`. */
++  title?: string
++  tool?: string
++  /** The request's own message, such as an MCP server's, or what the agent says the command does. */
++  description?: string
++  /** Why it needs an answer. */
++  reason?: string
++  /** The command or other tool input; JSON when the tool takes several fields. */
++  detail?: string
++  plan?: string
++  url?: string
++  /** The path that needs access. */
++  path?: string
++  /** An approval's choices, in the card's order. */
++  options?: AgentReadPromptOption[]
++  /** A question prompt's questions, each with its own choices. */
++  questions?: {
++    question: string
++    header?: string
++    multiSelect: boolean
++    /** It also takes typed text. */
++    freeText?: true
++    options: AgentReadPromptOption[]
++  }[]
++  /** A text was cut; it then ends in `\u2026`. */
++  shortened?: true
++}
++
++/** A prompt's text limits in UTF-16 units: one text, and all texts of one prompt. */
++export const AGENT_READ_PROMPT_TEXT_MAX = 16_000
++export const AGENT_READ_PROMPT_TOTAL_MAX = 64_000
++
+ type AgentReadEntryBody =
+   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
+   | { kind: 'message'; role: string; text: string; tools?: AgentReadTool[] }
+   | ({ kind: 'tool' } & AgentReadTool)
+-  | { kind: 'approval' | 'question'; text: string; pending: boolean }
++  /** `prompt`: only while `pending`, and absent from hosts that predate it. */
++  | { kind: 'approval' | 'question'; text: string; pending: boolean; prompt?: AgentReadPrompt }
+   | { kind: 'error'; text: string }
+ 
+ export type AgentReadResult = {
+-- 
+2.43.0
+

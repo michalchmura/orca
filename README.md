@@ -29,7 +29,8 @@ Upstream states are as of 2026-12-20.
 | A plugin can show a number on its own icon in the left app rail, and on the Dock icon, where it is added to Orca's own unread count. It goes away at zero and when the plugin stops ([details](#plugin-badges)). | Mac app; the rail also on Linux and Windows | [0016](patches/0016-feat-plugins-let-a-plugin-show-a-count-on-its-rail-i.patch) | [#37](https://github.com/michalchmura/orca/pull/37) | Issues [#45812](https://github.com/stablyai/orca/issues/45812) (the same call), [#49269](https://github.com/stablyai/orca/issues/49269), [#47354](https://github.com/stablyai/orca/issues/47354) and [#72211](https://github.com/stablyai/orca/issues/72211), open |
 | Cmd+[ and Cmd+] also step through what you opened inside a view: a bot's items, panel tabs and settings, Settings sections, and the tabs of Tasks, Skills and Plugins. A plugin page or panel can add its own steps ([details](#steps-inside-a-plugin-page)). | Mac app | [0017](patches/0017-feat-navigation-Back-and-Forward-step-through-what-w.patch) | [#38](https://github.com/michalchmura/orca/pull/38) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PR [#58599](https://github.com/stablyai/orca/pull/58599) by others, open, covers Settings sections |
 | Links in a chat to GitHub and GitLab issues, pull and merge requests, and to Orca agents, bots and bot items show as pills with their state. Hover or focus shows more, a click opens the same thing as before. Agents can also link to one comment on an item or one message in a chat ([details](#links-in-a-chat)). | Mac app; a paired server adds the pipeline of merge requests and the review state of pull requests | [0018](patches/0018-feat-native-chat-show-chat-links-to-issues-agents-bo.patch) | [#39](https://github.com/michalchmura/orca/pull/39) | Issues [#47036](https://github.com/stablyai/orca/issues/47036) and [#41211](https://github.com/stablyai/orca/issues/41211), open; PR [#75344](https://github.com/stablyai/orca/pull/75344), open, without links to comments and messages; PRs by others, open: [#41212](https://github.com/stablyai/orca/pull/41212) covers GitHub and GitLab, [#72557](https://github.com/stablyai/orca/pull/72557) chat links |
-| An agent's permission prompt, plan or question in a chat is answered from a person's window: Orca's own, a paired desktop or phone, or the browser page. Calls from programs get a message, and the prompt stays open. A paired app without this patch answers as before ([details](#who-answers-a-prompt)). | Both | [0019](patches/0019-feat-native-chat-answering-a-prompt-requires-a-perso.patch) | PRLINK | None |
+| An agent's permission prompt, plan or question in a chat is answered from a person's window: Orca's own, a paired desktop or phone, or the browser page. Calls from programs get a message, and the prompt stays open. A paired app without this patch answers as before ([details](#who-answers-a-prompt)). | Both | [0019](patches/0019-feat-native-chat-answering-a-prompt-requires-a-perso.patch) | [#41](https://github.com/michalchmura/orca/pull/41) | None |
+| `orca agent read --json` shows what an open prompt in a chat asks: its message, the command or plan, the questions and the choices ([details](#what-an-open-prompt-asks)). It cannot answer. | Both | [0020](patches/0020-feat-agent-show-an-open-prompt-s-text-and-choices-in.patch) | [#42](https://github.com/michalchmura/orca/pull/42) | None |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 
@@ -414,6 +415,31 @@ it with `orca orchestration approve` only when the owner turned that on in Setti
 Connected chat apps such as Slack pass on a person's answer.
 
 A Mac needs the patch only for chats that run on the Mac itself. For a server's chats, the server needs it.
+
+## What an open prompt asks
+
+Patch 0020. While an approval or question is open (`pending: true`), its entry in `orca agent read
+--json` has a `prompt`. The fields from before keep their meaning. The server that runs the chat needs the
+patch; without it, `prompt` is missing.
+
+| Field of `prompt` | What it says |
+| --- | --- |
+| `title`, `tool` | The card's heading and the tool, for approvals |
+| `description` | The request's own message, such as an MCP server's, or what the agent says the command does |
+| `reason`, `path` | Why it needs an answer, and the path that needs access |
+| `detail` | The command or other tool input; JSON when the tool takes several fields |
+| `plan`, `url` | The plan to approve, or the page to open |
+| `options` | An approval's choices: `label`, and where known `description`, `preview` and `intent` (`allow_once`, `allow_always`, `reject_once`, `reject_always`) |
+| `questions` | A question prompt's questions: `question`, `header`, `multiSelect`, `freeText` when typed text is taken too, and `options` as above |
+| `shortened` | `true` when a text was cut. It then ends in `…`. One text has at most 16,000 characters, one prompt 64,000. |
+
+It is for showing only: it has no ids of the choices, and [a person answers](#who-answers-a-prompt).
+
+Orca's own dispatch tokens (`dcap_...`) are masked in all these texts and in the entry's `text`, as in
+worker approvals. Nothing else is: an API key, password or private address in a command or plan is shown as
+it is. The same people and programs can read it as before, and they could already read the whole chat.
+
+Terminal agents have no `prompt`, because Orca reads their transcript file.
 
 ## Sending files to a bot
 
