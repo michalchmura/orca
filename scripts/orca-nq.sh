@@ -18,7 +18,7 @@ DATA="$HOME/Library/Application Support/orca"
 LABEL=com.michalchmura.orca-nq
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/orca-nq.log"
-CHECK_SECONDS=1800
+CHECK_SECONDS="${ORCA_NQ_CHECK_SECONDS:-1800}"
 WORK=""
 
 usage() {
@@ -51,11 +51,41 @@ installed_version() { bundle_version "$APP"; }
 is_nq() { case "$1" in *+nq.*) return 0 ;; *) return 1 ;; esac; }
 fetch() { /usr/bin/curl -fsSL --retry 3 --connect-timeout 20 "$@"; }
 
-# Newest nq release that carries this Mac's app. The server release is published first, so the
+# One run at a time for everything that can replace the app. macOS has no flock command, but a flock
+# that perl takes on this shell's own file descriptor lasts until the shell ends, however it ends.
+lock() {
+  exec 9>>"$NQ_HOME/lock"
+  /usr/bin/perl -MFcntl=:flock -e '
+    open(my $lock, ">>&=9") or exit 1;
+    flock($lock, LOCK_EX | LOCK_NB) or exit 1;
+    truncate($lock, 0);
+    syswrite($lock, "@ARGV") or exit 1' "$$" "$1"
+}
+
+# A command given by a person goes before a background run that downloads or waits for Orca to quit.
+take_over() {
+  local holder pid child tries=0
+  until lock "$1"; do
+    holder=$(cat "$NQ_HOME/lock")
+    pid=${holder%% *}
+    if [ -n "$holder" ] && [ "${holder#* }" != background ]; then
+      die "another orca-nq command is running (process $pid); finish it or stop it with Ctrl-C first"
+    fi
+    if [ "$tries" = 0 ]; then say "Stopping the background updater; this command does its work..."; fi
+    tries=$((tries + 1))
+    if [ "$tries" -gt 60 ]; then die "the background updater (process $pid) did not stop; run this again in a minute"; fi
+    # bash acts on a signal only after the program it waits for, so that one is stopped too. Both
+    # ignore this while they replace the app.
+    for child in "$pid" $(/usr/bin/pgrep -P "$pid" 2>/dev/null || true); do kill "$child" 2>/dev/null || true; done
+    sleep 1
+  done
+}
+
+# Newest nq release that carries this Mac's app, or $1 when none is newer than that. The server release is published first, so the
 # newest release can lack it for a while. Plain github.com pages: the API allows 60 calls an hour
 # per address without a login.
 latest_tag() {
-  local best='' tag tags
+  local best=${1:-} tag tags
   fetch "https://github.com/$REPO/releases.atom" -o "$WORK/releases.atom" || die "could not read the release list from GitHub"
   tags=$(grep -Eo 'releases/tag/v[0-9]+\.[0-9]+\.[0-9]+-nq\.[0-9]+"' "$WORK/releases.atom" | sed -E 's#.*/##; s/"$//' | sort -u || true)
   for tag in $tags; do
@@ -130,9 +160,18 @@ unpack() {
 }
 
 # Call only while the app is closed. The old app is deleted only after the new one is in place.
+# swap_in <version> fails with 3 when a newer app is there by now; without a version it replaces any.
 swap_in() {
+  local there
   stop_official_installer
   rm -rf "$WORK/old"
+  # A stop between the two moves would leave no app.
+  trap '' INT TERM HUP
+  there=$(installed_version)
+  if [ -n "${1:-}" ] && newer "$there" "$1"; then
+    say "Orca $there is there now, so $1 was not installed."
+    return 3
+  fi
   if [ -e "$APP" ] && ! mv "$APP" "$WORK/old"; then
     die "macOS did not let this replace $APP. Allow it under System Settings > Privacy & Security > App Management (Terminal, or bash for the background updater), then run ~/.orca-nq/orca-nq update"
   fi
@@ -140,6 +179,7 @@ swap_in() {
     if [ -e "$WORK/old" ]; then mv "$WORK/old" "$APP"; fi
     die "could not move the new app to $APP; the old one is back"
   fi
+  trap 'exit 1' INT TERM HUP
 }
 
 # APFS clones: instant, and no extra space until files change.
@@ -218,7 +258,8 @@ cmd_install() {
   wait_for_quit
   before=$(installed_version)
   if ! is_nq "$before"; then back_up_data; fi
-  swap_in
+  # A chosen tag may be older, and an official app makes way for the newest nq build.
+  if [ -z "$pinned" ] && is_nq "$before"; then swap_in "$(tag_version "$tag")"; else swap_in; fi
   refresh_script
   if [ -n "$pinned" ]; then auto_off; else auto_on; fi
   say "Installed Orca $(installed_version)${before:+ (was $before)}."
@@ -239,7 +280,7 @@ cmd_update() {
   fi
   download_nq "$tag"
   wait_for_quit
-  swap_in
+  swap_in "$version"
   refresh_script
   say "Updated Orca $current to $version."
   say "Choose Always Allow when macOS asks about \"orca Safe Storage\"."
@@ -248,7 +289,7 @@ cmd_update() {
 
 # The LaunchAgent's run: download in the background, replace the app only while it is closed.
 cmd_background() {
-  local current tag version waited=0
+  local current tag version next checked result=0
   current=$(installed_version)
   # The owner went back to the official app, or removed it: leave it alone.
   is_nq "$current" || return 0
@@ -257,21 +298,29 @@ cmd_background() {
   if [ -z "$tag" ] || ! newer "$version" "$current"; then return 0; fi
   say "$(date '+%Y-%m-%d %H:%M:%S') $current -> $version"
   download_nq "$tag"
-  if app_running; then
+  checked=$(date +%s)
+  while app_running; do
     if [ "$(cat "$NQ_HOME/notified" 2>/dev/null || true)" != "$version" ]; then
       notify "Orca $version is ready. It installs the next time you quit Orca."
       printf '%s' "$version" >"$NQ_HOME/notified"
     fi
-    # Stop in time for a still newer release; the next run downloads again.
-    while app_running; do
-      if [ "$waited" -ge 21600 ]; then return 0; fi
-      sleep 5
-      waited=$((waited + 5))
-    done
-  fi
-  # A command run by hand may have changed the app meanwhile.
+    sleep 5
+    if [ "$(($(date +%s) - checked))" -lt "$CHECK_SECONDS" ]; then continue; fi
+    # One request, unless there is a newer release. This can go on for days: the touch keeps other
+    # runs from clearing the download away as a leftover.
+    checked=$(date +%s)
+    touch "$WORK"
+    next=$(latest_tag "$tag") || continue
+    if [ "$next" = "$tag" ]; then continue; fi
+    download_nq "$next"
+    tag=$next
+    version=$(tag_version "$tag")
+  done
+  # The app may have been replaced by hand meanwhile.
   if [ "$(installed_version)" != "$current" ]; then return 0; fi
-  if ! (swap_in); then
+  (swap_in "$version") || result=$?
+  if [ "$result" = 3 ]; then return 0; fi
+  if [ "$result" != 0 ]; then
     notify "Orca $version could not be installed. Run ~/.orca-nq/orca-nq update in Terminal."
     return 1
   fi
@@ -324,6 +373,11 @@ main() {
   WORK=$(mktemp -d "$NQ_HOME/work.XXXXXX")
   trap cleanup EXIT
   trap 'exit 1' INT TERM HUP
+  case "$command" in
+    install | update | official) take_over "$command" ;;
+    # Another run is at work already.
+    background) lock background || return 0 ;;
+  esac
   case "$command" in
     install) cmd_install "$@" ;;
     update) cmd_update ;;
