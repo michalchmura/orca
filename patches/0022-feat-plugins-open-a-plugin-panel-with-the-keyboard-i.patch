@@ -1,0 +1,201 @@
+From 2f58b8f45038e2d1b8340d760428b279388fb5ef Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 21:35:52 +0000
+Subject: [PATCH] feat(plugins): open a plugin panel with the keyboard in it
+
+`orca plugin open --panel <id> --focus` gives the panel's frame the keyboard
+inside the window, so a plugin command can open its view ready to type. A frame
+cannot take it by itself: script focus inside a <webview> guest leaves the
+keys with the window.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cli/plugins/view/plugin-view.ts               |  5 +++++
+ src/cli/specs/plugin-view.ts                      |  7 ++++---
+ src/main/plugins/view/plugin-view-desktop.ts      |  5 +++--
+ .../plugins/view/plugin-view-panel-settle.ts      | 15 +++++++++++++++
+ .../plugins/view/plugin-view-request-handler.ts   |  7 +++++++
+ src/shared/plugins/view/plugin-view-protocol.ts   |  9 ++++++++-
+ src/shared/rpc-contract/plugins/plugins-params.ts |  7 ++++++-
+ 7 files changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/src/cli/plugins/view/plugin-view.ts b/src/cli/plugins/view/plugin-view.ts
+index f83a60d9336..8805487a90f 100644
+--- a/src/cli/plugins/view/plugin-view.ts
++++ b/src/cli/plugins/view/plugin-view.ts
+@@ -248,9 +248,14 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
+     if (panelId !== undefined && editor !== undefined) {
+       throw new RuntimeClientError('invalid_argument', 'Pass --panel or --editor, not both.')
+     }
++    const focus = ctx.flags.has('focus')
++    if (focus && editor !== undefined) {
++      throw new RuntimeClientError('invalid_argument', '--focus is for a panel, not --editor.')
++    }
+     const result = await callPlugins<PluginOpenReply>(ctx, 'plugins.open', {
+       pluginKey,
+       ...(panelId === undefined ? {} : { panelId }),
++      ...(focus ? { focus } : {}),
+       ...(editor === undefined ? {} : { filePath: resolveHostPluginPath(ctx, editor) })
+     })
+     printPluginResult(ctx, result, formatPluginOpenReply(result))
+diff --git a/src/cli/specs/plugin-view.ts b/src/cli/specs/plugin-view.ts
+index 842c53f8856..d329489ddb2 100644
+--- a/src/cli/specs/plugin-view.ts
++++ b/src/cli/specs/plugin-view.ts
+@@ -6,12 +6,12 @@ export const PLUGIN_VIEW_COMMAND_SPECS: CommandSpec[] = [
+   {
+     path: ['plugin', 'open'],
+     summary: "Show a plugin's panel in Orca's right sidebar, or open a file in its editor",
+-    usage: 'orca plugin open <plugin-key> [--panel <id> | --editor <file>] [--json]',
+-    allowedFlags: [...GLOBAL_FLAGS, 'plugin', 'panel', 'editor'],
++    usage: 'orca plugin open <plugin-key> [--panel <id> [--focus] | --editor <file>] [--json]',
++    allowedFlags: [...GLOBAL_FLAGS, 'plugin', 'panel', 'editor', 'focus'],
+     positionalArgs: ['plugin'],
+     notes: [
+       "Without --panel it shows the plugin's first panel, opening the right sidebar if it is closed. --editor opens the file in the plugin's first custom editor that takes it, in the workspace that holds the file (its real path counts, so /tmp and /private/tmp match); when none does, Orca opens the file's folder as a folder workspace and opens it there.",
+-      'Changes only what Orca shows: it never brings the window forward or takes focus. It leaves Settings for the workspace behind it; for a panel, other full-page views and a window with no workspace fail with no_workspace.',
++      'Changes only what Orca shows: it never brings the window forward or takes focus. --focus moves the keyboard into the panel inside the window, for a plugin command the person just ran; the window still stays where it is. It leaves Settings for the workspace behind it; for a panel, other full-page views and a window with no workspace fail with no_workspace.',
+       'The plugin must be running or idle (approved and enabled); a pending plugin fails and says how to approve it.',
+       'Desktop app only: a server with no window (`orca serve`) refuses it. With --environment, --editor takes an absolute path on that host.',
+       'Use it to show your user the panel you just built; `orca plugin shot` captures it for you.'
+@@ -19,6 +19,7 @@ export const PLUGIN_VIEW_COMMAND_SPECS: CommandSpec[] = [
+     examples: [
+       'orca plugin open acme.todos',
+       'orca plugin open acme.todos --panel stats',
++      'orca plugin open acme.todos --panel stats --focus',
+       'orca plugin open acme.notes --editor ./docs/plan.notes'
+     ]
+   },
+diff --git a/src/main/plugins/view/plugin-view-desktop.ts b/src/main/plugins/view/plugin-view-desktop.ts
+index 244c86763ed..ac6e3ab48d6 100644
+--- a/src/main/plugins/view/plugin-view-desktop.ts
++++ b/src/main/plugins/view/plugin-view-desktop.ts
+@@ -93,6 +93,7 @@ export type PluginViewDesktop = {
+     pluginKey: string
+     panelId?: string
+     filePath?: string
++    focus?: boolean
+   }): Promise<PluginViewOpenResult>
+   shot(params: {
+     pluginKey: string
+@@ -160,7 +161,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
+   }
+ 
+   return {
+-    open: async ({ pluginKey, panelId, filePath }) => {
++    open: async ({ pluginKey, panelId, filePath, focus }) => {
+       if (filePath !== undefined) {
+         const editor = await resolvePluginViewEditor(deps.source, pluginKey, filePath)
+         const target = await pluginEditorFileTarget(filePath)
+@@ -190,7 +191,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
+       const panel = await resolvePluginViewPanel(deps.source, pluginKey, panelId)
+       const reply = await requestPluginViewFromRenderer(
+         requireContents(),
+-        { kind: 'open-panel', pluginKey, panelId: panel.panelId },
++        { kind: 'open-panel', pluginKey, panelId: panel.panelId, ...(focus ? { focus } : {}) },
+         OPEN_TIMEOUT_MS
+       )
+       const error = failed(reply)
+diff --git a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
+index e04ac5c3bdf..c0cbf04d99d 100644
+--- a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
++++ b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
+@@ -64,6 +64,21 @@ export function measurePluginPanelSurface(
+   return width > 0 && height > 0 ? { x, y, width, height } : null
+ }
+ 
++/** `plugin open --focus`: the shown panel's guest takes the keyboard once it is laid out. */
++export function focusPluginPanelGuest(tabKey: string, timeoutMs = 3_000): void {
++  const giveUpAt = performance.now() + timeoutMs
++  const attempt = (): void => {
++    const surface = document.querySelector(`[data-plugin-panel-surface="${CSS.escape(tabKey)}"]`)
++    const guest = surface?.querySelector<HTMLElement>('webview')
++    if (guest) {
++      guest.focus()
++    } else if (performance.now() < giveUpAt) {
++      setTimeout(attempt, 50)
++    }
++  }
++  attempt()
++}
++
+ /** An html panel's guest `<webview>` rect in CSS pixels, so main can capture the guest itself. */
+ export function measurePluginPanelGuest(
+   tabKey: string
+diff --git a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
+index 751c2c26692..7b5fdc4e52d 100644
+--- a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
++++ b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
+@@ -22,6 +22,7 @@ import {
+ } from '@/store/plugins/file-editors/plugin-custom-editors'
+ import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
+ import {
++  focusPluginPanelGuest,
+   measurePluginPanelGuest,
+   measurePluginPanelSurface,
+   nextPaintedFrames,
+@@ -102,6 +103,9 @@ async function openPanel(
+   }
+   const page = openPluginPageView(request, tabKey, capturePanel)
+   if (page) {
++    if (request.focus) {
++      focusPluginPanelGuest(tabKey)
++    }
+     return page
+   }
+   if (capture?.ifShown) {
+@@ -118,6 +122,9 @@ async function openPanel(
+   const state = useAppStore.getState()
+   state.setRightSidebarTab(tabKey)
+   state.setRightSidebarOpen(true)
++  if (request.focus) {
++    focusPluginPanelGuest(tabKey)
++  }
+   if (!capture) {
+     return { requestId, ok: true }
+   }
+diff --git a/src/shared/plugins/view/plugin-view-protocol.ts b/src/shared/plugins/view/plugin-view-protocol.ts
+index 04c696f09f4..5cfddcf79cc 100644
+--- a/src/shared/plugins/view/plugin-view-protocol.ts
++++ b/src/shared/plugins/view/plugin-view-protocol.ts
+@@ -57,7 +57,14 @@ export type PluginViewEditorCapture = {
+ }
+ 
+ export type PluginViewRequestBody =
+-  | { kind: 'open-panel'; pluginKey: string; panelId: string; capture?: PluginViewCapture }
++  | {
++      kind: 'open-panel'
++      pluginKey: string
++      panelId: string
++      capture?: PluginViewCapture
++      /** `plugin open --focus`: the panel's frame takes the keyboard inside the window. */
++      focus?: true
++    }
+   | {
+       kind: 'open-editor'
+       pluginKey: string
+diff --git a/src/shared/rpc-contract/plugins/plugins-params.ts b/src/shared/rpc-contract/plugins/plugins-params.ts
+index 5841ff30b87..930dbdd9130 100644
+--- a/src/shared/rpc-contract/plugins/plugins-params.ts
++++ b/src/shared/rpc-contract/plugins/plugins-params.ts
+@@ -144,11 +144,16 @@ export const PluginOpenParams = lazyZodSchema(() =>
+       pluginKey: pluginKeyParam,
+       panelId: contributionIdParam.optional(),
+       /** Absolute path on the host. */
+-      filePath: devFolderPathParam.optional()
++      filePath: devFolderPathParam.optional(),
++      /** The panel's frame takes the keyboard; older hosts strip it and only show the panel. */
++      focus: z.boolean().optional()
+     })
+     .refine((params) => params.panelId === undefined || params.filePath === undefined, {
+       message: 'pass at most one of panelId or filePath'
+     })
++    .refine((params) => !params.focus || params.filePath === undefined, {
++      message: 'focus is for a panel, not a file'
++    })
+ )
+ 
+ export const PLUGIN_SHOT_MIN_WIDTH = 160
+-- 
+2.43.0
+

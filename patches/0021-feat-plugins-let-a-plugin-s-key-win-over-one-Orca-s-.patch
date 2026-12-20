@@ -1,0 +1,270 @@
+From 27feb92254b743385f57e4dcf208d6b7595d9170 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 21:35:47 +0000
+Subject: [PATCH] feat(plugins): let a plugin's key win over one Orca's main
+ process takes
+
+A plugin chord equal to a main-routed built-in (Cmd+N, Cmd+K, ...) never ran:
+main took the key before the renderer, where plugin chords already beat
+built-in defaults. Main now replays such a key to the renderer, from the window
+and from a focused page or plugin frame.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../browser-guest-shortcut-dispatch.ts        | 28 +++++----
+ .../plugins/commands/plugin-chord-claims.ts   | 52 +++++++++++++++++
+ .../plugin-content-pack-registry.ts           |  3 +
+ .../main-window-shortcut-routing.test.ts      | 57 +++++++++++++++++++
+ .../main-window-shortcut-routing.ts           | 10 ++++
+ .../browser-page-command-target.ts            |  5 ++
+ 6 files changed, 143 insertions(+), 12 deletions(-)
+ create mode 100644 src/main/plugins/commands/plugin-chord-claims.ts
+
+diff --git a/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts b/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
+index 45838f1b3a0..7e787511f3a 100644
+--- a/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
++++ b/src/main/browser/guest-lifecycle/input/shortcuts/browser-guest-shortcut-dispatch.ts
+@@ -8,7 +8,8 @@ import type { KeybindingOverrides } from '../../../../../shared/keybindings/type
+ import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../shared/workspace/identity/floating-workspace-id'
+ import type { BrowserPageZoomDirection } from '../../../../../shared/browser/site-settings/browser-page-zoom'
+ import type { BrowserFindTarget } from '../../../../../shared/browser/guest-lifecycle/browser-find-source'
+-import type { BrowserPageTabShortcut } from '../../../../../shared/browser/guest-lifecycle/browser-page-command-target'
++import { replayableShortcut } from '../../../../../shared/browser/guest-lifecycle/browser-page-command-target'
++import { pluginClaimsChord } from '../../../../plugins/commands/plugin-chord-claims'
+ import type { ResolveRenderer } from '../../browser-guest-renderer-target'
+ import {
+   matchesGuestTabShortcut,
+@@ -87,6 +88,19 @@ export function forwardGuestShortcutInput(
+       const renderer = resolveRenderer(browserTabId)
+       return renderer !== null && isLocalRenderer?.(renderer) === true
+     })()
++  // Why: Orca takes this chord from the page anyway, and a plugin bound to it wins as in Orca's own UI.
++  const pluginClaims =
++    action !== null &&
++    !mayBeAltGraph &&
++    !textInputOwnsComposition(input) &&
++    pluginClaimsChord(input, process.platform, keybindings, { context: 'app' })
++  if (pluginClaims) {
++    event.preventDefault()
++    if (!input.isAutoRepeat) {
++      resolveRenderer(browserTabId)?.send('ui:browserPageTabShortcut', replayableShortcut(input))
++    }
++    return true
++  }
+   if (action?.type === 'zoom') {
+     if (!page && !ctx.ownsPageZoom) {
+       // Why: a plugin frame has no page zoom; Orca zooms what it would with focus outside a pane.
+@@ -262,17 +276,7 @@ export function forwardGuestShortcutInput(
+     matchesGuestReboundWorktreeChord(input, process.platform, keybindings)
+   ) {
+     // Why: replay into the renderer's own shortcut owners so a page answers these chords exactly as the rest of Orca does.
+-    const { key, code, alt, meta, control, shift, doubleTapModifier } = input
+-    const shortcut: BrowserPageTabShortcut = {
+-      key,
+-      code,
+-      alt,
+-      meta,
+-      control,
+-      shift,
+-      doubleTapModifier
+-    }
+-    renderer.send('ui:browserPageTabShortcut', shortcut)
++    renderer.send('ui:browserPageTabShortcut', replayableShortcut(input))
+   } else {
+     return false
+   }
+diff --git a/src/main/plugins/commands/plugin-chord-claims.ts b/src/main/plugins/commands/plugin-chord-claims.ts
+new file mode 100644
+index 00000000000..04274d67f1b
+--- /dev/null
++++ b/src/main/plugins/commands/plugin-chord-claims.ts
+@@ -0,0 +1,52 @@
++import {
++  getEffectiveKeybindingsForDefinition,
++  keybindingIsActiveInContext
++} from '../../../shared/keybindings/effective'
++import { keybindingMatchesInput } from '../../../shared/keybindings/matching'
++import type {
++  KeybindingInput,
++  KeybindingMatchOptions,
++  KeybindingOverrides
++} from '../../../shared/keybindings/types'
++import { pluginCommandKeybindingActionId } from '../../../shared/plugins/contributions/plugin-command-actions'
++import type { PluginCommandRegistration } from './plugin-command-registry'
++
++let readCommands: () => readonly PluginCommandRegistration[] = () => []
++
++export function setPluginChordCommands(read: () => readonly PluginCommandRegistration[]): void {
++  readCommands = read
++}
++
++/**
++ * Whether an approved plugin command is bound to this chord. Main routes some of Orca's own chords
++ * (Cmd+N, Cmd+K…) before the renderer sees them; on a match it replays the key there instead, where
++ * plugin chords already beat built-in defaults.
++ */
++export function pluginClaimsChord(
++  input: KeybindingInput,
++  platform: NodeJS.Platform,
++  overrides: KeybindingOverrides | undefined,
++  options: KeybindingMatchOptions
++): boolean {
++  return readCommands().some((command) => {
++    // Why: main does not know the active workspace, so only global commands are sure to run there.
++    if (command.context !== 'global') {
++      return false
++    }
++    const defaults = command.keybindings.map((keybinding) => keybinding.key)
++    const definition = {
++      id: pluginCommandKeybindingActionId(command.pluginKey, command.id),
++      title: command.title,
++      group: 'Plugins',
++      scope: 'global' as const,
++      searchKeywords: [],
++      defaultBindings: { darwin: defaults, linux: defaults, win32: defaults }
++    }
++    return (
++      keybindingIsActiveInContext(definition, options) &&
++      getEffectiveKeybindingsForDefinition(definition, platform, overrides).some((binding) =>
++        keybindingMatchesInput(binding, input, platform)
++      )
++    )
++  })
++}
+diff --git a/src/main/plugins/contributions/plugin-content-pack-registry.ts b/src/main/plugins/contributions/plugin-content-pack-registry.ts
+index 5991ffc09d4..95b2098ad73 100644
+--- a/src/main/plugins/contributions/plugin-content-pack-registry.ts
++++ b/src/main/plugins/contributions/plugin-content-pack-registry.ts
+@@ -13,6 +13,7 @@ import {
+ } from './plugin-theme-registries'
+ import { PluginVmRecipeRegistry } from './plugin-vm-recipe-registry'
+ import { PluginCommandRegistry } from '../commands/plugin-command-registry'
++import { setPluginChordCommands } from '../commands/plugin-chord-claims'
+ import { settleAllOrThrowFirst } from '../../../shared/concurrency/map-with-concurrency'
+ import { verifyDeclarativePluginContent } from '../artifacts/plugin-declarative-content-integrity'
+ import type { KeybindingOverrides } from '../../../shared/keybindings/types'
+@@ -57,6 +58,8 @@ export class PluginContentPackRegistry {
+     this.syntaxes = new PluginSyntaxRegistry(contentVerifier)
+     this.vmRecipes = new PluginVmRecipeRegistry()
+     this.commands = new PluginCommandRegistry()
++    // Why: the window's key routing reads the commands of the app's one registry.
++    setPluginChordCommands(() => this.commands.list())
+   }
+ 
+   async reconcile(
+diff --git a/src/main/window/main-window/main-window-shortcut-routing.test.ts b/src/main/window/main-window/main-window-shortcut-routing.test.ts
+index 7a3dbc6c983..2525069d63b 100644
+--- a/src/main/window/main-window/main-window-shortcut-routing.test.ts
++++ b/src/main/window/main-window/main-window-shortcut-routing.test.ts
+@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron'
+ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+ import type { MainWindowFocusLifecycle } from './main-window-focus-lifecycle'
+ import { installMainWindowShortcutRouting } from './main-window-shortcut-routing'
++import { setPluginChordCommands } from '../../plugins/commands/plugin-chord-claims'
+ 
+ vi.mock('electron', async () => {
+   const { EventEmitter } = await import('node:events')
+@@ -57,3 +58,59 @@ it('still opens the palette on Ctrl+K outside a Markdown editor', () => {
+   expect(preventDefault).toHaveBeenCalled()
+   expect(send).toHaveBeenCalledWith('ui:toggleWorktreePalette')
+ })
++
++function pressCtrlN(commands: Parameters<typeof setPluginChordCommands>[0]) {
++  setPluginChordCommands(commands)
++  const mainWindow = new BrowserWindow()
++  const focus: MainWindowFocusLifecycle = {
++    dispose: () => {},
++    isFloatingPanelFocused: () => false,
++    isFloatingTerminalInputFocused: () => false,
++    isMarkdownEditorFocused: () => false,
++    isRendererProcessGone: () => false,
++    isShortcutRecorderFocused: () => false,
++    isTerminalInputFocused: () => false,
++    notifySystemResume: () => {}
++  }
++  installMainWindowShortcutRouting({ focus, mainWindow, nativeSettings: null })
++  mainWindow.webContents.emit(
++    'before-input-event',
++    { preventDefault: vi.fn() },
++    {
++      type: 'keyDown',
++      key: 'n',
++      code: 'KeyN',
++      control: true,
++      meta: false,
++      alt: false,
++      shift: false
++    }
++  )
++  setPluginChordCommands(() => [])
++  return vi.mocked(mainWindow.webContents.send)
++}
++
++const newTask = (context: 'global' | 'workspace') => () => [
++  {
++    pluginKey: 'local.bot-fleet',
++    id: 'bot-fleet.newTask',
++    title: 'New task',
++    context,
++    handler: { type: 'worker' as const },
++    keybindings: [{ key: 'Mod+N', when: context }]
++  }
++]
++
++it('hands a main-routed chord a plugin is bound to back to the renderer', () => {
++  const send = pressCtrlN(newTask('global'))
++  expect(send).toHaveBeenCalledWith(
++    'ui:browserPageTabShortcut',
++    expect.objectContaining({ key: 'n', code: 'KeyN', control: true })
++  )
++  expect(send).not.toHaveBeenCalledWith('ui:openNewWorkspace')
++})
++
++it('keeps the built-in when no global plugin command has the chord', () => {
++  expect(pressCtrlN(() => [])).toHaveBeenCalledWith('ui:openNewWorkspace')
++  expect(pressCtrlN(newTask('workspace'))).toHaveBeenCalledWith('ui:openNewWorkspace')
++})
+diff --git a/src/main/window/main-window/main-window-shortcut-routing.ts b/src/main/window/main-window/main-window-shortcut-routing.ts
+index 480cc70fa51..fe6bc008d99 100644
+--- a/src/main/window/main-window/main-window-shortcut-routing.ts
++++ b/src/main/window/main-window/main-window-shortcut-routing.ts
+@@ -27,6 +27,8 @@ import {
+   type TextShortcutInput
+ } from '../../../shared/keybindings/text-input-shortcut-policy'
+ import { resolveWindowShortcutDispatch } from '../../../shared/keybindings/window-shortcut-dispatch'
++import { pluginClaimsChord } from '../../plugins/commands/plugin-chord-claims'
++import { replayableShortcut } from '../../../shared/browser/guest-lifecycle/browser-page-command-target'
+ 
+ export function installMainWindowShortcutRouting(args: {
+   focus: MainWindowFocusLifecycle
+@@ -206,6 +208,14 @@ export function installMainWindowShortcutRouting(args: {
+       return
+     }
+ 
++    if (pluginClaimsChord(input, process.platform, keybindings, terminalShortcutContext)) {
++      event.preventDefault()
++      if (!input.isAutoRepeat) {
++        mainWindow.webContents.send('ui:browserPageTabShortcut', replayableShortcut(input))
++      }
++      return
++    }
++
+     dispatchResolvedWindowShortcutAction(event, action, {
+       isAutoRepeat: Boolean(input.isAutoRepeat),
+       focusedShortcutContext: terminalShortcutContext,
+diff --git a/src/shared/browser/guest-lifecycle/browser-page-command-target.ts b/src/shared/browser/guest-lifecycle/browser-page-command-target.ts
+index 691531ed65c..1054affcd52 100644
+--- a/src/shared/browser/guest-lifecycle/browser-page-command-target.ts
++++ b/src/shared/browser/guest-lifecycle/browser-page-command-target.ts
+@@ -14,3 +14,8 @@ export type BrowserPageTabShortcut = Pick<
+   WindowShortcutInput,
+   'key' | 'code' | 'alt' | 'meta' | 'control' | 'shift' | 'doubleTapModifier'
+ >
++
++export function replayableShortcut(input: BrowserPageTabShortcut): BrowserPageTabShortcut {
++  const { key, code, alt, meta, control, shift, doubleTapModifier } = input
++  return { key, code, alt, meta, control, shift, doubleTapModifier }
++}
+-- 
+2.43.0
+
