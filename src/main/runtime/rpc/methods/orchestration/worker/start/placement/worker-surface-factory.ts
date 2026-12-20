@@ -65,6 +65,7 @@ export function workerSurfaceFactory(
       }
     },
     createTerminalAgent: async ({ worktreeId }) => {
+      args.runtime.botClaudeAccounts.refuseTerminalWorker(args.dispatchId, agent)
       recordSurfaceStage(worktreeId)
       const dispatch = args.db.getDispatchContextById(args.dispatchId)
       const terminal = await createExistingWorktreeWorkerTerminal({

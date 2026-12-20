@@ -20,6 +20,8 @@ export type StructuredClaudeAccountHomeDeps = {
   wslDistro: string | null
   /** `identity` names the selected account before its folder exists; the default checks availability. */
   purpose?: 'identity'
+  /** The chat's router (`claudeRouterFor`); absent reads the host selection. */
+  router?: ReturnType<typeof getClaudeProfileRouter>
   getClaudeConfigDirectory: (
     target: { runtime: 'host' } | { runtime: 'wsl'; wslDistro: string }
   ) => string | null | undefined
@@ -29,12 +31,16 @@ export async function resolveStructuredClaudeAccountHomePath(
   deps: StructuredClaudeAccountHomeDeps
 ): Promise<string> {
   // Why only an account: System default keeps the launch-env and configured homes below.
-  const router = deps.wslDistro ? undefined : getClaudeProfileRouter()
+  const router = deps.wslDistro ? undefined : (deps.router ?? getClaudeProfileRouter())
   const accountHome = router
     ? await claudeRoutedHomeAsync(router, deps.purpose === 'identity' ? 'identity' : 'checked')
     : null
   if (accountHome) {
     return accountHome
+  }
+  if (router?.pin !== undefined) {
+    // An env override may name another account's folder.
+    return router.systemDefaultHome()
   }
   return (
     deps.launchEnv.CLAUDE_CONFIG_DIR?.trim() ||

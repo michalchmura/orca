@@ -1,3 +1,4 @@
+import { hasClaudePin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import type { AgentPaneRestarts, RunningAgentPanes } from './running-agent-panes'
 import type { RuntimeStore } from '../../construction/runtime-store-contract'
 import { isRemoteRuntimePtyId } from '../../../../shared/remote-runtime/remote-runtime-pty-id'
@@ -206,7 +207,8 @@ export class ClaudeRunningPaneMoves {
   }
 
   paneOf(pty: RuntimePtyWorktreeRecord): ClaudePane | null {
-    const recorded = this.panes.paneKeyOf(pty)
+    // A switch of the host's account never restarts a pane on its bot's own.
+    const recorded = hasClaudePin(pty.worktreeId) ? null : this.panes.paneKeyOf(pty)
     // SSH relay, other servers' and WSL terminals keep their own logins.
     if (pty.connectionId !== null || isRemoteRuntimePtyId(pty.ptyId) || pty.isWsl || !recorded) {
       return null
