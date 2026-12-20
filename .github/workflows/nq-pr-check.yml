@@ -1,9 +1,10 @@
 name: nq pr-check
 
 # Fast gate for nq/automation: lint the workflows and scripts, run scripts/*.test.mjs (about 30
-# seconds), and prove patches/ still applies (git am --3way, as the sync does) on upstream main and on
-# the latest upstream release. No build. patches/mac/ must apply on the release; on main it only
-# warns, since it never blocks the server.
+# seconds), prove patches/ still applies (git am --3way, as the sync does) on upstream main and on
+# the latest upstream release, and run upstream's census of what a shared bot's teammates may call on
+# the patched release. No build. patches/mac/ must apply on the release; on main it only warns, since
+# it never blocks the server.
 on:
   pull_request:
     branches: [nq/automation]
@@ -86,3 +87,18 @@ jobs:
             fi
           done
           exit "$failed"
+      # src/ is now the latest upstream release with every patch on it.
+      - uses: ./src/.github/actions/setup-pnpm
+        with:
+          package-json-file: src/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: src/package.json
+          package-manager-cache: false
+      - name: Teammate rules (every RPC method a patch adds is classified)
+        working-directory: src
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm rebuild bun
+          pnpm test src/main/bots/team-share/teammate-rules.test.ts --maxWorkers=2
