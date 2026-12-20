@@ -33,6 +33,9 @@ The fork also adds these, which are not patches:
   app and attaches it to each release ([details](#how-it-is-built)).
 - **Mac updater script**: [`orca-nq.sh`](scripts/orca-nq.sh) installs the Mac app, keeps it up to date
   and can go back to the official one ([details](#install-update-go-back)).
+- **Server updater script**: [`orca-nq-server.sh`](scripts/orca-nq-server.sh) keeps a headless Linux
+  server on the newest fork release by itself
+  ([details](#servers-follow-new-releases-by-themselves)).
 
 ## Branches
 
@@ -51,7 +54,8 @@ registers, and cancels their runs. It leaves the fork's own workflows alone: tho
 
 `.github/workflows/nq-pr-check.yml` runs on every PR into `nq/automation` and on every push to it.
 Its one job, `pr-check`, takes about a minute and builds nothing. It runs actionlint (with
-shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, shellcheck on `scripts/*.sh`, and
+shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, shellcheck on `scripts/*.sh`, the
+tests in `scripts/*.test.mjs` (the server updater, against a fake GitHub and a stubbed systemd), and
 `git am --3way` of `patches/*.patch`, then `patches/mac/*.patch`, on upstream `main` and on the latest
 upstream release. A patch that does not apply fails the check, except that `patches/mac/` only warns
 on `main`. Branch protection on `nq/automation` requires a PR and a passing `pr-check`.
@@ -333,24 +337,62 @@ up the headless `orca-server` tarball from `github.com/stablyai/orca` as a syste
 `~/.local/share/orca-server/releases/<v>`, a `current` symlink, `orca-server.service`, and
 `orca-update.timer` running `nq orca update` hourly. The Mac pairs with it. `orca status` reports
 `installMode: unsupported-headless-serve`, so neither orcad nor the desktop updates it. Only
-`nq orca update` does. Installing a fork release means swapping that tarball:
+`nq orca update` does, and it installs official releases only.
+
+### Servers follow new releases by themselves
+
+[`orca-nq-server.sh`](scripts/orca-nq-server.sh) puts such a server on this fork's releases and keeps
+it there. Run it as the account that owns the server; it needs no sudo. Pick a commit of
+`nq/automation`, read the script there, and install exactly that file:
 
 ```sh
-V=v1.4.314-nq.2; ARCH=arm64            # x64 on Intel hosts
-DIR=~/.local/share/orca-server/releases/${V#v}
-TMP=$(mktemp -d)
-gh release download "$V" -R michalchmura/orca -p "orca-server-linux-$ARCH.tar.gz" -p orca-server-sha256sums.txt -D "$TMP"
-(cd "$TMP" && sha256sum -c --ignore-missing orca-server-sha256sums.txt)
-mkdir -p "$DIR" && tar -xzf "$TMP/orca-server-linux-$ARCH.tar.gz" -C "$DIR" --strip-components=1
-# Otherwise the hourly nq update moves this account back to stock when upstream releases:
-systemctl --user disable --now orca-update.timer
-ln -sfn "releases/${V#v}" ~/.local/share/orca-server/current
-systemctl --user restart orca-server.service    # terminals survive: the daemon outlives the server
-orca plugin list                                 # answers instead of "Plugin service is not available"
+curl -fsSLo /tmp/orca-nq-server.sh https://raw.githubusercontent.com/michalchmura/orca/<commit>/scripts/orca-nq-server.sh
+echo "<sha256>  /tmp/orca-nq-server.sh" | sha256sum -c && bash /tmp/orca-nq-server.sh install
+
+~/.orca-nq/orca-nq-server status                # installed, previous, newest, last result, next run
+~/.orca-nq/orca-nq-server update                # look now; still waits for agents
+~/.orca-nq/orca-nq-server auto off              # stop background updates (auto on starts them again)
+~/.orca-nq/orca-nq-server check v1.4.315-nq.2   # download and verify one release, change nothing
+~/.orca-nq/orca-nq-server switch v1.4.315-nq.2  # one chosen release, now, without waiting for agents
+~/.orca-nq/orca-nq-server official              # back to the newest official server and its own timer
 ```
 
-Roll back with `ln -sfn releases/1.4.314 ~/.local/share/orca-server/current`, restart the service,
-then `systemctl --user enable --now orca-update.timer`.
+`install` adds a user service and timer, `orca-nq-update`, and turns `orca-update.timer` off, which
+would put the official release back. It does not touch the server itself. Every hour, with a random
+delay of up to 30 minutes, the service:
+
+1. Takes GitHub's latest release of this fork. It stops if that is not newer than the installed one.
+2. Downloads it and compares its checksum and the version it reports. It refuses when the disk has
+   less free space than the Orca data folder plus 1 GB.
+3. Waits until every agent that `orca-ide agent list` shows is `done`, then goes ahead. An agent with
+   an open question or approval counts as busy, and so does an answer it cannot read. After 24 hours
+   it updates anyway: terminals and agents survive a server restart.
+4. Stops the server, copies the data folder to `data-backup-<time>`, switches and starts the server.
+   The release counts as good when the server answers three times with the right version.
+5. If not, it goes back to the old release and puts back the same state files as Orca's own rollback,
+   because a new release can convert them. It skips the failed release and takes the next one. A
+   failed backup skips the release too.
+
+Only one run can work at a time, and it shares a lock with `nq orca`. The next run finishes a switch
+that was cut off. `switch` turns background updates off when a newer release exists, since they would
+undo it.
+
+It keeps its two newest backups and, of the releases it installed, the current one, the previous one
+and any that a terminal daemon still runs from. It deletes nothing that it did not create.
+
+**When something fails**, `status` shows it under **Last result** and **Skipped release**, the service
+is `failed` in `systemctl --user status orca-nq-update`, and the log is in
+`journalctl --user -u orca-nq-update`.
+
+**Updating the script.** It never replaces itself. To update it, run the two install lines again with
+a newer commit. `status` prints the sha256 of the installed copy.
+
+**What you trust.** The checksum comes from the same release as the download, so it catches a broken
+download, not a bad release. Whoever can publish a release in this fork can run code on every server
+that follows it, as the account that owns the server. `auto off` ends that.
+
+To remove it, run `official`, or `auto off` to stay on the current release. Then delete `~/.orca-nq`
+and `~/.config/systemd/user/orca-nq-update.*`.
 
 **Can the desktop overwrite this server?** Not on these hosts today:
 
@@ -363,7 +405,8 @@ then `systemctl --user enable --now orca-update.timer`.
   are arm64, so `orca-ide status --json` reports `automatic: false, manualOnly: true` and the row
   can only say up to date or "update manually".
 - `nq orca update` (the `orca-update.timer`) is the one thing here that installs stock builds.
-  The switch above disables it; keep it disabled while a fork release is live.
+  The updater above turns it off; keep it off while a fork release is live. `nq orca install` turns
+  it on again, and `status` then says so.
 
 On an **x64** host the self-updater is on, and **Update all** would replace the fork with the
 stock release the desktop pins, once the desktop is newer than the server. Do not press it for
