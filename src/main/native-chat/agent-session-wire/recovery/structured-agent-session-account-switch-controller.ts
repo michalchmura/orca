@@ -1,3 +1,4 @@
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { isDeepStrictEqual } from 'node:util'
 import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
@@ -97,6 +98,7 @@ export function createAccountSwitchController(
         !verdicts.cancelling(id, cut) &&
         (acquireCommit?.provider !== record.provider || !acquireCommit.signal?.aborted) &&
         live !== null &&
+        claudeChatPin(live) === undefined &&
         live.provider === record.provider &&
         live.location.executionHostId === record.location.executionHostId &&
         live.location.workspaceId === record.location.workspaceId &&

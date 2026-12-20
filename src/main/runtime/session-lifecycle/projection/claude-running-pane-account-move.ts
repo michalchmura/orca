@@ -1,3 +1,4 @@
+import { hasClaudePin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { OrcaRuntimeWithRestartAgentPaneInPlace } from './restart-agent-pane-in-place'
 import { HEADLESS_RUNTIME_WINDOW_ID } from '../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import { isRemoteRuntimePtyId } from '../../../../shared/remote-runtime/remote-runtime-pty-id'
@@ -202,7 +203,8 @@ export abstract class OrcaRuntimeWithClaudeRunningPaneAccountMove extends OrcaRu
   }
 
   protected claudePaneOf(pty: RuntimePtyWorktreeRecord): ClaudePane | null {
-    const recorded = this.paneOfPty(pty).paneKey
+    // A switch of the host's account never restarts a pane on its bot's own.
+    const recorded = hasClaudePin(pty.worktreeId) ? null : this.paneOfPty(pty).paneKey
     // SSH relay, other servers' and WSL terminals keep their own logins.
     if (pty.connectionId !== null || isRemoteRuntimePtyId(pty.ptyId) || pty.isWsl || !recorded) {
       return null

@@ -62,11 +62,13 @@ export type ClaudeProfileRouterSettings = Pick<
 
 /** Mirror the settings selection to a pointer file for Claude in existing terminals. */
 export class ClaudeProfileRouter {
+  /** Set on a bot's own router (claude-profile-pinned-router). */
+  readonly pin?: string
   readonly pointerPath: string
   private readonly setup: profileLifecycle.ClaudeProfileSetup
   private readonly homesCache: ClaudeProfileHomesCache
   private env: NodeJS.ProcessEnv
-  private readonly envReady: Promise<unknown>
+  readonly envReady: Promise<unknown>
   private readonly checks = new Map<string, Promise<string>>()
   private envResolved: boolean
   constructor(
@@ -195,7 +197,7 @@ export class ClaudeProfileRouter {
   }
 
   private writePointer(): boolean {
-    if (this.args.getSettings().claudeManagedAccounts.length === 0) {
+    if (this.pin === undefined && this.args.getSettings().claudeManagedAccounts.length === 0) {
       rmSync(this.pointerPath, { force: true })
       return false
     }
@@ -279,7 +281,7 @@ export class ClaudeProfileRouter {
     return readUserClaudeConfigDir(this.env)
   }
 
-  private describe(accountId: string): ClaudeProfileDescriptor {
+  describe(accountId: string): ClaudeProfileDescriptor {
     return describeClaudeProfile(this.args.dataRoot, accountId, {
       executionHostId: 'local',
       runtime: 'host'

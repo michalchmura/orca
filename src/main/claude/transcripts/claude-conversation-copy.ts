@@ -1,6 +1,6 @@
 import { basename, dirname, join } from 'node:path'
 import { requireLegacyAgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
-import { getClaudeProfileRouter } from '../../claude-accounts/profiles/routing/claude-profile-installed-router'
+import { claudeRouterFor } from '../../claude-accounts/profiles/routing/claude-account-pins'
 import { AgentConversationCopyError } from '../../native-chat/conversation-adoption/agent-conversation-copy-error'
 import type { StructuredAgentSessionAdapter } from '../../native-chat/agent-session-wire/providers/structured-agent-session-adapter'
 import type { StructuredAgentSessionConversationCopyInput } from '../../native-chat/agent-session-wire/providers/structured-agent-session-conversation-copy-input'
@@ -33,7 +33,7 @@ export async function copyClaudeConversation(
     ...(input.signal ? [input.signal] : [])
   ])
   const recordHome = requireLegacyAgentSessionAccountHome(input.accountHome).path
-  const router = getClaudeProfileRouter()
+  const router = claudeRouterFor(input.record)
   // A branch is a new chat: write its fork where its launch will look.
   const destinationHome = await claudeLaunchAccountHome(
     router,

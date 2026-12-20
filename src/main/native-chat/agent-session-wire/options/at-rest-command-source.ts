@@ -34,7 +34,9 @@ export type AtRestCommandSource = {
   missingWorkspaceIsFailure?: boolean
   resolveWorkspacePath: (workspaceId: string) => Promise<string>
   /** The account a start uses now, read at scan time; absent scans the chat's saved account. */
-  resolveAccountHome?: () => Promise<AgentSessionAccountHome>
+  resolveAccountHome?: (record: AgentSessionRecord) => Promise<AgentSessionAccountHome>
+  /** An account of the chat's own, which keeps its answer apart from its folder's other chats. */
+  pin?: (record: AgentSessionRecord) => string | undefined
   label: string
   now?: () => number
   dispose?: () => void

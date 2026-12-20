@@ -49,7 +49,7 @@ export async function followsDesktopClaudeSelection(
 
 /** The account a launch runs under is the current selection; the receipt records what it used. */
 export async function prepareClaudeLaunchAccount(
-  router: Pick<ClaudeProfileRouter, 'prepareLaunch' | 'systemDefaultHome'> | undefined,
+  router: Pick<ClaudeProfileRouter, 'prepareLaunch' | 'systemDefaultHome' | 'pin'> | undefined,
   env: Record<string, string>,
   recordHome: string,
   followDesktopSelection = false
@@ -60,7 +60,7 @@ export async function prepareClaudeLaunchAccount(
   }
   const preparation = await router.prepareLaunch()
   const home =
-    preparation.provenance === 'system'
+    preparation.provenance === 'system' && router.pin === undefined
       ? await resolveStructuredClaudeAccountHomePath({
           launchEnv: env,
           wslDistro: null,
@@ -87,7 +87,7 @@ export async function withClaudeLaunchAccountPin(
 
 /** The home a launch runs under now: the current selection, not the record's old home. */
 export async function claudeLaunchAccountHome(
-  router: Pick<ClaudeProfileRouter, 'systemDefaultHome'> | undefined,
+  router: ClaudeProfileRouter | undefined,
   env: Record<string, string>,
   recordHome: string,
   followDesktopSelection: boolean
@@ -97,6 +97,7 @@ export async function claudeLaunchAccountHome(
       launchEnv: env,
       wslDistro: null,
       purpose: 'identity',
+      router,
       getClaudeConfigDirectory: () => router.systemDefaultHome()
     })
   }

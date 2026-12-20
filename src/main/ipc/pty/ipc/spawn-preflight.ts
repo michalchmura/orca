@@ -1,3 +1,4 @@
+import { pinnedClaudeRouter } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { withClaudeProfileTerminalEnv } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 import { mintPtySessionId } from '../../../daemon/sessions/pty-session-id'
 import { LocalPtyProvider } from '../../../providers/local-pty/local-pty-provider'
@@ -120,10 +121,18 @@ export async function preparePtyIpcSpawnPreflight(ctx: PtyIpcSpawnState): Promis
   ctx.wslHoldReadAnchor = target.wslHoldReadAnchor
   ctx.codexSelectionTarget = target.codexSelectionTarget
   ctx.spawnTiming.mark('preflight')
-  args.env = withClaudeProfileTerminalEnv(args.env, ctx.codexSelectionTarget)
+  // A bot with its own Claude account: its terminals run `claude` on that one or not at all.
+  const botRouter = pinnedClaudeRouter(
+    ctx.deps.runtime?.botClaudeAccounts?.pinOfTerminal({
+      workspaceId: args.worktreeId,
+      claude: ctx.isClaudeLaunch || (!ctx.preAdoptedStablePane && args.launchAgent === 'claude'),
+      remote: Boolean(args.connectionId) || ctx.codexSelectionTarget.runtime === 'wsl'
+    })
+  )
+  args.env = withClaudeProfileTerminalEnv(args.env, ctx.codexSelectionTarget, botRouter)
   ctx.claudeAuth =
     ctx.isClaudeLaunch && ctx.deps.prepareClaudeAuth
-      ? await ctx.deps.prepareClaudeAuth(ctx.codexSelectionTarget)
+      ? await (botRouter?.prepareLaunch() ?? ctx.deps.prepareClaudeAuth(ctx.codexSelectionTarget))
       : null
   ctx.spawnTiming.mark('auth')
 }
