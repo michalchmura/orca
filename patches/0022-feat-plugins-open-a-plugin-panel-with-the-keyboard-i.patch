@@ -1,0 +1,349 @@
+From c76b53f834fccb97afb541ec0db895fc0bf2fb8e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 21:35:52 +0000
+Subject: [PATCH] feat(plugins): open a plugin panel with the keyboard in it
+
+`orca plugin open --panel <id> --focus` gives the panel's frame the keyboard
+inside the window, so a plugin command can open its view ready to type. A frame
+cannot take it by itself: script focus inside a <webview> guest leaves the
+keys with the window.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../plugins/view/plugin-open-focus-flag.ts    | 23 ++++++++
+ src/cli/plugins/view/plugin-view.ts           |  3 ++
+ src/cli/specs/plugin-view.ts                  |  7 +--
+ src/main/plugins/view/plugin-view-desktop.ts  |  5 +-
+ .../plugins/view/plugin-view-panel-settle.ts  | 54 +++++++++++++++++++
+ .../view/plugin-view-request-handler.ts       | 24 ++++++++-
+ .../view/plugin-open-focus-capability.ts      |  2 +
+ .../plugins/view/plugin-view-protocol.ts      | 12 ++++-
+ .../protocol/protocol-version.ts              |  4 +-
+ .../rpc-contract/plugins/plugins-params.ts    |  7 ++-
+ 10 files changed, 132 insertions(+), 9 deletions(-)
+ create mode 100644 src/cli/plugins/view/plugin-open-focus-flag.ts
+ create mode 100644 src/shared/plugins/view/plugin-open-focus-capability.ts
+
+diff --git a/src/cli/plugins/view/plugin-open-focus-flag.ts b/src/cli/plugins/view/plugin-open-focus-flag.ts
+new file mode 100644
+index 00000000000..6eb8131b1ee
+--- /dev/null
++++ b/src/cli/plugins/view/plugin-open-focus-flag.ts
+@@ -0,0 +1,23 @@
++import type { HandlerContext } from '../../dispatch/dispatch'
++import { RuntimeClientError } from '../../runtime/connection/types'
++import type { RuntimeStatus } from '../../../shared/remote-runtime/session-graph/runtime-session-contracts'
++import { PLUGIN_OPEN_FOCUS_RUNTIME_CAPABILITY } from '../../../shared/plugins/view/plugin-open-focus-capability'
++
++/** `plugin open --focus`, refused before anything opens where it would be dropped. */
++export async function pluginOpenFocusFlag(ctx: HandlerContext, editor: boolean): Promise<boolean> {
++  if (!ctx.flags.has('focus')) {
++    return false
++  }
++  if (editor) {
++    throw new RuntimeClientError('invalid_argument', '--focus is for a panel, not --editor.')
++  }
++  // An older Orca would show the panel and drop `focus`.
++  const status = await ctx.client.call<RuntimeStatus>('status.get')
++  if (!status.result.capabilities?.includes(PLUGIN_OPEN_FOCUS_RUNTIME_CAPABILITY)) {
++    throw new RuntimeClientError(
++      'invalid_argument',
++      'This Orca cannot give a panel the keyboard; open it without --focus, or update Orca.'
++    )
++  }
++  return true
++}
+diff --git a/src/cli/plugins/view/plugin-view.ts b/src/cli/plugins/view/plugin-view.ts
+index f83a60d9336..0332165f5e1 100644
+--- a/src/cli/plugins/view/plugin-view.ts
++++ b/src/cli/plugins/view/plugin-view.ts
+@@ -5,6 +5,7 @@ import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
+ import { getOptionalPositiveIntegerFlag } from '../../arguments/flags'
+ import { printPluginResult } from '../plugin-cli-output'
+ import { RuntimeClientError } from '../../runtime/connection/types'
++import { pluginOpenFocusFlag } from './plugin-open-focus-flag'
+ import {
+   PLUGIN_SHOT_MAX_WIDTH,
+   PLUGIN_SHOT_MIN_WIDTH
+@@ -248,9 +249,11 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
+     if (panelId !== undefined && editor !== undefined) {
+       throw new RuntimeClientError('invalid_argument', 'Pass --panel or --editor, not both.')
+     }
++    const focus = await pluginOpenFocusFlag(ctx, editor !== undefined)
+     const result = await callPlugins<PluginOpenReply>(ctx, 'plugins.open', {
+       pluginKey,
+       ...(panelId === undefined ? {} : { panelId }),
++      ...(focus ? { focus } : {}),
+       ...(editor === undefined ? {} : { filePath: resolveHostPluginPath(ctx, editor) })
+     })
+     printPluginResult(ctx, result, formatPluginOpenReply(result))
+diff --git a/src/cli/specs/plugin-view.ts b/src/cli/specs/plugin-view.ts
+index 842c53f8856..566eb094176 100644
+--- a/src/cli/specs/plugin-view.ts
++++ b/src/cli/specs/plugin-view.ts
+@@ -6,12 +6,12 @@ export const PLUGIN_VIEW_COMMAND_SPECS: CommandSpec[] = [
+   {
+     path: ['plugin', 'open'],
+     summary: "Show a plugin's panel in Orca's right sidebar, or open a file in its editor",
+-    usage: 'orca plugin open <plugin-key> [--panel <id> | --editor <file>] [--json]',
+-    allowedFlags: [...GLOBAL_FLAGS, 'plugin', 'panel', 'editor'],
++    usage: 'orca plugin open <plugin-key> [--panel <id> [--focus] | --editor <file>] [--json]',
++    allowedFlags: [...GLOBAL_FLAGS, 'plugin', 'panel', 'editor', 'focus'],
+     positionalArgs: ['plugin'],
+     notes: [
+       "Without --panel it shows the plugin's first panel, opening the right sidebar if it is closed. --editor opens the file in the plugin's first custom editor that takes it, in the workspace that holds the file (its real path counts, so /tmp and /private/tmp match); when none does, Orca opens the file's folder as a folder workspace and opens it there.",
+-      'Changes only what Orca shows: it never brings the window forward or takes focus. It leaves Settings for the workspace behind it; for a panel, other full-page views and a window with no workspace fail with no_workspace.',
++      'Changes only what Orca shows: it never brings the window forward or takes focus. --focus also moves the keyboard into the frame of the panel, for a plugin command the person just ran; the window still stays where it is. It fails with not_focused when the panel has no frame (a components panel) or the person moved on first, and with invalid_argument before opening anything on an Orca without it. It leaves Settings for the workspace behind it; for a panel, other full-page views and a window with no workspace fail with no_workspace.',
+       'The plugin must be running or idle (approved and enabled); a pending plugin fails and says how to approve it.',
+       'Desktop app only: a server with no window (`orca serve`) refuses it. With --environment, --editor takes an absolute path on that host.',
+       'Use it to show your user the panel you just built; `orca plugin shot` captures it for you.'
+@@ -19,6 +19,7 @@ export const PLUGIN_VIEW_COMMAND_SPECS: CommandSpec[] = [
+     examples: [
+       'orca plugin open acme.todos',
+       'orca plugin open acme.todos --panel stats',
++      'orca plugin open acme.todos --panel stats --focus',
+       'orca plugin open acme.notes --editor ./docs/plan.notes'
+     ]
+   },
+diff --git a/src/main/plugins/view/plugin-view-desktop.ts b/src/main/plugins/view/plugin-view-desktop.ts
+index 244c86763ed..ac6e3ab48d6 100644
+--- a/src/main/plugins/view/plugin-view-desktop.ts
++++ b/src/main/plugins/view/plugin-view-desktop.ts
+@@ -93,6 +93,7 @@ export type PluginViewDesktop = {
+     pluginKey: string
+     panelId?: string
+     filePath?: string
++    focus?: boolean
+   }): Promise<PluginViewOpenResult>
+   shot(params: {
+     pluginKey: string
+@@ -160,7 +161,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
+   }
+ 
+   return {
+-    open: async ({ pluginKey, panelId, filePath }) => {
++    open: async ({ pluginKey, panelId, filePath, focus }) => {
+       if (filePath !== undefined) {
+         const editor = await resolvePluginViewEditor(deps.source, pluginKey, filePath)
+         const target = await pluginEditorFileTarget(filePath)
+@@ -190,7 +191,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
+       const panel = await resolvePluginViewPanel(deps.source, pluginKey, panelId)
+       const reply = await requestPluginViewFromRenderer(
+         requireContents(),
+-        { kind: 'open-panel', pluginKey, panelId: panel.panelId },
++        { kind: 'open-panel', pluginKey, panelId: panel.panelId, ...(focus ? { focus } : {}) },
+         OPEN_TIMEOUT_MS
+       )
+       const error = failed(reply)
+diff --git a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
+index e04ac5c3bdf..43fa2e67ab9 100644
+--- a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
++++ b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
+@@ -64,6 +64,60 @@ export function measurePluginPanelSurface(
+   return width > 0 && height > 0 ? { x, y, width, height } : null
+ }
+ 
++let focusTurn = 0
++
++/** A later open of any panel ends a focus that still waits for its guest. */
++export function supersedePluginPanelFocus(): void {
++  focusTurn++
++}
++
++function guestReady(guest: Electron.WebviewTag): boolean {
++  try {
++    // Throws until the guest is attached and loaded; a focus before that is lost.
++    guest.getWebContentsId()
++    return true
++  } catch {
++    return false
++  }
++}
++
++/**
++ * `plugin open --focus`: the shown panel's guest takes the keyboard once it is ready. False when it
++ * has no frame to take it (a components panel's runner is inert), or the person moved on first.
++ */
++export async function focusPluginPanelGuest(tabKey: string, timeoutMs = 5_000): Promise<boolean> {
++  const turn = ++focusTurn
++  let moved = false
++  const onInput = (): void => {
++    moved = true
++  }
++  window.addEventListener('pointerdown', onInput, true)
++  window.addEventListener('keydown', onInput, true)
++  try {
++    const giveUpAt = performance.now() + timeoutMs
++    let shown = false
++    while (turn === focusTurn && !moved && performance.now() < giveUpAt) {
++      const surface = document.querySelector(`[data-plugin-panel-surface="${CSS.escape(tabKey)}"]`)
++      if (!surface && shown) {
++        return false
++      }
++      shown ||= surface !== null
++      const guest = [...(surface?.querySelectorAll<Electron.WebviewTag>('webview') ?? [])].find(
++        (one) => !one.closest('[inert]')
++      )
++      if (guest && guestReady(guest)) {
++        guest.focus()
++        return document.activeElement === guest
++      }
++      await new Promise((resolve) => setTimeout(resolve, 50))
++    }
++    return false
++  } finally {
++    window.removeEventListener('pointerdown', onInput, true)
++    window.removeEventListener('keydown', onInput, true)
++  }
++}
++
+ /** An html panel's guest `<webview>` rect in CSS pixels, so main can capture the guest itself. */
+ export function measurePluginPanelGuest(
+   tabKey: string
+diff --git a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
+index 751c2c26692..1de849b308d 100644
+--- a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
++++ b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
+@@ -1,6 +1,7 @@
+ import { pluginPanelTabKey } from '../../../../../shared/plugins/frames/plugin-tab-key'
+ import {
+   PLUGIN_VIEW_NO_WORKSPACE_CODE,
++  PLUGIN_VIEW_NOT_FOCUSED_CODE,
+   PLUGIN_VIEW_NOT_SHOWN_CODE,
+   type PluginViewCapture,
+   type PluginViewReply,
+@@ -22,7 +23,9 @@ import {
+ } from '@/store/plugins/file-editors/plugin-custom-editors'
+ import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
+ import {
++  focusPluginPanelGuest,
+   measurePluginPanelGuest,
++  supersedePluginPanelFocus,
+   measurePluginPanelSurface,
+   nextPaintedFrames,
+   waitForColorScheme,
+@@ -100,9 +103,12 @@ async function openPanel(
+   if (!known) {
+     return fail(requestId, 'panel_unavailable', `This window does not list ${tabKey} yet.`)
+   }
++  supersedePluginPanelFocus()
+   const page = openPluginPageView(request, tabKey, capturePanel)
+   if (page) {
+-    return page
++    return request.focus
++      ? page.then((reply) => (reply.ok ? focused(request, tabKey) : reply))
++      : page
+   }
+   if (capture?.ifShown) {
+     // Never open or switch: the person may have moved on to another tab.
+@@ -118,12 +124,28 @@ async function openPanel(
+   const state = useAppStore.getState()
+   state.setRightSidebarTab(tabKey)
+   state.setRightSidebarOpen(true)
++  if (request.focus) {
++    return focused(request, tabKey)
++  }
+   if (!capture) {
+     return { requestId, ok: true }
+   }
+   return capturePanel(requestId, tabKey, capture)
+ }
+ 
++async function focused(
++  { requestId }: Extract<PluginViewRequest, { kind: 'open-panel' }>,
++  tabKey: string
++): Promise<PluginViewReply> {
++  return (await focusPluginPanelGuest(tabKey))
++    ? { requestId, ok: true }
++    : fail(
++        requestId,
++        PLUGIN_VIEW_NOT_FOCUSED_CODE,
++        'The panel is shown, but Orca could not give it the keyboard: it has no frame of its own, or you moved on first.'
++      )
++}
++
+ async function capturePanel(
+   requestId: string,
+   tabKey: string,
+diff --git a/src/shared/plugins/view/plugin-open-focus-capability.ts b/src/shared/plugins/view/plugin-open-focus-capability.ts
+new file mode 100644
+index 00000000000..e40a5a15c07
+--- /dev/null
++++ b/src/shared/plugins/view/plugin-open-focus-capability.ts
+@@ -0,0 +1,2 @@
++// Hosts with it give a panel the keyboard on `plugins.open` with `focus`; older ones strip the field.
++export const PLUGIN_OPEN_FOCUS_RUNTIME_CAPABILITY = 'plugins.open-focus.v1' as const
+diff --git a/src/shared/plugins/view/plugin-view-protocol.ts b/src/shared/plugins/view/plugin-view-protocol.ts
+index 04c696f09f4..31db2d94cda 100644
+--- a/src/shared/plugins/view/plugin-view-protocol.ts
++++ b/src/shared/plugins/view/plugin-view-protocol.ts
+@@ -57,7 +57,14 @@ export type PluginViewEditorCapture = {
+ }
+ 
+ export type PluginViewRequestBody =
+-  | { kind: 'open-panel'; pluginKey: string; panelId: string; capture?: PluginViewCapture }
++  | {
++      kind: 'open-panel'
++      pluginKey: string
++      panelId: string
++      capture?: PluginViewCapture
++      /** `plugin open --focus`: the panel's frame takes the keyboard inside the window. */
++      focus?: true
++    }
+   | {
+       kind: 'open-editor'
+       pluginKey: string
+@@ -145,3 +152,6 @@ export const PLUGIN_EDITOR_SUBSCRIBE_TIMEOUT_MS = 5_000
+ 
+ /** An `ifShown` capture found another tab, a closed sidebar or another view on screen. */
+ export const PLUGIN_VIEW_NOT_SHOWN_CODE = 'not_shown'
++
++/** `open --focus` showed the panel, but its frame did not take the keyboard. */
++export const PLUGIN_VIEW_NOT_FOCUSED_CODE = 'not_focused'
+diff --git a/src/shared/remote-runtime/protocol/protocol-version.ts b/src/shared/remote-runtime/protocol/protocol-version.ts
+index 9cbf1b387ea..36f8daf71a2 100644
+--- a/src/shared/remote-runtime/protocol/protocol-version.ts
++++ b/src/shared/remote-runtime/protocol/protocol-version.ts
+@@ -16,6 +16,7 @@ import {
+   AUTOMATION_RUNTIME_CLIENT_CAPABILITIES
+ } from '../../automations/automation-runtime-capabilities'
+ import { BOT_RUNTIME_CAPABILITIES } from '../../bot-runtime-capabilities'
++import { PLUGIN_OPEN_FOCUS_RUNTIME_CAPABILITY } from '../../plugins/view/plugin-open-focus-capability'
+ import { MCP_SERVERS_RUNTIME_CAPABILITY } from '../../mcp-servers/mcp-servers-capability'
+ import { BROWSER_RUNTIME_CAPABILITIES } from '../../browser/runtime/browser-runtime-capabilities'
+ import {
+@@ -107,7 +108,8 @@ export const RUNTIME_CAPABILITIES = /* @__PURE__ */ (() =>
+     ...TASK_SOURCE_RUNTIME_CAPABILITIES,
+     ...AI_VAULT_RUNTIME_CAPABILITIES,
+     ...BOT_RUNTIME_CAPABILITIES,
+-    MCP_SERVERS_RUNTIME_CAPABILITY
++    MCP_SERVERS_RUNTIME_CAPABILITY,
++    PLUGIN_OPEN_FOCUS_RUNTIME_CAPABILITY
+   ] as const)()
+ 
+ export type RuntimeCapability = (typeof RUNTIME_CAPABILITIES)[number] | (string & {})
+diff --git a/src/shared/rpc-contract/plugins/plugins-params.ts b/src/shared/rpc-contract/plugins/plugins-params.ts
+index 5841ff30b87..b249c6ed935 100644
+--- a/src/shared/rpc-contract/plugins/plugins-params.ts
++++ b/src/shared/rpc-contract/plugins/plugins-params.ts
+@@ -144,11 +144,16 @@ export const PluginOpenParams = lazyZodSchema(() =>
+       pluginKey: pluginKeyParam,
+       panelId: contributionIdParam.optional(),
+       /** Absolute path on the host. */
+-      filePath: devFolderPathParam.optional()
++      filePath: devFolderPathParam.optional(),
++      /** The panel's frame takes the keyboard. Older hosts strip it: check PLUGIN_OPEN_FOCUS_RUNTIME_CAPABILITY. */
++      focus: z.boolean().optional()
+     })
+     .refine((params) => params.panelId === undefined || params.filePath === undefined, {
+       message: 'pass at most one of panelId or filePath'
+     })
++    .refine((params) => !params.focus || params.filePath === undefined, {
++      message: 'focus is for a panel, not a file'
++    })
+ )
+ 
+ export const PLUGIN_SHOT_MIN_WIDTH = 160
+-- 
+2.43.0
+
