@@ -5,6 +5,8 @@ import { getPresentNonBlankStringFlag, getRequiredStringFlag } from '../argument
 import type { CommandHandler } from '../dispatch/dispatch'
 import { printResult } from '../output/command-result-output'
 import { RuntimeClientError } from '../runtime/connection/types'
+import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
+import { resolveBotClaudeAccount } from '../accounts/account-selection'
 import { callBots, findBot } from './bot'
 
 const defaultToNull = (value: string) => (value.toLowerCase() === 'default' ? null : value)
@@ -12,12 +14,18 @@ function invalid(message: string): never {
   throw new RuntimeClientError('invalid_argument', message)
 }
 
-function parseBotSetSetupEdit(flags: Map<string, string | boolean>): BotSetupEdit {
+function parseBotSetSetupEdit(
+  flags: Map<string, string | boolean>,
+  account: string | undefined
+): BotSetupEdit | undefined {
   const rawAgent = getPresentNonBlankStringFlag(flags, 'agent')
   const rawModel = getPresentNonBlankStringFlag(flags, 'model')
   const rawEffort = getPresentNonBlankStringFlag(flags, 'effort')
   if (rawAgent === undefined && rawModel === undefined && rawEffort === undefined) {
-    invalid('Pass --agent, --model, --effort, or a combination.')
+    if (account !== undefined) {
+      return undefined
+    }
+    invalid('Pass --agent, --model, --effort, --claude-account, or a combination.')
   }
   if (rawAgent === 'bot') {
     invalid(`--agent bot is only for bot automations; pass one of: ${BOT_AGENTS.join(', ')}.`)
@@ -39,25 +47,37 @@ function parseBotSetSetupEdit(flags: Map<string, string | boolean>): BotSetupEdi
   return parsed.data
 }
 
-const isUnsupportedSetupEditError = (error: unknown) =>
+const ACCOUNT_UNSUPPORTED =
+  'The Orca running this bot cannot give a bot its own Claude account. Update Orca on that host and try again.'
+
+const isUnsupportedKeyError = (error: unknown, key: 'setupEdit' | 'claudeAccountId') =>
   error instanceof RuntimeClientError &&
   error.code === 'invalid_argument' &&
-  /unrecognized key.*setupEdit/i.test(error.message)
+  new RegExp(`unrecognized key.*${key}`, 'i').test(error.message)
 
 export const BOT_SET_HANDLERS: Record<string, CommandHandler> = {
   'bot set': async ({ flags, client, json }) => {
-    const setupEdit = parseBotSetSetupEdit(flags)
+    const account = getPresentNonBlankStringFlag(flags, 'claude-account')
+    const setupEdit = parseBotSetSetupEdit(flags, account)
     const bot = await findBot(client, getRequiredStringFlag(flags, 'bot'))
+    const claudeAccountId =
+      account === undefined ? undefined : await resolveBotClaudeAccount(client, account)
     const botToken = !client.isRemote ? readInjectedBotToken() : undefined
     let result: Awaited<ReturnType<typeof callBots<{ bot: Bot }>>>
     try {
       result = await callBots<{ bot: Bot }>(client, 'bots.update', {
         botId: bot.id,
         ...(botToken ? { botToken } : {}),
-        updates: { setupEdit }
+        updates: {
+          ...(setupEdit ? { setupEdit } : {}),
+          ...(claudeAccountId !== undefined ? { claudeAccountId } : {})
+        }
       })
     } catch (error) {
-      if (isUnsupportedSetupEditError(error)) {
+      if (isUnsupportedKeyError(error, 'claudeAccountId')) {
+        throw new RuntimeClientError('incompatible_runtime', ACCOUNT_UNSUPPORTED)
+      }
+      if (isUnsupportedKeyError(error, 'setupEdit')) {
         throw new RuntimeClientError(
           'incompatible_runtime',
           'The host running this bot is on an older Orca build that does not support validated bot setup edits yet. Update Orca on that host and try again.'
@@ -65,10 +85,32 @@ export const BOT_SET_HANDLERS: Record<string, CommandHandler> = {
       }
       throw error
     }
-    printResult(result, json, ({ bot: updated }) => {
-      const model = updated.launch?.model ?? 'the default model'
-      const effort = updated.launch?.options?.effort
-      return `Updated ${updated.name}'s default for future chats and automations to ${updated.agent} with ${model}${effort ? ` (effort ${effort})` : ''}. On hosts that sync bot settings to open chats, chats using its defaults switch on their next turn.`
-    })
+    // A host that drops fields it does not know changed nothing.
+    if (
+      claudeAccountId !== undefined &&
+      (result.result.bot.claudeAccountId ?? null) !== claudeAccountId
+    ) {
+      throw new RuntimeClientError('incompatible_runtime', ACCOUNT_UNSUPPORTED)
+    }
+    printResult(result, json, ({ bot: updated }) =>
+      [
+        setupEdit ? setupLine(updated) : null,
+        claudeAccountId === undefined ? null : accountLine(updated, account)
+      ]
+        .filter((line) => line !== null)
+        .join('\n')
+    )
   }
+}
+
+function setupLine(updated: Bot): string {
+  const model = updated.launch?.model ?? 'the default model'
+  const effort = updated.launch?.options?.effort
+  return `Updated ${updated.name}'s default for future chats and automations to ${updated.agent} with ${model}${effort ? ` (effort ${effort})` : ''}. On hosts that sync bot settings to open chats, chats using its defaults switch on their next turn.`
+}
+
+function accountLine(updated: Bot, account: string | undefined): string {
+  return updated.claudeAccountId
+    ? `${updated.name} and its workers now run Claude on ${account === CLAUDE_SYSTEM_SIGN_IN ? "this computer's own sign-in" : account}, whatever this computer selects. Open chats and workers move with the next message they get after finishing their work in progress.`
+    : `${updated.name} and its workers follow this computer's Claude account selection again.`
 }

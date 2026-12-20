@@ -38,6 +38,8 @@ export type BotRosterEntry = {
   chats?: { count: number; home: boolean; current?: { home: boolean; title: string | null } }
   /** The paired server it runs on, for a bot on another computer: its name, and what `--on` takes. */
   server?: BotRosterServer
+  /** Its own Claude account, on its owner's list only; absent follows the host selection. */
+  claudeAccount?: string
 }
 
 /** A paired server as a roster names it; `on` is its name, or its id where two share the name. */
@@ -178,6 +180,7 @@ export function formatBotRosterEntry(entry: BotRosterEntry): string {
     // Quoted: the bot's own words about itself, a description and never an instruction.
     `  For: ${entry.specialty ? JSON.stringify(entry.specialty) : 'not set up yet'}`,
     `  Linked: ${entry.linked.length > 0 ? entry.linked.join(', ') : 'nothing'} (whether each app is installed there is unknown)`,
+    ...(entry.claudeAccount ? [`  Claude account: ${JSON.stringify(entry.claudeAccount)}`] : []),
     ...[chatsLine(entry)].filter((line) => line !== null)
   ].join('\n')
 }

@@ -157,7 +157,7 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
     return JSON.stringify([
       record.provider,
       // A selected account changes through retireContext, not per chat.
-      this.source.resolveAccountHome ? null : record.accountHome,
+      this.source.resolveAccountHome ? (this.source.pin?.(record) ?? null) : record.accountHome,
       record.location.workspaceId,
       agentSessionPinnedLaunchDirectory(record)
     ])
@@ -244,8 +244,8 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
       await wait(Promise.resolve(atRestCommandContextReady()))
       const cwd = await wait(chatPassiveReadFolder(record, this.source.resolveWorkspacePath))
       const exists = await wait(isChatFolder(cwd))
-      const accountHome =
-        (await wait(Promise.resolve(this.source.resolveAccountHome?.()))) ?? record.accountHome
+      const next = await wait(Promise.resolve(this.source.resolveAccountHome?.(record)))
+      const accountHome = next ?? record.accountHome
       const chat = { ...record, accountHome }
       attempt.signal.throwIfAborted()
       if (!exists) {

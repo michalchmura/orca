@@ -10,6 +10,7 @@ import {
 import type { AgentSessionSlashCommand } from '../../../shared/agent-session/agent-session-wire'
 import { structuredSlashCommands } from '../../../shared/agent-session/view/structured-agent-session-slash-menu'
 import type { discoverSkills } from '../../skills/discovery/skill-native-discovery'
+import { claudeChatPin } from '../../claude-accounts/profiles/routing/claude-account-pins'
 import { scanClaudeCommandFolders } from './claude-command-folder-scan'
 import { supportsClaudeStructuredLocation } from '../structured/launch/claude-structured-location-support'
 import type { ClaudeCommandCatalogProbe } from './claude-command-catalog-probe'
@@ -27,7 +28,7 @@ const MAX_PROBES_RUNNING = 2
 export type ClaudeAtRestCommandsDeps = {
   resolveWorkspacePath: (workspaceId: string) => Promise<string>
   /** A resting chat's next start follows the selected account, not the one it was created on. */
-  resolveAccountHome?: () => Promise<AgentSessionAccountHome>
+  resolveAccountHome?: (record: AgentSessionRecord) => Promise<AgentSessionAccountHome>
   probe?: ClaudeCommandCatalogProbe
   /** The chat's discovery flags (`claudeDiscoveryArgs`) for the CLI the probe runs. */
   discovery?: (record: AgentSessionRecord, launch: ClaudeCliLaunch) => Promise<readonly string[]>
@@ -41,6 +42,7 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
     const probes = new PrioritySemaphore(MAX_PROBES_RUNNING)
     super({
       label: 'claude',
+      pin: claudeChatPin,
       accepts: (record) =>
         record.provider === 'claude' &&
         supportsClaudeStructuredLocation(record.location) &&

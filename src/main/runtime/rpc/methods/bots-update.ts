@@ -24,6 +24,26 @@ import { sameBotAgentSetup } from '../../../../shared/bots/bot-agent-setup'
 import type { Bot } from '../../../../shared/bot-types'
 import { BOT_TELEGRAM_OFF } from '../../../../shared/connector-bot-telegram-contract'
 import { telegramConnectorOn } from '../../../telegram/telegram-switch'
+import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
+import { assertClaudePinUsable } from '../../../claude-accounts/profiles/routing/claude-profile-pinned-router'
+
+/** A bot is set only to an account that can run now, so its chats do not all stop at once. */
+async function assertBotClaudeAccount(accountId: string | null): Promise<void> {
+  const router = getClaudeProfileRouter()
+  if (accountId === null) {
+    return
+  }
+  if (!router) {
+    throw new InvalidArgumentError('This computer keeps no Claude accounts of its own.')
+  }
+  try {
+    await assertClaudePinUsable(router, accountId)
+  } catch {
+    throw new InvalidArgumentError(
+      'That Claude account is not saved on this computer, or it is signed out. Run `orca account list --agent claude`.'
+    )
+  }
+}
 
 export async function updateBot(params: BotUpdateParams, context: RpcContext) {
   const u = params.updates
@@ -68,6 +88,14 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
     throw new InvalidArgumentError(
       'Only the owner can change connector bindings through bots.update.'
     )
+  }
+  if (u.claudeAccountId !== undefined) {
+    if (isTeammate) {
+      throw new InvalidArgumentError(
+        "Only the bot's owner changes which Claude account it runs on."
+      )
+    }
+    await assertBotClaudeAccount(u.claudeAccountId)
   }
   const hasSetupMutation =
     u.setupEdit !== undefined || u.agent !== undefined || u.launch !== undefined

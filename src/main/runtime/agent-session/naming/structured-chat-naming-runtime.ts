@@ -15,6 +15,7 @@ import {
   sanitizeGeneratedConversationName
 } from '../../../../shared/source-control/ai/generation/conversation-name-generation'
 import { chatAgentNamingPath } from '../../../../shared/source-control/ai/generation/chat-agent-naming-path'
+import { withBotClaudeAccount } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { chatNamingAgentTarget } from './structured-chat-naming-agent-launch'
 import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
 import type { AgentLaunchProfileSettings } from '../../../../shared/agent-launch/choices/tui-agent-launch-defaults'
@@ -196,7 +197,8 @@ export function structuredChatNamingDeps(
             settings.params.agentId,
             // WSL sessions returned above; a host session names on the host, with the host account.
             {
-              getAgentEnvResolvers: runtime.getAgentEnvResolvers,
+              getAgentEnvResolvers: () =>
+                withBotClaudeAccount(runtime.getAgentEnvResolvers(), record),
               getGenerationRuntime: () => ({ kind: 'host' })
             }
           )

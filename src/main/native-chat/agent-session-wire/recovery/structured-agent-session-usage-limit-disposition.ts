@@ -1,3 +1,4 @@
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import type {
   HostUsageLimitCut,
   MigratedUsageLimitCutRead,
@@ -207,6 +208,7 @@ export function resolvePublishedUsageLimitState(args: {
     canSwitch &&
     !hold.unknownReset &&
     args.record?.location.wslDistro === null &&
+    claudeChatPin(args.record) === undefined &&
     args.now !== undefined
       ? args.auto?.earliestSwitchResetAt?.(args.record, args.now, cut.turnEndedAt)
       : undefined

@@ -1,3 +1,4 @@
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { registerAcpRelayAgent } from '../../../acp/process/acp-relay-work-markers'
 import { freshCatalogListsModel } from '../model-catalog/fresh-model-listing'
 import { withSupportedCodexCli } from '../../../codex/structured/launch/codex-cli-installation-error'
@@ -153,7 +154,14 @@ function createClaudeAdapter(
       deps.resolveClaudeCommand
     ),
     resolveWorkspacePath: deps.resolveWorkspacePath,
-    ...(resolveAccountHome ? { resolveAccountHome: () => resolveAccountHome('claude') } : {}),
+    ...(resolveAccountHome
+      ? {
+          resolveAccountHome: async (record) =>
+            // A bot's own account lists its own commands.
+            (claudeChatPin(record) === undefined ? null : await deps.launchAccountHome?.(record)) ??
+            resolveAccountHome('claude')
+        }
+      : {}),
     resolveLaunch: composeStructuredLaunch(
       CLAUDE_STRUCTURED_AGENT,
       structuredAgentLaunchSources(context),
