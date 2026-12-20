@@ -210,8 +210,13 @@ export async function registerCoreHandlers({
         ipc: ipcMain,
         getUserDataPath: () => app.getPath('userData'),
         getAppVersion: () => app.getVersion(),
-        loadFrameHost: () =>
-          import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'),
+        loadFrameHost: async () => {
+          const [guests, { openPluginFrameFromServer }] = await Promise.all([
+            import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'),
+            import('../../plugins/panels/paired-frames/plugin-paired-frame-entry')
+          ])
+          return { ...guests, openPluginFrameFromServer }
+        },
         store,
         getPluginService: resolvePluginService,
         isPluginInitializationInFlight: lifecycleOptions.isPluginInitializationInFlight,

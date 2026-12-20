@@ -80,6 +80,10 @@ export class LazyPluginPanelBridge {
     }
   }
 
+  replayWorkspace(panelId: string): void {
+    this.bridge?.replayWorkspace(panelId)
+  }
+
   hasSubscribers(event: PluginEventName): boolean {
     return this.bridge?.hasSubscribers(event) ?? false
   }

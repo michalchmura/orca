@@ -1,4 +1,5 @@
 import type { Store } from '../../persistence/loading-store/store'
+import type { openPluginFrameFromServer } from '../../plugins/panels/paired-frames/plugin-paired-frame-entry'
 import type * as PluginFrameGuests from '../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'
 import type { PluginService } from '../../plugins/plugin-service'
 import type { IpcHandleListener, IpcHandleRegistrar } from '../lazy-ipc-group'
@@ -50,7 +51,10 @@ export type LoadPluginFrameHost = () => Promise<
     | 'revokeUnapprovedPluginFrames'
     | 'preparePluginFrameGuest'
     | 'clearPluginFrameStorage'
-  >
+  > & {
+    /** Absent where no window of this process can draw a paired server's page. */
+    openPluginFrameFromServer?: typeof openPluginFrameFromServer
+  }
 >
 
 export type LazyPluginHandlersOptions = {

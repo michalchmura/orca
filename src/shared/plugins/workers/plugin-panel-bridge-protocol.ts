@@ -26,7 +26,9 @@ export const pluginPanelCallerSchema = lazyZodSchema(() =>
   z.object({
     id: z.string().min(1).max(64),
     surface: z.enum(['panel', 'editor']),
-    contributionId: z.string().min(1).max(256)
+    contributionId: z.string().min(1).max(256),
+    /** Set when a paired desktop shows the frame: the workspace of this host it has focused. */
+    viewer: z.object({ workspaceId: z.string().nullable() }).optional()
   })
 )
 export type PluginPanelCaller = z.infer<typeof pluginPanelCallerSchema>

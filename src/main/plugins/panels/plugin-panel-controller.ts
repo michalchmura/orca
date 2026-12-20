@@ -20,6 +20,7 @@ import type { PluginHostCaller } from '../runtime/plugin-service-host-call'
 import { getPluginHostMethodSpec } from '../../../shared/plugins/workers/plugin-host-api'
 import type { PluginContentVerifier } from '../artifacts/plugin-content-integrity'
 import { PLUGIN_PANEL_ENTRY_MAX_BYTES } from '../../../shared/plugins/frames/plugin-frame-entry-limits'
+import { pluginFrameViewerOf } from './plugin-frame-viewers'
 import { readContainedPluginArtifactText } from '../artifacts/plugin-contained-artifact'
 import {
   PluginPanelSessions,
@@ -75,6 +76,25 @@ export class PluginPanelController {
 
   async readEntry(pluginKey: string, panelId: string): Promise<{ html: string } | null> {
     return (await this.load(pluginKey, 'panel', panelId))?.entry ?? null
+  }
+
+  /** A declared html frame's own page, verified, for a paired desktop to wrap in its shell. */
+  async readSource(
+    pluginKey: string,
+    surface: PluginFrameSurface,
+    id: string
+  ): Promise<string | null> {
+    const plugin = this.options.resolveApprovedPlugin(pluginKey)
+    const contribution = plugin ? findFrameContribution(plugin, surface, id) : null
+    if (!plugin || !contribution || contribution.ui === 'components') {
+      return null
+    }
+    await this.options.contentVerifier.verify(plugin)
+    return readContainedPluginArtifactText(
+      plugin.rootDir,
+      contribution.entry,
+      PLUGIN_PANEL_ENTRY_MAX_BYTES
+    )
   }
 
   /** `shell: false` (desktop guests): the guest loads its own document, so no srcdoc HTML is
@@ -319,7 +339,12 @@ export class PluginPanelController {
 }
 
 function panelCaller(binding: ResolvedPluginPanelSession): PluginPanelCaller {
-  return { id: binding.publicId, surface: binding.surface, contributionId: binding.contributionId }
+  return {
+    id: binding.publicId,
+    surface: binding.surface,
+    contributionId: binding.contributionId,
+    ...pluginFrameViewerOf(binding.publicId)
+  }
 }
 
 function findFrameContribution(
