@@ -43,6 +43,9 @@ export type WorkerTranscriptReadSuccess = {
   /** A first page's newest turn marker, decoded from the same bytes as its messages; cursor
    *  pages carry none. */
   turn?: NativeChatTurnEvidence
+  /** On a page read from the end: where each message's record starts, and whether older ones exist. */
+  messageOffsets?: number[]
+  hasOlder?: boolean
 }
 
 export type WorkerTranscriptReadResult = WorkerTranscriptReadFailure | WorkerTranscriptReadSuccess
@@ -56,6 +59,8 @@ export async function readWorkerTranscript(args: {
   /** Attested local WSL distro. Keeps host path translation on the selected guest. */
   wslDistro?: string
   offset?: number
+  /** Read the newest messages before this record start, instead of the transcript's newest. */
+  beforeOffset?: number
   limit?: number
   /** Prior file identity from the cursor owner, when it retains that evidence. */
   expectedSourceFingerprint?: string
@@ -93,7 +98,9 @@ export async function readWorkerTranscript(args: {
   const resolvedPath = filePath
   const read = () => readResolvedWorkerTranscript(resolvedPath, decode, limit, args)
   // A first read of an unchanged file serves its settled page; any other read scans.
-  return args.offset === undefined && args.expectedSourceFingerprint === undefined
+  return args.offset === undefined &&
+    args.beforeOffset === undefined &&
+    args.expectedSourceFingerprint === undefined
     ? readInitialWorkerTranscriptReusing(resolvedPath, [limit, decode], read)
     : read()
 }
@@ -104,7 +111,7 @@ async function readResolvedWorkerTranscript(
   limit: number,
   args: Pick<
     Parameters<typeof readWorkerTranscript>[0],
-    'agent' | 'offset' | 'expectedSourceFingerprint' | 'expectedBoundaryCheckpoint'
+    'agent' | 'offset' | 'beforeOffset' | 'expectedSourceFingerprint' | 'expectedBoundaryCheckpoint'
   >
 ): Promise<WorkerTranscriptReadResult> {
   try {
@@ -116,7 +123,8 @@ async function readResolvedWorkerTranscript(
             filePath,
             limit,
             decode,
-            nativeChatTurnEvidenceObserverForAgent(args.agent)
+            nativeChatTurnEvidenceObserverForAgent(args.agent),
+            args.beforeOffset
           )
         : await readForwardLocalWorkerTranscriptPage(
             filePath,
@@ -162,6 +170,12 @@ async function readResolvedWorkerTranscript(
         ...(bounded.limited ? ['transcript_payload'] : [])
       ],
       warnings: [...page.warnings, ...bounded.warnings],
+      ...(page.messageOffsets
+        ? {
+            messageOffsets: page.messageOffsets.slice(dropped),
+            hasOlder: page.limited || dropped > 0
+          }
+        : {}),
       ...(turn ? { turn } : {})
     }
   } catch (error) {

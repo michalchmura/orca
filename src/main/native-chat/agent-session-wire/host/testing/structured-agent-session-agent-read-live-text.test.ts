@@ -96,6 +96,7 @@ it('reads a working reply between saves with no viewer attached, without flushin
   expect(chat.host.collaboratorsForTests().subscribers.subscriberCount(SESSION)).toBe(0)
   expect(await chat.host.reads.agentReadPage(SESSION, 1)).toEqual({
     entries: [expectedReply(text)],
+    nextBefore: expect.any(String),
     limited: true,
     state: 'working'
   })

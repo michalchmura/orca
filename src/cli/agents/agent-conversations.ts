@@ -69,11 +69,29 @@ export const AGENT_CONVERSATION_HANDLERS: Record<string, CommandHandler> = {
         `--limit can be at most ${AGENT_READ_MAX_LIMIT}.`
       )
     }
+    const messages = flags.get('messages') === true
+    const before = getOptionalStringFlag(flags, 'before')
     const result = await callAgentMethod<AgentReadResult>(client, 'agent.read', {
       id: normalizeAgentReference(getRequiredStringFlag(flags, 'id')),
-      ...(limit !== undefined ? { limit } : {})
+      ...(limit !== undefined ? { limit } : {}),
+      ...(messages ? { messages } : {}),
+      ...(before !== undefined ? { before } : {})
     })
-    printResult(result, json, formatAgentRead)
+    // An older host drops fields it does not know and answers with its newest page.
+    if ((messages || before !== undefined) && result.result.nextBefore === undefined) {
+      throw new RuntimeClientError(
+        'incompatible_runtime',
+        "This Orca host can't leave out tool calls or page back yet. Update Orca on that host, or read without --messages and --before."
+      )
+    }
+    printResult(result, json, (value) =>
+      [
+        formatAgentRead(value),
+        ...((messages || before !== undefined) && value.nextBefore
+          ? [`[Older entries: --before ${value.nextBefore}]`]
+          : [])
+      ].join('\n')
+    )
   }
 }
 

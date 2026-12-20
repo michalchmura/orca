@@ -48,6 +48,9 @@ export type AgentReadEntry = AgentReadEntryBody & {
   createdAt?: number
   /** Provenance derived strictly from host-written metadata, never by parsing message text. */
   authorType?: AgentReadAuthorType
+  /** On a `human` entry: true when the host recorded its user typing it in Orca; false when it has
+   *  no such record or the message came another way. Absent from hosts that predate it. */
+  typedInOrca?: boolean
   shortened?: true
 }
 
@@ -72,10 +75,15 @@ export type AgentReadResult = {
   entries: AgentReadEntry[]
   /** Conversation content was omitted or an entry was shortened. */
   limited: boolean
+  /** The `--before` that reads the next older page; null when nothing older can be read. Absent from
+   *  hosts that predate paging, which ignore `messages` and `before`. */
+  nextBefore?: string | null
 }
 
 export const AGENT_READ_DEFAULT_LIMIT = 20
 export const AGENT_READ_MAX_LIMIT = 100
+/** How many history windows one read may scan for messages between tool calls. */
+export const AGENT_READ_MAX_WINDOWS = 4
 
 /** Codes `orca agent` refusals carry in `--json`; the message says what to do. */
 export const AGENT_CONVERSATION_REFUSAL_CODES = {
@@ -86,7 +94,8 @@ export const AGENT_CONVERSATION_REFUSAL_CODES = {
   unavailable: 'agent_unavailable',
   noTranscript: 'agent_no_transcript',
   terminalUnsupported: 'agent_terminal_unsupported',
-  sendUnkeyed: 'agent_send_unkeyed'
+  sendUnkeyed: 'agent_send_unkeyed',
+  messageNotFound: 'agent_message_not_found'
 } as const
 
 export const AGENT_WAIT_DEFAULT_MS = 60_000
