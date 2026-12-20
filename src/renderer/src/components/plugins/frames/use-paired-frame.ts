@@ -47,6 +47,10 @@ export function useFocusedPairedFrameTarget(): PluginPairedFrameTarget | null {
   return useAppStore(useShallow((state) => pairedTargetOf(state, state.activeWorktreeId)))
 }
 
+export function pairedServerOf(state: AppState, worktreeId: string | null): string | null {
+  return pairedTargetOf(state, worktreeId)?.environmentId ?? null
+}
+
 type Control = z.infer<typeof pluginPairedFrameControlSchema>
 
 const focusedTarget = (): PluginPairedFrameTarget | null =>

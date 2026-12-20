@@ -12,6 +12,7 @@ import type {
   LoadedSettingsStoreModel,
   SettingsRenderContext
 } from './page/settings-render-context'
+import { useSettingsPlace } from './page/use-settings-place'
 import { useTranslate } from '../../i18n/use-translate'
 
 function Settings(): React.JSX.Element {
@@ -24,6 +25,8 @@ function Settings(): React.JSX.Element {
   const terminal = useSettingsTerminalModel(model, navigation)
   useSettingsRepoScrollEffects(model, interactions, navigation, terminal)
   const actions = useSettingsNavigationActions(model, interactions)
+
+  useSettingsPlace(model)
 
   if (!model.settings) {
     return renderSettingsLoading(interactions, t)

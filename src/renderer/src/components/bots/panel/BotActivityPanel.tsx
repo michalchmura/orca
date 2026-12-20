@@ -43,6 +43,7 @@ import {
   setBotSettingsPlace,
   useBotSettingsPlace
 } from '@/lib/bots/settings/bot-settings-place'
+import { useBotSettingsHistory } from '../settings-view/use-bot-settings-history'
 import { BotSettingsView } from '../settings-view/BotSettingsView'
 import {
   BOT_ITEM_GROUP_IDS,
@@ -126,6 +127,7 @@ function BotActivityForBot({ bot }: { bot: Bot }): React.JSX.Element {
 
 function BotActivityOrSettings({ bot }: { bot: Bot }): React.JSX.Element {
   const settings = useBotSettingsPlace('panel', bot)
+  useBotSettingsHistory('panel', botSettingsKey(bot), settings)
   const panel = React.useRef<HTMLDivElement | null>(null)
   if (!settings) {
     return (

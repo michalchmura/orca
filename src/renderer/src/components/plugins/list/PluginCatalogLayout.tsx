@@ -28,7 +28,7 @@ type PluginCatalogLayoutProps = {
   children: React.ReactNode
 }
 
-function isPluginCatalogFilter(value: string): value is PluginCatalogFilter {
+export function isPluginCatalogFilter(value: string): value is PluginCatalogFilter {
   return value === 'all' || value === 'installed' || value === 'available' || value === 'updates'
 }
 

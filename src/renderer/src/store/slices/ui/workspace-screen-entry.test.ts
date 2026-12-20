@@ -3,6 +3,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
 import { makeWorktree } from '../worktrees/worktree.test-fixture'
 import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import type { AppState } from '../../types'
+import { selectOpenPluginPage } from '../../open-plugin-page'
 import { makeStructuredChatTab } from '../tabs/tab-group.test-fixture'
 import { createSettingsSearchState } from '../settings/settings-search-state'
 import { createUISlice } from './create-ui-slice'
@@ -10,7 +11,9 @@ import {
   createWorktreeNavHistorySlice,
   setWorktreeNavActivator,
   setWorktreeNavScreenHooks,
-  setWorktreeNavViewActivator
+  setWorktreeNavViewActivator,
+  type WorktreeNavHistoryPageEntry,
+  type WorktreeNavHistoryPluginPageEntry
 } from './workspace-navigation-history'
 import type { WorkspaceScreenEntry } from './workspace-screen-entry'
 
@@ -46,6 +49,7 @@ function screen(
     rightSidebarTab: 'bot-activity',
     botPanel: 'bot',
     botItem: null,
+    places: {},
     ...layout
   }
 }
@@ -71,6 +75,16 @@ const workspaces = (...ids: string[]): AppState['worktreesByRepo'] => ({
 const show = (entry: WorkspaceScreenEntry, landed = false): void =>
   store.getState().recordScreenVisit(entry, landed)
 
+const page = (
+  view: WorktreeNavHistoryPageEntry['view'],
+  places: WorktreeNavHistoryPageEntry['places'] = {}
+): WorktreeNavHistoryPageEntry => ({ kind: 'page', view, places })
+
+const visit = (
+  entry: WorktreeNavHistoryPageEntry | WorktreeNavHistoryPluginPageEntry,
+  landed = false
+): void => store.getState().recordScreenVisit(entry, landed)
+
 const steps = (): (string | null)[] =>
   store
     .getState()
@@ -91,7 +105,7 @@ beforeEach(() => {
   openTabs({ A: ['1', '2', '3'], B: ['9'] })
   setWorktreeNavActivator(() => true)
   setWorktreeNavViewActivator(() => {})
-  setWorktreeNavScreenHooks({ capture: () => {}, restore: restored })
+  setWorktreeNavScreenHooks({ capture: () => {}, land: () => {}, restore: restored })
 })
 
 afterEach(() => {
@@ -104,7 +118,6 @@ afterEach(() => {
 describe('workspace screens in Back/Forward history', () => {
   it('goes back to the tab, panel and item as they were left, then forward again', () => {
     store.getState().recordWorktreeVisit('A')
-    show(screen('A', '1'))
     show(screen('A', '1', { botItem: 'item-84' }))
     show(screen('A', '2'))
     store.getState().recordWorktreeVisit('B')
@@ -186,7 +199,7 @@ describe('workspace screens in Back/Forward history', () => {
 
   it('steps back when a page over the workspace closes, keeping it ahead', () => {
     show(screen('A', '1'))
-    store.getState().recordViewVisit({ kind: 'page', view: 'mobile' })
+    store.getState().recordViewVisit(page('mobile'))
     show(screen('A', '1'))
     expect(steps()).toEqual(['A/1', 'page'])
     expect(store.getState().worktreeNavHistoryIndex).toBe(0)
@@ -212,6 +225,130 @@ describe('workspace screens in Back/Forward history', () => {
     expect(steps()).toEqual(['A/1', 'B'])
     store.getState().hydrateNavHistory({ worktreeNavHistory: ['A'], worktreeNavHistoryIndex: 0 })
     expect(steps()).toEqual(['A/1', 'B'])
+  })
+
+  it('keeps a plugin page the window was opened for when the saved history comes back', () => {
+    store.getState().recordViewVisit(fleet)
+    store
+      .getState()
+      .hydrateNavHistory({ worktreeNavHistory: ['A', 'B'], worktreeNavHistoryIndex: 1 })
+    expect(store.getState()).toMatchObject({
+      worktreeNavHistory: ['A', 'B', fleet],
+      worktreeNavHistoryIndex: 2
+    })
+  })
+
+  it('finds the plugin page ahead when Back went to an older Settings step', () => {
+    show(screen('A', '1'))
+    visit(page('settings'))
+    visit({ ...fleet, places: {} })
+    visit(page('settings'))
+    store.setState({
+      activeView: 'settings',
+      previousViewBeforeSettings: 'plugins',
+      worktreeNavHistoryIndex: 1
+    })
+    store.getState().closeSettingsPage()
+    expect(selectOpenPluginPage(store.getState())?.tabKey).toBe(fleet.tabKey)
+  })
+
+  it('adds a step for another item, panel tab or place, not for opening the panel', () => {
+    const place = (value: string | null) => ({ places: { 'terminal:bot-settings': value } })
+    show(screen('A', '1', { rightSidebarOpen: false }))
+    show(screen('A', '1'))
+    expect(steps()).toHaveLength(1)
+    show(screen('A', '1', { botItem: 'item-84' }))
+    show(screen('A', '1', { botItem: 'item-85' }))
+    show(screen('A', '1', { botItem: 'item-85', rightSidebarTab: 'bot-chats' }))
+    expect(steps()).toHaveLength(4)
+    show(screen('A', '1', { botItem: 'item-85', rightSidebarTab: 'bot-chats', ...place(null) }))
+    expect(steps()).toHaveLength(4)
+    show(screen('A', '1', { botItem: 'item-85', rightSidebarTab: 'bot-chats', ...place('soul') }))
+    expect(steps()).toHaveLength(5)
+  })
+
+  it('steps through what was opened in a page, then leaves it', () => {
+    const open = (section: string) => page('settings', { 'settings:section': section })
+    show(screen('A', '1'))
+    visit(page('settings'))
+    visit(open('general'))
+    visit(open('bots'))
+    expect(store.getState().worktreeNavHistory).toEqual([
+      screen('A', '1'),
+      open('general'),
+      open('bots')
+    ])
+    store.getState().goBackWorktree()
+    visit(open('general'), true)
+    store.getState().goBackWorktree()
+    expect(restored.mock.lastCall?.[0]).toEqual(screen('A', '1'))
+    store.getState().goForwardWorktree()
+    store.getState().goForwardWorktree()
+    expect(store.getState().worktreeNavHistoryIndex).toBe(2)
+  })
+
+  it('turns the plain entry of Tasks into the page with its open source, and still rewinds past it', () => {
+    show(screen('A', '1'))
+    store.getState().recordViewVisit('skills')
+    visit(page('skills', { 'skills:tab': 'skills' }))
+    visit(page('skills', { 'skills:tab': 'shared' }))
+    store.getState().recordViewVisit('skills')
+    expect(store.getState().worktreeNavHistory).toHaveLength(3)
+    store.getState().closeSkillsPage()
+    expect(store.getState().worktreeNavHistoryIndex).toBe(0)
+  })
+
+  const fleet: WorktreeNavHistoryPluginPageEntry = {
+    kind: 'plugin-page',
+    tabKey: 'plugin:a.b/home',
+    title: 'Fleet',
+    pluginName: 'Fleet'
+  }
+
+  it('keeps the workspace behind a plugin page while a restart has not loaded it', () => {
+    const workspace = { id: 'A', hostId: null }
+    visit({ ...fleet, workspace, places: {} })
+    visit({ ...fleet, places: {} })
+    expect(store.getState().worktreeNavHistory).toEqual([{ ...fleet, workspace, places: {} }])
+  })
+
+  it('steps through a plugin page, which stays the open one, and back to the workspace', () => {
+    const open = (place: string) => ({ ...fleet, places: { 'plugins:page': place } })
+    show(screen('A', '1'))
+    store.getState().recordViewVisit(fleet)
+    visit(open('board'))
+    visit(open('task'))
+    // Its icon again: the page is open already.
+    store.getState().recordViewVisit(fleet)
+    expect(store.getState().worktreeNavHistory).toEqual([
+      screen('A', '1'),
+      open('board'),
+      open('task')
+    ])
+    store.setState({ activeView: 'plugins' })
+    expect(selectOpenPluginPage(store.getState())?.tabKey).toBe(fleet.tabKey)
+    store.getState().recordViewVisit('plugins')
+    expect(selectOpenPluginPage(store.getState())).toBeNull()
+    store.getState().closePluginsPage()
+    expect(store.getState().worktreeNavHistoryIndex).toBe(0)
+  })
+
+  it.each([
+    ['settings', 'previousViewBeforeSettings', 'closeSettingsPage'],
+    ['mobile', 'previousViewBeforeMobile', 'closeMobilePage'],
+    ['activity', 'previousViewBeforeActivity', 'closeActivityPage'],
+    ['space', 'previousViewBeforeSpace', 'closeSpacePage']
+  ] as const)('shows the plugin page again after %s closes over it', (view, before, close) => {
+    show(screen('A', '1'))
+    visit({ ...fleet, places: {} })
+    visit(page(view))
+    store.setState({ activeView: view, [before]: 'plugins' })
+    store.getState()[close]()
+    expect(selectOpenPluginPage(store.getState())?.tabKey).toBe(fleet.tabKey)
+    // Over anything else, closing leaves the step to the recorder.
+    store.setState({ activeView: view, [before]: 'tasks', worktreeNavHistoryIndex: 2 })
+    store.getState()[close]()
+    expect(store.getState()).toMatchObject({ activeView: 'tasks', worktreeNavHistoryIndex: 2 })
   })
 
   it('stays limited to 50 steps', () => {

@@ -31,6 +31,7 @@ import {
   type BotSettingsPage,
   botSettingsPageTitle,
   botSettingsKey,
+  registerBotSettingsPageLeave,
   registerBotSettingsPanelLeave,
   setBotSettingsPlace,
   useBotSettingsPlace
@@ -191,7 +192,10 @@ export function BotSettingsView({
   )
   const guards = useMemo(() => createBotSettingsLeaveGuards(), [])
   useEffect(
-    () => (host === 'panel' ? registerBotSettingsPanelLeave(guards.ask) : undefined),
+    () =>
+      host === 'panel'
+        ? registerBotSettingsPanelLeave(guards.ask)
+        : registerBotSettingsPageLeave(guards.ask),
     [guards, host]
   )
   // The subpage Back left, whose row takes focus on the root, and the root scroll position to restore.

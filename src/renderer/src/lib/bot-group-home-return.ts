@@ -1,5 +1,6 @@
 import { workspaceHistoryEntryMatches } from '@/store/slices/ui/workspace-navigation-workspace-entry'
 import { useAppStore } from '@/store'
+import { isSameHistoryStep } from '@/store/slices/ui/workspace-navigation-history'
 
 /**
  * Brings a group's home up and returns the way back to the workspace it replaced, for a room main
@@ -25,8 +26,7 @@ export function bringHomeUpWithReturn(bringHomeUp: () => void): () => void {
       canReturn &&
       now.activeView === up.activeView &&
       now.activeWorktreeId === up.activeWorktreeId &&
-      now.worktreeNavHistory === up.worktreeNavHistory &&
-      now.worktreeNavHistoryIndex === up.worktreeNavHistoryIndex
+      isSameHistoryStep(now, up)
     ) {
       now.goBackWorktree()
     }

@@ -11,8 +11,15 @@ import {
   automationsPageLocationKey,
   type AutomationsPageLocation
 } from './automations-page-location'
+import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+import type { ViewPlaces } from '../../navigation/view-places'
 import { readWorkspaceHistoryEntry } from './workspace-navigation-workspace-entry'
-import { isScreenEntry, screenEntryKey, type WorkspaceScreenEntry } from './workspace-screen-entry'
+import {
+  isScreenEntry,
+  screenEntryKey,
+  sortedPlaces,
+  type WorkspaceScreenEntry
+} from './workspace-screen-entry'
 
 // Why: entries may be page sentinels, not just worktree IDs; names keep the "worktree" prefix for call-site stability.
 export type WorktreeNavHistorySimpleViewEntry =
@@ -65,11 +72,17 @@ export type WorktreeNavHistoryPluginPageEntry = {
   tabKey: `plugin:${string}`
   title: string
   pluginName: string
+  /** The workspace behind it, whose paired server may supply the page. */
+  workspace?: { id: string; hostId: ExecutionHostId | null }
+  /** What was open in it; absent until its visit is first recorded. */
+  places?: ViewPlaces
 }
-/** A page that keeps no history of its own. */
+/** A page and what is open in it. */
 export type WorktreeNavHistoryPageEntry = {
   kind: 'page'
-  view: Exclude<TopLevelView, 'terminal' | WorktreeNavHistorySimpleViewEntry>
+  view: Exclude<TopLevelView, 'terminal' | 'automations'>
+  /** What was open in it. */
+  places: ViewPlaces
 }
 export type WorktreeNavHistoryViewEntry =
   | { kind: 'start-page'; id: number }
@@ -96,6 +109,14 @@ export function isViewEntry(entry: WorktreeNavHistoryEntry): entry is WorktreeNa
   return isSimpleViewEntry(entry) || (typeof entry === 'object' && !isScreenEntry(entry))
 }
 
+/** Whether an entry is `view`'s page, whatever is open in it. */
+export function isEntryOfView(entry: WorktreeNavHistoryEntry | undefined, view: string): boolean {
+  return (
+    (typeof entry === 'string' && isSimpleViewEntry(entry) && entry === view) ||
+    (typeof entry === 'object' && entry.kind === 'page' && entry.view === view)
+  )
+}
+
 /** The workspace an entry shows; null for pages. */
 export function historyEntryWorkspaceId(entry: WorktreeNavHistoryEntry | undefined): string | null {
   if (entry === undefined || isViewEntry(entry)) {
@@ -115,10 +136,10 @@ export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
     return `view:start-page:${entry.id}`
   }
   if (entry.kind === 'plugin-page') {
-    return `view:plugin-page:${entry.tabKey}`
+    return `view:plugin-page:${JSON.stringify([entry.tabKey, sortedPlaces(entry.places ?? {})])}`
   }
   if (entry.kind === 'page') {
-    return `view:page:${entry.view}`
+    return `view:page:${JSON.stringify([entry.view, sortedPlaces(entry.places)])}`
   }
   if (entry.kind === 'automations-page') {
     return `view:automations-page:${automationsPageLocationKey(entry.location)}`

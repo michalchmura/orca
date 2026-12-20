@@ -5,6 +5,7 @@ import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-vi
 import type { UISlice } from './ui-slice-contract'
 import {
   findPrevLiveNonTaskStackHistoryIndex,
+  isEntryOfView,
   taskHistoryDetail
 } from './workspace-navigation-history'
 import { hasFeatureInteraction } from '../../../../../shared/feature-education/interactions/feature-interactions'
@@ -159,7 +160,7 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
       const detailEntry = taskHistoryDetail(data)
       const currentEntry = get().worktreeNavHistory[get().worktreeNavHistoryIndex]
       const currentIsTaskStack =
-        currentEntry === 'tasks' ||
+        isEntryOfView(currentEntry, 'tasks') ||
         (typeof currentEntry === 'object' && currentEntry.kind === 'task-detail')
       if (!detailEntry || !currentIsTaskStack) {
         get().recordViewVisit('tasks')
@@ -249,13 +250,16 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
         const currentEntry = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
         let nextHistoryIndex = state.worktreeNavHistoryIndex
         if (
-          currentEntry === 'tasks' ||
+          isEntryOfView(currentEntry, 'tasks') ||
           (typeof currentEntry === 'object' && currentEntry.kind === 'task-detail')
         ) {
           const prev = findPrevLiveNonTaskStackHistoryIndex(state)
           if (prev !== null) {
             nextHistoryIndex = prev
-          } else if (typeof currentEntry === 'object' && state.worktreeNavHistory[0] === 'tasks') {
+          } else if (
+            typeof currentEntry === 'object' &&
+            isEntryOfView(state.worktreeNavHistory[0], 'tasks')
+          ) {
             nextHistoryIndex = 0
           }
         }

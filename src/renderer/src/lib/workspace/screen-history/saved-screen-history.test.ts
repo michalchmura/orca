@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest'
-import type { WorktreeNavHistoryEntry } from '@/store/slices/ui/workspace-navigation-history'
+import type {
+  WorktreeNavHistoryEntry,
+  WorktreeNavHistoryPluginPageEntry
+} from '@/store/slices/ui/workspace-navigation-history'
 import { parseScreenHistory, serializeScreenHistory } from './saved-screen-history'
 
 const chat: WorktreeNavHistoryEntry = {
@@ -13,33 +16,48 @@ const chat: WorktreeNavHistoryEntry = {
   rightSidebarOpen: true,
   rightSidebarTab: 'bot-activity',
   botPanel: 'runtime:spark/bot',
-  botItem: 'item-84'
+  botItem: 'item-84',
+  places: { 'terminal:bot-settings': null }
 }
 
-const FLEET: WorktreeNavHistoryEntry = {
+const FLEET: WorktreeNavHistoryPluginPageEntry = {
   kind: 'plugin-page',
   tabKey: 'plugin:acme.fleet/home',
   title: 'Fleet',
-  pluginName: 'Fleet'
+  pluginName: 'Fleet',
+  workspace: { id: 'repo::/a', hostId: null },
+  places: { 'plugins:page': 'board' }
 }
 
 it('reads the plugin pages an older Orca saved', () => {
-  const saved = (pluginPage: string | null) => ({ kind: 'page', view: 'plugins', pluginPage })
+  const saved = (pluginPage: string | null) => ({
+    kind: 'page',
+    view: 'plugins',
+    pluginPage,
+    ...(pluginPage ? { workspace: { id: 'repo::/a', hostId: null } } : {}),
+    places: { 'plugins:page': 'board' }
+  })
   const raw = JSON.stringify({ entries: [saved('plugin:acme.fleet/home'), saved(null)], index: 0 })
   expect(parseScreenHistory(raw)).toEqual({
     worktreeNavHistory: [
-      { kind: 'plugin-page', tabKey: 'plugin:acme.fleet/home', title: '', pluginName: '' },
-      'plugins'
+      { ...FLEET, title: '', pluginName: '' },
+      { kind: 'page', view: 'plugins', places: { 'plugins:page': 'board' } }
     ],
     worktreeNavHistoryIndex: 0
   })
 })
 
 it('brings screens back after a restart', () => {
-  const history = {
-    worktreeNavHistory: ['repo::/a', chat, { kind: 'page', view: 'settings' }, FLEET, 'plugins'],
+  const history: Parameters<typeof serializeScreenHistory>[0] = {
+    worktreeNavHistory: [
+      'repo::/a',
+      chat,
+      { kind: 'page', view: 'settings', places: {} },
+      FLEET,
+      { kind: 'page', view: 'plugins', places: { 'plugins:catalog-tab': 'all' } }
+    ],
     worktreeNavHistoryIndex: 1
-  } satisfies Parameters<typeof serializeScreenHistory>[0]
+  }
   expect(parseScreenHistory(serializeScreenHistory(history))).toEqual(history)
 })
 
@@ -76,4 +94,11 @@ it('drops damaged entries and keeps the cursor on the entry it named', () => {
   })
   expect(parseScreenHistory('{"entries":')).toBeNull()
   expect(parseScreenHistory(null)).toBeNull()
+})
+
+it('reads a history saved before steps inside a view existed', () => {
+  const raw = '{"entries":[{"kind":"page","view":"mobile","pluginPage":null}],"index":0}'
+  expect(parseScreenHistory(raw)?.worktreeNavHistory).toEqual([
+    { kind: 'page', view: 'mobile', places: {} }
+  ])
 })

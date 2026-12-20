@@ -12,7 +12,9 @@ import {
   type WorkspaceNavigationCatalog
 } from './workspace-navigation-live-entry'
 import {
+  isSamePage,
   isScreenEntry,
+  recordPage,
   recordWorkspaceScreen,
   screenTabClosed,
   type WorkspaceScreenEntry
@@ -28,8 +30,11 @@ import {
 import {
   getHistoryEntryKey,
   historyEntryWorkspaceId,
+  isEntryOfView,
   isViewEntry,
   type WorktreeNavHistoryEntry,
+  type WorktreeNavHistoryPageEntry,
+  type WorktreeNavHistoryPluginPageEntry,
   type WorktreeNavHistorySimpleViewEntry,
   type WorktreeNavHistoryTaskDetailEntry,
   type WorktreeNavHistoryViewEntry
@@ -38,6 +43,7 @@ import {
 export {
   getHistoryEntryKey,
   historyEntryWorkspaceId,
+  isEntryOfView,
   isViewEntry,
   type WorktreeNavHistoryAutomationsPageEntry,
   type WorktreeNavHistoryEntry,
@@ -64,7 +70,10 @@ export type WorktreeNavHistorySlice = {
   recordWorktreeVisit: (worktreeId: string, executionHostId?: ExecutionHostId) => void
   recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
   /** `landed`: the first record after Back/Forward, which updates that step instead of adding one. */
-  recordScreenVisit: (screen: WorkspaceScreenEntry, landed: boolean) => void
+  recordScreenVisit: (
+    screen: WorkspaceScreenEntry | WorktreeNavHistoryPageEntry | WorktreeNavHistoryPluginPageEntry,
+    landed: boolean
+  ) => void
   /** Puts back the history saved on this computer, unless this session already made its own. */
   hydrateNavHistory: (
     saved: Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
@@ -75,9 +84,11 @@ export type WorktreeNavHistorySlice = {
 
 type ActivateFn = (worktreeId: string, executionHostId?: ExecutionHostId) => unknown
 type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
-/** The screen recorder: `capture` records the shown screen before it is left, `restore` lays one out. */
+/** The screen recorder: `capture` records the shown screen before it is left, `land` marks the
+ *  next one as reached by Back/Forward, `restore` lays one out. */
 export type WorktreeNavScreenHooks = {
-  capture: () => void
+  capture: (asUpdate?: boolean) => void
+  land: () => void
   restore: (entry: WorkspaceScreenEntry) => void
 }
 
@@ -99,8 +110,20 @@ export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null):
   screenHooks = hooks
 }
 
+/** Records the shown screen now, before something in it changes. */
+export function captureShownScreen(): void {
+  screenHooks?.capture()
+}
+
+/** Records the shown screen now, as a change of the current step. */
+export function updateShownStep(): void {
+  screenHooks?.capture(true)
+}
+
 function isTaskStackEntry(entry: WorktreeNavHistoryEntry): boolean {
-  return entry === 'tasks' || (typeof entry === 'object' && entry.kind === 'task-detail')
+  return (
+    isEntryOfView(entry, 'tasks') || (typeof entry === 'object' && entry.kind === 'task-detail')
+  )
 }
 
 function isSameHistoryEntry(
@@ -219,7 +242,20 @@ export function appendHistoryEntry(
     return s
   }
   // Why: de-dup only against the current entry so A -> B -> A stays a valid stack.
-  if (isSameHistoryEntry(s.worktreeNavHistory[s.worktreeNavHistoryIndex], entry)) {
+  const current = s.worktreeNavHistory[s.worktreeNavHistoryIndex]
+  if (isSameHistoryEntry(current, entry)) {
+    return s
+  }
+  if (typeof entry === 'string' && isEntryOfView(current, entry)) {
+    return s
+  }
+  // Opened again while it shows; the recorder adds what is open in it.
+  if (
+    typeof entry === 'object' &&
+    entry.kind === 'plugin-page' &&
+    !entry.places &&
+    isSamePage(current, entry)
+  ) {
     return s
   }
 
@@ -316,10 +352,6 @@ export function taskHistoryDetail(
           : null
 }
 
-function isEntryOfView(entry: WorktreeNavHistoryEntry, view: AppState['activeView']): boolean {
-  return entry === view || (typeof entry === 'object' && 'view' in entry && entry.view === view)
-}
-
 /** Escape reveals the opener, which may be ahead of the composer after Back. */
 export function historyIndexAfterLeavingStartPage(
   state: AppState,
@@ -341,11 +373,12 @@ export function historyIndexAfterLeavingStartPage(
       )
     }
     if (view === 'tasks') {
-      return isSameHistoryEntry(entry, taskHistoryDetail(state.taskPageData) ?? 'tasks')
+      const detail = taskHistoryDetail(state.taskPageData)
+      return detail ? isSameHistoryEntry(entry, detail) : isEntryOfView(entry, 'tasks')
     }
     if (view === 'plugins') {
       return openerPage === undefined
-        ? entry === 'plugins'
+        ? isEntryOfView(entry, 'plugins')
         : typeof entry === 'object' && entry.kind === 'plugin-page' && entry.tabKey === openerPage
     }
     return view === 'automations' ? isAutomationsHistoryEntry(entry) : isEntryOfView(entry, view)
@@ -407,7 +440,7 @@ export function rewindHistoryIndexPastView(
       ? isAutomationsHistoryEntry(entry)
       : view === 'plugins'
         ? entry !== undefined && viewOfHistoryEntry(entry) === view
-        : entry === view
+        : isEntryOfView(entry, view)
   if (!isView(state.worktreeNavHistory[state.worktreeNavHistoryIndex])) {
     return state.worktreeNavHistoryIndex
   }
@@ -443,7 +476,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
     set((s) => appendWorkspaceVisit(s, id, executionHostId) ?? s),
   recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
   recordScreenVisit: (screen, landed) =>
-    set((s) => recordWorkspaceScreen(s, screen, s, appendHistoryEntry, landed)),
+    set((s) =>
+      isScreenEntry(screen)
+        ? recordWorkspaceScreen(s, screen, s, appendHistoryEntry, landed)
+        : recordPage(s, screen, appendHistoryEntry, landed)
+    ),
   hydrateNavHistory: (saved) =>
     set((s) => {
       const [first, second] = s.worktreeNavHistory
@@ -506,6 +543,7 @@ function navigateToIndex(
       // Why: use setActiveView (not open*Page) so replay doesn't mutate previousViewBefore* or fire page-open side effects.
       viewActivator(targetEntry)
       set({ worktreeNavHistoryIndex: targetIndex })
+      screenHooks?.land()
     } else {
       if (!activator) {
         // Why: warn (not a silent no-op) so a missing activator is diagnosable.
@@ -521,6 +559,7 @@ function navigateToIndex(
         const visit = workspaceHistoryEntry(get(), worktreeId, executionHostId)
         const preview = previewWorkspaceHistory(get(), visit, direction, targetIndex)
         set({ worktreeNavHistoryIndex: targetIndex, ...preview })
+        screenHooks?.land()
         if (screen) {
           screenHooks?.restore(screen)
         }

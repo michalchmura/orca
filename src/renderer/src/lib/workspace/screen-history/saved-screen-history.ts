@@ -22,11 +22,29 @@ const tabRef = z.object({
   entityId: z.string()
 })
 
+const savedHostId = z
+  .string()
+  .nullable()
+  .transform((id) => normalizeExecutionHostId(id))
+
+// Absent in histories saved before steps inside a view were recorded.
+const savedPlaces = z.record(z.string(), z.string().nullable()).default({})
+
 const savedEntry = z.union([
   z.string().min(1),
   z.object({
     kind: z.literal('page'),
-    view: z.enum(['settings', 'activity', 'space', 'mobile'])
+    view: z.enum([
+      'settings',
+      'activity',
+      'space',
+      'plugins',
+      'mobile',
+      'tasks',
+      'skills',
+      'artifacts'
+    ]),
+    places: savedPlaces
   }),
   z.object({
     kind: z.literal('plugin-page'),
@@ -34,15 +52,14 @@ const savedEntry = z.union([
       (value) => typeof value === 'string' && isPluginPanelTabKey(value)
     ),
     title: z.string(),
-    pluginName: z.string()
+    pluginName: z.string(),
+    workspace: z.object({ id: z.string().min(1), hostId: savedHostId }).optional(),
+    places: savedPlaces
   }),
   z.object({
     kind: z.literal('workspace-screen'),
     worktreeId: z.string().min(1),
-    hostId: z
-      .string()
-      .nullable()
-      .transform((id) => normalizeExecutionHostId(id)),
+    hostId: savedHostId,
     tab: tabRef.nullable(),
     otherTabs: z.array(tabRef),
     sidebarOpen: z.boolean(),
@@ -50,7 +67,8 @@ const savedEntry = z.union([
     rightSidebarOpen: z.boolean(),
     rightSidebarTab: z.string().transform((tab) => normalizeRightSidebarRoute(tab).rightSidebarTab),
     botPanel: z.string().nullable(),
-    botItem: z.string().nullable()
+    botItem: z.string().nullable(),
+    places: savedPlaces
   })
 ])
 
@@ -59,10 +77,10 @@ function fromOlderOrca(candidate: unknown): unknown {
   if (!isPlainRecord(candidate) || candidate.kind !== 'page' || candidate.view !== 'plugins') {
     return candidate
   }
-  const { pluginPage } = candidate
+  const { pluginPage, workspace, places } = candidate
   return typeof pluginPage === 'string'
-    ? { kind: 'plugin-page', tabKey: pluginPage, title: '', pluginName: '' }
-    : 'plugins'
+    ? { kind: 'plugin-page', tabKey: pluginPage, title: '', pluginName: '', workspace, places }
+    : candidate
 }
 
 const savedHistory = z.object({ entries: z.array(z.unknown()), index: z.number().int() })

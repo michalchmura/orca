@@ -7,19 +7,21 @@ import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
 import { createListenerSet } from '#shared/collections/listener-set'
 
 /** One drill-in of the view; the root has none. */
-export type BotSettingsPage =
-  | 'agent'
-  | 'permissions'
-  | 'computer'
-  | 'look-around'
-  | 'tidy-up'
-  | 'soul'
-  | 'memory'
-  | 'connectors'
-  | 'who-can-ask'
-  | 'tools'
-  | 'skills'
-  | 'sharing'
+export const BOT_SETTINGS_PAGES = [
+  'agent',
+  'permissions',
+  'computer',
+  'look-around',
+  'tidy-up',
+  'soul',
+  'memory',
+  'connectors',
+  'who-can-ask',
+  'tools',
+  'skills',
+  'sharing'
+] as const
+export type BotSettingsPage = (typeof BOT_SETTINGS_PAGES)[number]
 
 export type BotSettingsHost = 'panel' | 'page'
 
@@ -65,8 +67,15 @@ export function readBotSettingsPlace(host: BotSettingsHost): BotSettingsPlace | 
 
 /** The place `host` shows for this bot; null when it shows another bot or none. */
 export function useBotSettingsPlace(host: BotSettingsHost, bot: BotRef): BotSettingsPlace | null {
+  return useBotSettingsPlaceByKey(host, botSettingsKey(bot))
+}
+
+export function useBotSettingsPlaceByKey(
+  host: BotSettingsHost,
+  botKey: string
+): BotSettingsPlace | null {
   const place = useSyncExternalStore(listeners.subscribe, () => places[host])
-  return place?.botKey === botSettingsKey(bot) ? place : null
+  return place?.botKey === botKey ? place : null
 }
 
 /** The place whose row is lit now, in either host; a new link makes a new one. */
@@ -86,6 +95,23 @@ export function registerBotSettingsPanelLeave(ask: () => Promise<boolean>): () =
       askPanel = null
     }
   }
+}
+
+let askPage: (() => Promise<boolean>) | null = null
+
+/** The same question in Settings › Bots. */
+export function registerBotSettingsPageLeave(ask: () => Promise<boolean>): () => void {
+  askPage = ask
+  return () => {
+    if (askPage === ask) {
+      askPage = null
+    }
+  }
+}
+
+/** Whether Back or Forward may leave the open page. */
+export function mayLeaveBotSettings(host: BotSettingsHost): Promise<boolean> {
+  return (host === 'panel' ? askPanel : askPage)?.() ?? Promise.resolve(true)
 }
 
 /** Runs `leave` once the panel's open page may go, such as Soul with an edit it would lose; false

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { useViewPlace } from '@/lib/workspace/screen-history/use-view-place'
 import { toast } from 'sonner'
 import { VirtualizedList } from '@/components/ui/virtualized-list'
 import { useTranslate } from '@/i18n/use-translate'
@@ -63,6 +64,9 @@ export function SkillsList({
   // Anchor ranges by stable skill ID so filtering cannot silently move the anchor to another row.
   const anchorIdRef = useRef<string | null>(null)
   const [detailSkill, setDetailSkill] = useState<DiscoveredSkill | null>(null)
+  useViewPlace('skill', detailSkill?.id ?? null, (place) =>
+    setDetailSkill(allSkills.find((skill) => skill.id === place) ?? null)
+  )
   const [focusedId, setFocusedId] = useState<string | null>(null)
 
   useEffect(() => {

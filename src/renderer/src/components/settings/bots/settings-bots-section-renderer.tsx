@@ -18,8 +18,10 @@ import { BotSettingsView } from '../../bots/settings-view/BotSettingsView'
 import {
   botSettingsKey,
   readBotSettingsPlace,
-  setBotSettingsPlace
+  setBotSettingsPlace,
+  useBotSettingsPlaceByKey
 } from '@/lib/bots/settings/bot-settings-place'
+import { useBotSettingsHistory } from '../../bots/settings-view/use-bot-settings-history'
 import { BotsSettingsPane } from './BotsSettingsPane'
 import { BOTS_SETTINGS_SECTION_ID, botIdFromSettingsSectionId } from './bot-settings-section-ids'
 
@@ -32,6 +34,7 @@ function showBotsList(): void {
 function BotSettingsSectionBody({ botKey }: { botKey: string }): React.JSX.Element | null {
   const bot = useBots().find((entry) => botSettingsKey(entry) === botKey)
   const access = useBotAccess(bot ?? { hostId: LOCAL_EXECUTION_HOST_ID })
+  useBotSettingsHistory('page', botKey, useBotSettingsPlaceByKey('page', botKey))
   // Leaving the bot's page (another nav entry, closing Settings) brings it back at its root.
   useEffect(
     () => () => {

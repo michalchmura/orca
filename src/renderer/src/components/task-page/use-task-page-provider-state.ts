@@ -15,6 +15,7 @@ import type {
 import type { GitLabPartialFailure } from './gitlab/merge-gitlab-task-rows'
 import { getRepoBackedTaskEmptyState } from './task-page-empty-state'
 import { isGitLabIssueFilter, isGitLabMRFilter } from './task-page-source-context'
+import { useViewPlace } from '@/lib/workspace/screen-history/use-view-place'
 import { useTaskSearchDebouncedApply } from './use-task-search-debounced-apply'
 export function useTaskPageProviderState(
   groups: Pick<TaskPageGroups, 'taskPage' | 'repoScope' | 'listOptions' | 'sourceState'>
@@ -32,6 +33,13 @@ export function useTaskPageProviderState(
   const linearViewPersistReadyRef = useRef(false)
   const jiraSearchPersistReadyRef = useRef(false)
   const [taskResumeApplied, setTaskResumeApplied] = useState(false)
+  useViewPlace('source', taskSource, (place) => {
+    const provider = visibleTaskProviders.find((candidate) => candidate === place)
+    if (provider) {
+      taskSourceManuallyChangedRef.current = true
+      setTaskSource(provider)
+    }
+  })
 
   // Sidebar source clicks change pageData after mount; synchronize beyond useState’s initial value.
   useEffect(() => {

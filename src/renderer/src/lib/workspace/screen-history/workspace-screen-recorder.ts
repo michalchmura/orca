@@ -1,9 +1,13 @@
 import { subscribeOpenBotItems } from '@/components/bots/items/use-bot-item-walk'
+import { selectPageWorkspace } from '@/lib/workspace/activation/worktree-nav-view-history-replay'
 import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { useAppStore } from '@/store/index'
+import { showViewPlaces, subscribeViewPlaces } from '@/store/navigation/view-places'
+import { selectStartPageShown } from '@/store/slices/ui/start-page-state'
 import {
   getHistoryEntryKey,
-  setWorktreeNavScreenHooks
+  setWorktreeNavScreenHooks,
+  type WorktreeNavHistoryPluginPageEntry
 } from '@/store/slices/ui/workspace-navigation-history'
 import { isScreenEntry, type WorkspaceScreenEntry } from '@/store/slices/ui/workspace-screen-entry'
 import { subscribeAppStoreKeys, type AppStoreKey } from '@/store/use-app-store-keys'
@@ -41,6 +45,31 @@ const SEAM_SCREEN_FIELDS: readonly AppStoreKey[] = [
   'isNavigatingHistory'
 ]
 
+/** After a restart a plugin page can show before its paired server has listed the workspace behind it. */
+function whenPageWorkspaceLoads(
+  entry: WorktreeNavHistoryPluginPageEntry,
+  onSelected: () => void
+): () => void {
+  if (selectPageWorkspace(entry.workspace)) {
+    return () => {}
+  }
+  const stop = subscribeAppStoreKeys(
+    ['worktreesByRepo', 'folderWorkspaces', 'activeView', 'activeWorktreeId'],
+    () => {
+      const state = useAppStore.getState()
+      // The user went on to something else meanwhile.
+      const left = state.activeView !== 'plugins' || state.activeWorktreeId !== null
+      if (left || selectPageWorkspace(entry.workspace)) {
+        stop()
+        if (!left) {
+          onSelected()
+        }
+      }
+    }
+  )
+  return stop
+}
+
 /** Keeps Back/Forward history on the screens the user stops at, and saves it on this computer. */
 export function installWorkspaceScreenRecorder(): () => void {
   const persists = isMainWindow()
@@ -63,12 +92,13 @@ export function installWorkspaceScreenRecorder(): () => void {
     if (!loading) {
       const state = useAppStore.getState()
       const screen = describeShownScreen(state)
-      if (isScreenEntry(screen)) {
+      if (screen) {
         state.recordScreenVisit(screen, landed)
-      } else if (screen) {
-        state.recordViewVisit(screen)
       }
-      landed = false
+      // A start page is its own step, so what the user opens from it is a new one.
+      if (screen || selectStartPageShown(state)) {
+        landed = false
+      }
     }
     if (persists && !useAppStore.getState().appRailPreview) {
       const text = serializeScreenHistory(useAppStore.getState())
@@ -112,6 +142,7 @@ export function installWorkspaceScreenRecorder(): () => void {
     }
   }
 
+  let stopWaiting = (): void => {}
   const saved = persists ? readSavedScreenHistory() : null
   if (saved) {
     useAppStore.getState().hydrateNavHistory(saved)
@@ -120,27 +151,46 @@ export function installWorkspaceScreenRecorder(): () => void {
     // Orca reopens the workspace and its tabs itself, but not a bot page's panel and open item.
     if (isScreenEntry(current) && current.worktreeId === state.activeWorktreeId) {
       restoreScreenPanels(current)
+    } else if (
+      typeof current === 'object' &&
+      current.kind === 'page' &&
+      current.view === state.activeView
+    ) {
+      showViewPlaces(current.places)
+    } else if (
+      typeof current === 'object' &&
+      current.kind === 'plugin-page' &&
+      state.activeView === 'plugins'
+    ) {
+      const places = current.places ?? {}
+      showViewPlaces(places)
+      stopWaiting = whenPageWorkspaceLoads(current, () => showViewPlaces(places))
     }
   }
   setWorktreeNavScreenHooks({
-    capture: () => {
+    capture: (asUpdate = false) => {
       if (timer !== null) {
+        landed ||= asUpdate
         record()
       }
     },
-    restore: (entry) => {
+    land: () => {
       landed = true
+    },
+    restore: (entry) => {
       restoreScreenPanels(entry)
       loading = restoreScreenTabs(entry) ? null : { entry, until: Date.now() + TAB_LOAD_MS }
     }
   })
   const unsubscribes = [
     subscribeAppStoreKeys(SEAM_SCREEN_FIELDS, onChange),
-    subscribeOpenBotItems(onChange)
+    subscribeOpenBotItems(onChange),
+    subscribeViewPlaces(onChange)
   ]
   settleLater()
   return () => {
     stopTimer()
+    stopWaiting()
     setWorktreeNavScreenHooks(null)
     unsubscribes.forEach((unsubscribe) => unsubscribe())
   }
