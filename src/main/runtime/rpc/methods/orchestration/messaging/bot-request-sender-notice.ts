@@ -82,6 +82,7 @@ export function tellSender(
       // The outcome and its notice commit together, so a crash can't record one without the other.
       claim: () => db.botRequestOutcomes.recordBotRequestOutcome(request.id, outcome),
       ends: true,
+      unread: record.noReply,
       // A local handoff the recipient read and ended its turn on is still its job; record the outcome
       // passively on the sender's card/room instead of waking the sender with mail.
       passiveLocally:
@@ -111,7 +112,8 @@ export function tellSenderNotStarted(
     body: botRequestNotStartedText(record, request, why),
     settled: () => {},
     claim: () => claimBotRequestPendingNotice(db, request.id, attempt),
-    ends: false
+    ends: false,
+    unread: record.noReply
   })
 }
 
@@ -131,7 +133,8 @@ export function tellSenderHeld(
     body: botRequestHeldText(record, request),
     settled: () => {},
     claim: () => claimBotRequestHeldNotice(db, request.id),
-    ends: false
+    ends: false,
+    unread: record.noReply
   })
 }
 
@@ -155,6 +158,8 @@ type Notice = {
   ends: boolean
   /** Claims without mailing a local sender; a paired sender is still told. */
   passiveLocally?: boolean
+  /** The sender reads no replies: claims without telling it. */
+  unread?: true
 }
 
 /** Sends a notice by the route the request came on: over its paired conversation, from the bot's
@@ -182,7 +187,7 @@ function deliverNotice(
     }
     const queued = runLifecycleWriteTransaction(db.db, 'bot_request_peer_notice', () => {
       notice.settled()
-      if (!notice.claim()) {
+      if (!notice.claim() || notice.unread) {
         return false
       }
       const id = generateId('msg')

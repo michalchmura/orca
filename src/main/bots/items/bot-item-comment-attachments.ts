@@ -41,8 +41,9 @@ export type BotItemCommentAttachmentDeps = {
    *  the store holds every comment image. A paired client names store paths only. */
   local: boolean
   claim: AgentSessionAttachmentClaimer | null
-  /** The item's chat's live session and title; null when that chat is gone. */
-  chat: () => Promise<{ sessionId: string; title: string | null } | null>
+  /** The item's chat's live session and title; null when that chat is gone. 'later': the chat isn't
+   *  made yet, so the uploads are claimed by `claimFor` once it is. */
+  chat: 'later' | (() => Promise<{ sessionId: string; title: string | null } | null>)
 }
 
 export type BotItemCommentAttached = {
@@ -50,6 +51,8 @@ export type BotItemCommentAttached = {
   images: BotItemCommentImage[]
   /** The uploads claimed for the item's chat, when the comment names any. */
   claimed?: AdmittedCommentClaim
+  /** With `chat: 'later'`, when the text or images name any upload: claims them for that chat. */
+  claimFor?: (sessionId: string) => Promise<void>
 }
 
 /** The comment's text and images, named and sized on this host, once each upload it names is claimed
@@ -98,6 +101,13 @@ export async function admitBotItemCommentAttachments(
   const uploadIds = agentSessionAttachmentReferences(store.rootDir, body)
   if (uploadIds.size === 0) {
     return { text, images }
+  }
+  if (deps.chat === 'later') {
+    return {
+      text,
+      images,
+      claimFor: (sessionId) => claimBotItemCommentAttachments(deps.claim, sessionId, body)
+    }
   }
   const chat = await deps.chat()
   if (!chat) {

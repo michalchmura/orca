@@ -3,6 +3,7 @@ import {
   type ReportFollowUpAction
 } from './orchestration-report-follow-up'
 import { offersReplyHint } from './background-wake-sender'
+import { declinesReply } from './declined-reply'
 import {
   formatBotItemReportHint,
   type BotItemReportFact
@@ -189,7 +190,11 @@ function formatLegacyAwareCheckMessages(
       }
       if (!legacyReadOnly && message.follow_up) {
         lines.push(`[${formatReportFollowUpLine(message.follow_up)}]`)
-      } else if (!legacyReadOnly && offersReplyHint(message.from_handle, message.type)) {
+      } else if (
+        !legacyReadOnly &&
+        offersReplyHint(message.from_handle, message.type) &&
+        !declinesReply(message.payload)
+      ) {
         const replyTarget = message.to_handle ?? checkedTerminal
         const replyFrom =
           replyTarget.startsWith('run:') || replyTarget.startsWith('dispatch:')

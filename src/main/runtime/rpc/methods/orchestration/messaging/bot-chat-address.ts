@@ -61,25 +61,49 @@ export async function routeBotMail(
   const chat = input.homeOnceClosed
     ? await chatUnlessClosed(context.runtime, input.to, rawChat)
     : rawChat
-  const mail = await withItemMailFiles(context.runtime, input, chat)
   const newChat = chat === BOT_NEW_CHAT
-  let to = mail.to
   if (newChat) {
-    assertNewChatAddress(to, mail.params.type)
-  } else if (chat) {
-    to = await botChatAddress(context.runtime, to, chat)
+    assertNewChatAddress(input.to, input.params.type)
   }
-  // Checked first so other mail keeps sending without a pause before it is stored.
-  const toBot =
-    mayReachBot(context.runtime, to, mail.sender) &&
-    (await sendToBot(context, {
-      ...mail,
-      to,
-      newChat,
-      chatPicked: mail.params.item !== undefined,
-      pairedDevice: !!context.pairedDeviceId
-    }))
+  const mail = await withItemMailFiles(context.runtime, input, chat, newChat)
+  let to = mail.to
+  let stored = false
+  let toBot: Awaited<ReturnType<typeof sendToBot>> | false
+  try {
+    if (chat && !newChat) {
+      to = await botChatAddress(context.runtime, to, chat)
+    }
+    // Checked first so other mail keeps sending without a pause before it is stored.
+    toBot =
+      mayReachBot(context.runtime, to, mail.sender) &&
+      (await sendToBot(context, {
+        ...mail,
+        to,
+        newChat,
+        chatPicked: mail.params.item !== undefined,
+        pairedDevice: !!context.pairedDeviceId,
+        onAdmitted: () => {
+          input.onAdmitted?.()
+          stored = true
+        }
+      }))
+    if (!toBot && mail.claimFiles) {
+      throw new OrchestrationError(
+        'invalid_argument',
+        '--file with --chat new goes to a new chat of a bot, which this mail would not open. Nothing was sent.'
+      )
+    }
+  } catch (error) {
+    if (!stored) {
+      await mail.releaseFiles?.()
+    }
+    throw error
+  }
   if (toBot) {
+    // The bot already has this request, so this copy of its files goes with no message.
+    if (!stored) {
+      await mail.releaseFiles?.()
+    }
     return { receipt: toBot.receipt }
   }
   // Ordinary mail takes no image blocks: its admitted files all go in its body.

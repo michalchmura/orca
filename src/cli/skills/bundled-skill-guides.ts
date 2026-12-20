@@ -5229,6 +5229,11 @@ const ORCHESTRATION_MESSAGING_AND_GATES_REFERENCE_MARKDOWN = [
   "from another server needs no flag. See",
   "[Placement and remote execution](placement-and-remote.md).",
   "",
+  "`--file <path>` (repeat it) sends files with mail to `bot:<name>`, with",
+  "`--item <n>` or `--chat new`. With `--on` they are read here and copied to that",
+  "server. `--no-reply` with `--on` is only for a plugin or script that reads no",
+  "replies; as an agent, leave it out.",
+  "",
 ].join('\n')
 
 // oxfmt-ignore

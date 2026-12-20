@@ -7,6 +7,7 @@ export const ORCHESTRATION_SEND_FLAGS = [
   'file',
   'on',
   'on-client',
+  'no-reply',
   'run',
   'from',
   'subject',

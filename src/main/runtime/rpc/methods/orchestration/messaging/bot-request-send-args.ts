@@ -24,8 +24,10 @@ export type SendBotRequestArgs = ActingMail & {
   messageId?: string
   /** Who sent it as the card shows them, for a sender this Orca has no record of (another computer's). */
   senderSnapshot?: string
-  /** Store images claimed for the receiving chat (`send --item --file`). */
+  /** Store images the receiving chat claims (`send --file`). */
   images?: readonly string[]
+  /** With `--chat new --file`: claims the files for the chat made for this mail, before it is stored. */
+  claimFiles?: (sessionId: string) => Promise<void>
   /** Nudges the sender runs later instead of now. */
   held?: (() => void)[]
   /** Commits with the request's admission, before anyone is woken for it. */
@@ -35,3 +37,15 @@ export type SendBotRequestArgs = ActingMail & {
   /** Fall back to Home Chat at admission if the addressed chat is confirmed closed. */
   homeOnceClosed?: true
 }
+
+/** What the mail's route adds to it, carried on as it is. */
+export type RoutedMail = Pick<
+  SendBotRequestArgs,
+  | 'senderSnapshot'
+  | 'pairedSender'
+  | 'images'
+  | 'claimFiles'
+  | 'onAdmitted'
+  | 'chatPicked'
+  | 'homeOnceClosed'
+>
