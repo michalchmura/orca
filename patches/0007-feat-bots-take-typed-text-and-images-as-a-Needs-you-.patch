@@ -1,0 +1,984 @@
+From 966d83514fb2c964b3b2ffae870b4ce49174c5e9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 11:24:20 +0000
+Subject: [PATCH] feat(bots): take typed text and images as a Needs you answer
+ in the chat row
+
+The row now mounts the item page's own comment box under its options, so
+paste, drop, the file picker, limits and host uploads are the same ones.
+Questions in prose and decisions without options get it too.
+
+The draft belongs to one ask and stays in the durable draft store until the
+host has the answer, so a failed send or upload, a refusal, a chat switch
+or a restart keeps its text and images. Once the ask ends, the row says so
+and keeps the draft, which can't be sent.
+
+Refs #70416
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../bots/items/BotItemCommentBox.tsx          |  22 +--
+ .../bots/items/bot-item-comment-draft.test.ts |  26 +++-
+ .../bots/items/bot-item-comment-draft.ts      |  46 +++++++
+ .../components/bots/items/bot-item-gutter.ts  |   3 +
+ .../items/use-bot-item-pending-comments.ts    |  17 ++-
+ .../bot-items/NativeChatBotAskAnswer.tsx      |  94 ++++++++-----
+ .../bot-items/NativeChatBotAskBox.tsx         | 130 ++++++++++++++++++
+ .../NativeChatBotNeedsYouCard.fixture.tsx     |  31 ++++-
+ .../bot-items/NativeChatBotNeedsYouCard.tsx   |  74 ++++++++--
+ .../bot-items/bot-item-inline-ask.ts          |  35 ++++-
+ .../bot-items/bot-item-live-cache.ts          |  11 +-
+ .../bot-items/bot-item-live-read.ts           |  15 +-
+ .../native-chat-row-height-estimate.ts        |   4 +-
+ 13 files changed, 427 insertions(+), 81 deletions(-)
+ create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
+
+diff --git a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
+index 1a2469d7975..7a28db9e0a2 100644
+--- a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
++++ b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
+@@ -53,7 +53,7 @@ import { BOT_ITEM_LIMITS, type BotItem } from '../../../../../shared/bots/bot-it
+ import { botItemCommentDraftScope } from './bot-item-comment-draft'
+ import { useKeepFloatingTerminalTriggerClear } from '../../floating-terminal/trigger/floating-terminal-trigger-keep-clear'
+ import { BOT_ITEM_TOOL_ROW_TOUCH_FIT } from './BotItemStepper'
+-import { BOT_ITEM_BOX_INSET, BOT_ITEM_BOX_PADDING } from './bot-item-gutter'
++import { BOT_ITEM_PAGE_BOX, BOT_ITEM_ROW_BOX } from './bot-item-gutter'
+ import {
+   BotItemReplyingTo,
+   useBotItemReplyMark,
+@@ -92,6 +92,7 @@ function BotItemCommentField({
+   replyMark = NO_REPLY_MARK,
+   onShowQuestion,
+   onHeld,
++  row,
+   ref
+ }: {
+   bot: Bot
+@@ -113,10 +114,12 @@ function BotItemCommentField({
+   onHeld?: (askId: string) => void
+   /** The item pane's previous / next arrows, between the attach and mic buttons. */
+   nav?: React.ReactNode
++  /** Set on an ask's chat row: its own draft, which stays after a send until the host has it. */
++  row?: { scopeKey: string; placeholder: string; submitLabel: string; sendBlocked: boolean }
+   ref?: Ref<BotItemCommentBoxHandle>
+ }): React.JSX.Element {
+   const t = useTranslate()
+-  const scopeKey = botItemCommentDraftScope(bot, item.uid)
++  const scopeKey = row?.scopeKey ?? botItemCommentDraftScope(bot, item.uid)
+   const ime = useImeEnterGestureOwnership()
+   const { draft, setDraft, flushDraftAppends } = useNativeChatDraft(scopeKey, ime.isComposing)
+   const [caret, setCaret] = useState(draft.length)
+@@ -247,7 +250,7 @@ function BotItemCommentField({
+   // The thumbnails' order numbers their pills, as in chat.
+   const imageRow = useMemo(() => images.map(({ id }) => id), [images])
+   const pending = nativeChatImageSendBlock(images).holdsSend || attachments.pastedTextSaving
+-  const sendDisabled = empty || pending || mentions.sendHeld
++  const sendDisabled = empty || pending || mentions.sendHeld || row?.sendBlocked === true
+   const sendComment = (): void => {
+     if (sendDisabled || !admitNativeChatPastedText(scopeKey, draft, setNotice)) {
+       return
+@@ -270,7 +273,7 @@ function BotItemCommentField({
+       setNotice(botItemHeldAnswersLimitNotice(t, result))
+       return
+     }
+-    const cleared = clearNativeChatComposerDraftIfUnchanged(scopeKey, submitted)
++    const cleared = !row && clearNativeChatComposerDraftIfUnchanged(scopeKey, submitted)
+     if (cleared) {
+       attachments.clearImageAttachments()
+     }
+@@ -343,9 +346,8 @@ function BotItemCommentField({
+         data-native-chat-composer-scope={scopeKey}
+         onClick={(event) => focusBotItemCommentPaddingClick(event, input.current, caretToEnd)}
+         className={cn(
+-          BOT_ITEM_BOX_INSET,
+-          BOT_ITEM_BOX_PADDING,
+-          'mb-3 mt-2 flex shrink-0 cursor-text flex-col rounded-xl border border-chat-composer-border bg-chat-composer-surface shadow-xs',
++          row ? BOT_ITEM_ROW_BOX : BOT_ITEM_PAGE_BOX,
++          'flex shrink-0 cursor-text flex-col border border-chat-composer-border bg-chat-composer-surface',
+           reply.glowing && 'native-chat-composer-glow'
+         )}
+       >
+@@ -387,10 +389,10 @@ function BotItemCommentField({
+                 isComposing={ime.isComposing}
+                 initialValue={draft}
+                 disabled={false}
+-                aria-label={t('bots.items.comment.label', 'Comment')}
++                aria-label={row?.placeholder ?? t('bots.items.comment.label', 'Comment')}
+                 aria-expanded={mentions.autocomplete.mode !== 'none'}
+                 aria-controls={mentions.autocomplete.mode !== 'none' ? picker.listboxId : undefined}
+-                placeholder={reply.placeholder}
++                placeholder={row?.placeholder ?? reply.placeholder}
+                 onChange={editorChange}
+                 onSelect={editorSelect}
+                 onPasteCapture={editorPaste}
+@@ -423,7 +425,7 @@ function BotItemCommentField({
+             />
+           </span>
+           <NativeChatComposerPrimaryButton
+-            aria-label={t('bots.items.comment.submit', 'Comment')}
++            aria-label={row?.submitLabel ?? t('bots.items.comment.submit', 'Comment')}
+             disabled={sendDisabled}
+             onClick={() => send()}
+           >
+diff --git a/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts b/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
+index 9742078ab4e..dbcef3f78e5 100644
+--- a/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
++++ b/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
+@@ -5,7 +5,13 @@ import { expect, it } from 'vitest'
+ import { createBotItemPendingCommentsHook } from '../../../../../shared/bots/bot-item-pending-comments'
+ import { readNativeChatComposerDraft } from '../../native-chat/drafts/native-chat-composer-draft-store'
+ import { writeNativeChatDraftCache } from '../../native-chat/drafts/native-chat-draft-views'
+-import { botItemCommentDraftScope, returnBotItemCommentDraft } from './bot-item-comment-draft'
++import {
++  botItemAskDraftScope,
++  botItemCommentDraftScope,
++  clearDeliveredBotItemAskDraft,
++  markBotItemAskDraftSent,
++  returnBotItemCommentDraft
++} from './bot-item-comment-draft'
+ 
+ const usePendingComments = createBotItemPendingCommentsHook({ useEffect, useSyncExternalStore })
+ const bot = { id: 'agent', hostId: 'local' } as const
+@@ -40,3 +46,21 @@ it('puts a refused reply back in an empty comment box', async () => {
+ it('keeps what the owner typed after sending', async () => {
+   expect(await refusedReply('typed', 'something else')).toBe('something else')
+ })
++
++it("drops a chat row's answer only once delivered as sent, and never from another question", () => {
++  const scopeOf = (questionId: string): string =>
++    botItemAskDraftScope(bot, { uid: 'row', questionId, question: 'Which one?' })
++  const textOf = (scope: string): string => readNativeChatComposerDraft(scope).text
++  const [first, next] = [scopeOf('e2'), scopeOf('e4')]
++  writeNativeChatDraftCache(first, 'Neither')
++  clearDeliveredBotItemAskDraft(first)
++  expect(textOf(first)).toBe('Neither')
++  markBotItemAskDraftSent(first)
++  writeNativeChatDraftCache(first, 'Neither, and here is why')
++  clearDeliveredBotItemAskDraft(first)
++  expect(textOf(first)).toBe('Neither, and here is why')
++  expect(textOf(next)).toBe('')
++  markBotItemAskDraftSent(first)
++  clearDeliveredBotItemAskDraft(first)
++  expect(textOf(first)).toBe('')
++})
+diff --git a/src/renderer/src/components/bots/items/bot-item-comment-draft.ts b/src/renderer/src/components/bots/items/bot-item-comment-draft.ts
+index ed8ccacd9d6..8142ef4f18b 100644
+--- a/src/renderer/src/components/bots/items/bot-item-comment-draft.ts
++++ b/src/renderer/src/components/bots/items/bot-item-comment-draft.ts
+@@ -1,6 +1,7 @@
+ // An item's comment box draft, kept in chat's draft store so it outlives the box.
+ import { botRefKey, type BotRef } from '@/lib/bot-hosts'
+ import {
++  clearNativeChatComposerDraftIfUnchanged,
+   readNativeChatComposerDraft,
+   subscribeToNativeChatComposerDraft
+ } from '../../native-chat/drafts/native-chat-composer-draft-store'
+@@ -17,6 +18,51 @@ export function botItemCommentDraftScope(bot: BotRef, uid: string): string {
+   return `bot-item-comment:${botRefKey(bot)}:${uid}`
+ }
+ 
++/** An answer typed on the ask's chat row: one draft per ask, so it never moves to another question.
++ *  A question in prose has no id in its note, so its words name it. */
++export function botItemAskDraftScope(
++  bot: BotRef,
++  { uid, questionId, question }: { uid: string; questionId?: string; question: string }
++): string {
++  const ask = questionId ?? `${question.length}:${question.slice(0, 200)}`
++  return `${botItemCommentDraftScope(bot, uid)}:${ask}`
++}
++
++export function hasBotItemAskDraft(scope: string): boolean {
++  const draft = readNativeChatComposerDraft(scope)
++  return draft.text.trim() !== '' || draft.images.length > 0
++}
++
++type AskDraft = ReturnType<typeof readNativeChatComposerDraft>
++
++// An ask's draft as sent. It stays in its box until the host has it, so no failed send loses it.
++const sentAskDrafts = new Map<string, AskDraft>()
++
++export function markBotItemAskDraftSent(scope: string): void {
++  sentAskDrafts.set(scope, readNativeChatComposerDraft(scope))
++}
++
++export function unmarkBotItemAskDraftSent(scope: string): void {
++  sentAskDrafts.delete(scope)
++}
++
++/** Whether the ask's last send was its draft, not an option. */
++export function wasBotItemAskDraftSent(scope: string): boolean {
++  return sentAskDrafts.has(scope)
++}
++
++export function isBotItemAskDraftAsSent(scope: string): boolean {
++  return sentAskDrafts.get(scope) === readNativeChatComposerDraft(scope)
++}
++
++export function clearDeliveredBotItemAskDraft(scope: string): void {
++  const sent = sentAskDrafts.get(scope)
++  if (sent) {
++    sentAskDrafts.delete(scope)
++    clearNativeChatComposerDraftIfUnchanged(scope, sent)
++  }
++}
++
+ /** What each box's draft replies to, in the same draft store beside it, so a restart keeps both. */
+ export const botItemReplyTargetDrafts: BotItemReplyTargetStore = {
+   read: readNativeChatDraftCache,
+diff --git a/src/renderer/src/components/bots/items/bot-item-gutter.ts b/src/renderer/src/components/bots/items/bot-item-gutter.ts
+index e5466e74dbe..5fb80302204 100644
+--- a/src/renderer/src/components/bots/items/bot-item-gutter.ts
++++ b/src/renderer/src/components/bots/items/bot-item-gutter.ts
+@@ -10,6 +10,9 @@ export const BOT_ITEM_GUTTER =
+ // sides and 8px padding.
+ export const BOT_ITEM_BOX_INSET = 'mx-[var(--bot-item-gutter,20px)] @max-[288px]/item-pane:mx-3'
+ export const BOT_ITEM_BOX_PADDING = 'p-3 @max-[288px]/item-pane:p-2'
++/** The box at the foot of the item page, and on an ask's chat row. */
++export const BOT_ITEM_PAGE_BOX = `${BOT_ITEM_BOX_INSET} ${BOT_ITEM_BOX_PADDING} mb-3 mt-2 rounded-xl shadow-xs`
++export const BOT_ITEM_ROW_BOX = 'rounded-lg px-2 py-1 focus-within:border-ring'
+ /** The box's border and padding, for the arrows row with no box. */
+ export const BOT_ITEM_BOX_PLAIN_PADDING =
+   'px-[13px] pb-[13px] @max-[288px]/item-pane:px-[9px] @max-[288px]/item-pane:pb-[9px]'
+diff --git a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
+index fa66ded2996..8f961765601 100644
+--- a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
++++ b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
+@@ -24,7 +24,12 @@ import { useTranslate } from '@/i18n/use-translate'
+ import { botErrorMessage } from '../bot-presentation'
+ import { botHostTakes } from '../bot-host-capability'
+ import { commentOnBotItem } from './use-bot-items'
+-import { botItemCommentDraftScope, returnBotItemCommentDraft } from './bot-item-comment-draft'
++import {
++  botItemCommentDraftScope,
++  clearDeliveredBotItemAskDraft,
++  returnBotItemCommentDraft,
++  wasBotItemAskDraftSent
++} from './bot-item-comment-draft'
+ import {
+   captureNativeChatStagedInput,
+   hasNativeChatStagedFiles,
+@@ -96,10 +101,11 @@ export function useBotItemPendingComments(
+   bot: BotRef & Partial<Pick<Bot, 'shareViewer'>>,
+   uid: string,
+   events: readonly BotItemEvent[],
+-  attachSession?: BotItemPendingCommentAttachSession | null
++  attachSession?: BotItemPendingCommentAttachSession | null,
++  /** An ask's chat row sends from its own draft instead of the item's. */
++  scopeKey = botItemCommentDraftScope(bot, uid)
+ ): BotItemPendingComments {
+   const t = useTranslate()
+-  const scopeKey = botItemCommentDraftScope(bot, uid)
+   const { shareViewer } = bot
+   const person = shareViewer
+     ? {
+@@ -163,6 +169,10 @@ export function useBotItemPendingComments(
+     // An ask of several keeps its picks held for its card's recovery row; only the words they don't
+     // keep go back to the box.
+     returnText: (text, { intent, rewrittenTextPaths }) => {
++      if (wasBotItemAskDraftSent(scopeKey)) {
++        // Never left its row.
++        return
++      }
+       const held = intent
+         ? readNativeChatDraftCache(botItemHeldAnswersScope(bot, uid, intent.askId))
+         : ''
+@@ -178,6 +188,7 @@ export function useBotItemPendingComments(
+     },
+     // Its answers leave the ask's held picks, skipped lines and drafts: the host has them.
+     delivered: ({ intent, skipped }) => {
++      clearDeliveredBotItemAskDraft(scopeKey)
+       if (!intent) {
+         return
+       }
+diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
+index 0f573494922..1c206a3bb5d 100644
+--- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
++++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
+@@ -1,9 +1,14 @@
+-// A waiting ask answered from its chat row: its context and one button per option. Presses go through
++// A waiting ask answered from its chat row: its context, one button per option and a box for the owner's
++// own words and images. Answers go through
+ // the item's own pending comments, so the sidebar and every row of the ask share one send.
+ import { CircleAlert, Star } from 'lucide-react'
+ import type { BotRef } from '@/lib/bot-hosts'
+ import { Button } from '@/components/ui/button'
+ import { useTranslate } from '@/i18n/use-translate'
++import {
++  unmarkBotItemAskDraftSent,
++  wasBotItemAskDraftSent
++} from '@/components/bots/items/bot-item-comment-draft'
+ import { BotItemClampedText } from '@/components/bots/items/BotItemClampedText'
+ import { useBotItemPendingComments } from '@/components/bots/items/use-bot-item-pending-comments'
+ import {
+@@ -15,6 +20,7 @@ import {
+   type BotItemPendingComment
+ } from '../../../../../shared/bots/bot-item-pending-comments'
+ import type { BotItemEvent } from '../../../../../shared/bots/bot-items'
++import { NativeChatPaneFileDropSurface } from '../attachments/intake/NativeChatPaneFileDropSurface'
+ import type { BotItemInlineAsk } from './bot-item-inline-ask'
+ import { getTakenAnswer } from './bot-item-live-cache'
+ 
+@@ -23,6 +29,8 @@ const NO_EVENTS: readonly BotItemEvent[] = []
+ 
+ export type BotAskSend = {
+   entry: BotItemPendingComment | null
++  /** `entry` is the box's draft, which a failed send leaves there. */
++  own: boolean
+   /** The answer the host took, shown until the live read says so too. */
+   answered: string | null
+   pick: (reply: BotItemQuickReply) => void
+@@ -34,18 +42,25 @@ export function useBotAskSend(
+   bot: BotRef,
+   uid: string,
+   ask: BotItemInlineAsk,
+-  lastEventId: string | null
++  lastEventId: string | null,
++  draftScope: string
+ ): BotAskSend {
+-  const pending = useBotItemPendingComments(bot, uid, NO_EVENTS)
++  const pending = useBotItemPendingComments(bot, uid, NO_EVENTS, null, draftScope)
+   // Sent here or from the item: either way it is this ask's answer.
+   const entry = pending.shown.find((sent) => sent.origin === ask.askId) ?? null
++  const own = entry !== null && wasBotItemAskDraftSent(draftScope)
+   return {
+     entry,
++    own,
+     answered: getTakenAnswer(bot, uid, ask.askId),
+     pick: (reply) => {
+-      if (entry) {
++      if (entry && !(entry.failed && own)) {
+         return
+       }
++      unmarkBotItemAskDraftSent(draftScope)
++      if (entry) {
++        pending.discard(entry.event.id)
++      }
+       const text = botItemQuickReplyText(ask.shape, ask.shape.decisions[0]!, reply)
+       pending.send(text, [], lastEventId, ask.askId, undefined, undefined, undefined, {
+         askId: ask.askId,
+@@ -60,16 +75,20 @@ export function useBotAskSend(
+ 
+ export function NativeChatBotAskAnswer({
+   ask,
+-  send
++  send,
++  box
+ }: {
+   ask: BotItemInlineAsk
+   send: BotAskSend
++  /** The field for an answer of the owner's own. */
++  box: React.ReactNode
+ }): React.JSX.Element {
+   const t = useTranslate()
+-  const { entry } = send
++  const { entry, own } = send
+   const suggested = t('bots.items.ask.suggested', 'Suggested')
+   return (
+-    <div className="flex flex-col gap-1.5 ps-6">
++    // Files dropped on the row are this answer's, not the chat composer's.
++    <NativeChatPaneFileDropSurface className="relative flex flex-col gap-1.5 ps-6">
+       {ask.context ? (
+         <BotItemClampedText
+           text={ask.context}
+@@ -77,29 +96,36 @@ export function NativeChatBotAskAnswer({
+           className="text-sm text-chat-foreground"
+         />
+       ) : null}
+-      <div role="group" aria-label={ask.question} className="flex flex-wrap gap-1.5">
+-        {ask.replies.map((reply) => (
+-          <Button
+-            key={reply.label}
+-            type="button"
+-            variant="outline"
+-            size="xs"
+-            disabled={entry !== null}
+-            className="h-auto min-h-6 max-w-full shrink whitespace-normal text-start"
+-            onClick={() => send.pick(reply)}
+-          >
+-            <span className="min-w-0 py-1 [overflow-wrap:anywhere]">
+-              <span className="block">{reply.label}</span>
+-              {reply.detail ? (
+-                <span className="block font-normal text-muted-foreground">{reply.detail}</span>
++      {ask.replies.length > 0 ? (
++        <div role="group" aria-label={ask.question} className="flex flex-wrap gap-1.5">
++          {ask.replies.map((reply) => (
++            <Button
++              key={reply.label}
++              type="button"
++              variant="outline"
++              size="xs"
++              disabled={entry !== null && !(entry.failed && own)}
++              className="h-auto min-h-6 max-w-full shrink whitespace-normal text-start"
++              onClick={() => send.pick(reply)}
++            >
++              <span className="min-w-0 py-1 [overflow-wrap:anywhere]">
++                <span className="block">{reply.label}</span>
++                {reply.detail ? (
++                  <span className="block font-normal text-muted-foreground">{reply.detail}</span>
++                ) : null}
++              </span>
++              {reply.recommended ? (
++                <Star
++                  role="img"
++                  aria-label={suggested}
++                  className="fill-current text-theme-accent"
++                />
+               ) : null}
+-            </span>
+-            {reply.recommended ? (
+-              <Star role="img" aria-label={suggested} className="fill-current text-theme-accent" />
+-            ) : null}
+-          </Button>
+-        ))}
+-      </div>
++            </Button>
++          ))}
++        </div>
++      ) : null}
++      {box}
+       {entry?.failed ? (
+         <div className="flex flex-wrap items-center gap-1.5 text-xs text-chat-foreground-faint">
+           <span role="alert" className="flex items-center gap-1.5">
+@@ -111,15 +137,17 @@ export function NativeChatBotAskAnswer({
+               {t('bots.items.activity.retry', 'Retry')}
+             </Button>
+           ) : null}
+-          <Button type="button" variant="ghost-muted" size="xs" onClick={send.discard}>
+-            {t('bots.items.activity.discard', 'Discard')}
+-          </Button>
++          {own ? null : (
++            <Button type="button" variant="ghost-muted" size="xs" onClick={send.discard}>
++              {t('bots.items.activity.discard', 'Discard')}
++            </Button>
++          )}
+         </div>
+       ) : entry ? (
+         <p role="status" className="text-xs text-chat-foreground-faint">
+           {t('bots.items.ask.sending', 'Sending…')}
+         </p>
+       ) : null}
+-    </div>
++    </NativeChatPaneFileDropSurface>
+   )
+ }
+diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
+new file mode 100644
+index 00000000000..f32e910a971
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
+@@ -0,0 +1,130 @@
++// The owner's own answer to an ask, typed on its chat row: the item's comment box, with its editor,
++// attachments and uploads, over a draft that belongs to this ask alone.
++import { useMemo } from 'react'
++import { Button } from '@/components/ui/button'
++import { useTranslate } from '@/i18n/use-translate'
++import { cn } from '@/lib/class-names'
++import { runtimeTargetEnvironmentId } from '@/runtime/rpc/targets/runtime-client-target'
++import { BotItemCommentBox } from '@/components/bots/items/BotItemCommentBox'
++import {
++  isBotItemAskDraftAsSent,
++  markBotItemAskDraftSent,
++  unmarkBotItemAskDraftSent
++} from '@/components/bots/items/bot-item-comment-draft'
++import { useBotItemViewFileContext } from '@/components/bots/items/bot-item-link-context'
++import { useBotItemCommentAttachments } from '@/components/bots/items/use-bot-item-comment-attachments'
++import { useBotItemPendingComments } from '@/components/bots/items/use-bot-item-pending-comments'
++import { NativeChatComposerEditorOwner } from '../composer/editor/native-chat-composer-editor-owner'
++import { updateNativeChatComposerDraft } from '../drafts/native-chat-composer-draft-store'
++import type { Bot } from '../../../../../shared/bot-types'
++import { botItemLoneCommentOverLimit } from '../../../../../shared/bots/bot-item-held-answers'
++import { canRetryBotItemPendingComment } from '../../../../../shared/bots/bot-item-pending-comments'
++import type { BotItem, BotItemEvent } from '../../../../../shared/bots/bot-items'
++import type { BotItemInlineAsk } from './bot-item-inline-ask'
++
++const NO_EVENTS: readonly BotItemEvent[] = []
++
++export function NativeChatBotAskBox({
++  bot,
++  item,
++  scopeKey,
++  ask
++}: {
++  bot: Bot
++  item: BotItem
++  /** The ask's own draft. */
++  scopeKey: string
++  /** Null once the ask ended: the draft stays to read or copy, and can't be sent. */
++  ask: BotItemInlineAsk | null
++}): React.JSX.Element {
++  const t = useTranslate()
++  const runtimeContext = useBotItemViewFileContext(bot)?.runtimeContext
++  const attachTo = useMemo(
++    () =>
++      runtimeContext?.worktreeId
++        ? {
++            worktreeId: runtimeContext.worktreeId,
++            runtimeEnvironmentId: runtimeTargetEnvironmentId(runtimeContext.target)
++          }
++        : null,
++    [runtimeContext]
++  )
++  const { session, blocked, hostNotice } = useBotItemCommentAttachments(bot, item, attachTo)
++  const pending = useBotItemPendingComments(
++    bot,
++    item.uid,
++    NO_EVENTS,
++    session && { ...session, worktreeId: attachTo?.worktreeId },
++    scopeKey
++  )
++  const entry = (ask && pending.shown.find((sent) => sent.origin === ask.askId)) ?? null
++  const sending = entry !== null && !entry.failed
++  const onSend: Parameters<typeof BotItemCommentBox>[0]['onSend'] = (text, paths, _, skills) => {
++    const over = botItemLoneCommentOverLimit(text, paths, skills)
++    if (over || !ask) {
++      return over
++    }
++    if (entry) {
++      // The same answer again keeps its request id, so a host that had stored it doesn't store two.
++      if (canRetryBotItemPendingComment(entry) && isBotItemAskDraftAsSent(scopeKey)) {
++        pending.retry(entry.event.id)
++        return null
++      }
++      unmarkBotItemAskDraftSent(scopeKey)
++      pending.discard(entry.event.id)
++    }
++    markBotItemAskDraftSent(scopeKey)
++    const { askId, shape } = ask
++    pending.send(text, paths, item.lastEventId, askId, undefined, skills, undefined, {
++      askId,
++      shape,
++      answers: shape.decisions.map(() => text)
++    })
++    return null
++  }
++  const placeholder = ask?.replies.length
++    ? t('bots.items.ask.ownAnswer', 'Or type your own answer…')
++    : t('bots.items.ask.typeAnswer', 'Type your answer…')
++  return (
++    <div className="flex flex-col gap-1.5">
++      {ask ? null : (
++        <div className="flex flex-wrap items-center gap-1.5 text-xs text-chat-foreground-faint">
++          <span role="status">
++            {t('bots.items.ask.draftKept', "This question is closed, so this draft can't be sent.")}
++          </span>
++          <Button
++            type="button"
++            variant="ghost-muted"
++            size="xs"
++            onClick={() =>
++              updateNativeChatComposerDraft(scopeKey, { text: '', images: [] }, 'immediate')
++            }
++          >
++            {t('bots.items.activity.discard', 'Discard')}
++          </Button>
++        </div>
++      )}
++      <div inert={sending} className={cn(sending && 'opacity-60')}>
++        {/* A chat pane shares one editor; this box needs its own, or it takes the composer's. */}
++        <NativeChatComposerEditorOwner>
++          <BotItemCommentBox
++            bot={bot}
++            item={item}
++            attachTo={attachTo}
++            hidden={sending || !ask}
++            row={{
++              scopeKey,
++              placeholder,
++              submitLabel: t('bots.items.ask.send', 'Send'),
++              sendBlocked: sending || !ask
++            }}
++            onSend={onSend}
++          />
++        </NativeChatComposerEditorOwner>
++      </div>
++      {ask && blocked && !hostNotice ? (
++        <p className="text-xs text-chat-foreground-faint">{blocked}</p>
++      ) : null}
++    </div>
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
+index afb99748918..c5e3ebb3d5c 100644
+--- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
++++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
+@@ -10,6 +10,8 @@ import {
+   nativeChatAppearanceStyle
+ } from '../appearance/native-chat-appearance-style'
+ import { NativeChatVisualOwnerContext } from '../media/visuals/native-chat-visual-owner'
++import { botItemAskDraftScope } from '@/components/bots/items/bot-item-comment-draft'
++import { updateNativeChatComposerDraft } from '../drafts/native-chat-composer-draft-store'
+ import { NativeChatBotNeedsYouCards } from './NativeChatBotNeedsYouCard'
+ 
+ const owner = {
+@@ -18,27 +20,33 @@ const owner = {
+   worktreeId: folderWorkspaceKey(fixtureCos.folderWorkspaceId)
+ }
+ 
+-type Host = { reply?: 'holds' | 'refuses' | 'fails'; waitingAsk?: string }
++type Host = { reply?: 'holds' | 'refuses' | 'fails'; waitingAsk?: string; draft?: string }
+ 
+ // Live reads are kept for the session, so each fixture asks about its own item.
+ let asked = 0
+ 
+ /** One asked item on a host that answers its reads and takes, holds or refuses its answer. */
+-function askFixture(ask: BotItemAsk, host: Host = {}, press?: string) {
+-  const text = botItemAskText(ask)
++function askFixture(ask: BotItemAsk | string, host: Host = {}, press?: string) {
++  const prose = typeof ask === 'string'
++  const text = prose ? ask : botItemAskText(ask)
+   asked += 1
+   const item = makeTestBotItem(asked, {
+     owner: { botId: fixtureCos.id, name: fixtureCos.name },
+     title: 'Export default',
+     status: 'needs_you',
+-    question: botItemQuestionView('e4', { text, ask }),
++    question: botItemQuestionView('e4', prose ? { text } : { text, ask }),
+     waitingAsk: host.waitingAsk ?? 'e4'
+   })
++  const row = { uid: item.uid, question: text, ...(prose ? {} : { questionId: 'e4' }) }
+   return defineFixture({
+     width: 520,
+     store: { workspaceSessionReady: true },
+     setup: () => {
+       stubBots([fixtureCos])
++      if (host.draft) {
++        const scope = botItemAskDraftScope({ id: fixtureCos.id, hostId: fixtureCos.hostId }, row)
++        updateNativeChatComposerDraft(scope, { text: host.draft }, 'immediate')
++      }
+       const { runtime } = window.api
+       const { call } = runtime
+       Reflect.set(runtime, 'call', async (request: Parameters<typeof call>[0]) => {
+@@ -70,9 +78,7 @@ function askFixture(ask: BotItemAsk, host: Host = {}, press?: string) {
+             theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light'
+           })}
+         >
+-          <NativeChatBotNeedsYouCards
+-            items={[{ uid: item.uid, questionId: 'e4', question: text }]}
+-          />
++          <NativeChatBotNeedsYouCards items={[row]} />
+         </div>
+       </NativeChatVisualOwnerContext.Provider>
+     ),
+@@ -130,3 +136,14 @@ export const severalPicks = askFixture({
+   questions: [{ ...EXPORT.questions[0]!, multi: true }]
+ })
+ export const replaced = askFixture(EXPORT, { waitingAsk: 'e9' })
++export const noOptions = askFixture({
++  questions: [{ prompt: 'What should the empty state say?', options: [] }]
++})
++export const prose = askFixture(
++  'What is the customer called?\n\nI only have the order number, and the invoice needs a name.'
++)
++export const typed = askFixture(EXPORT, { draft: 'Neither.\nUse Parquet for the big exports.' })
++export const keptDraft = askFixture(EXPORT, {
++  waitingAsk: 'e9',
++  draft: 'Neither, use Parquet for the big exports.'
++})
+diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
+index 36239c0495a..4afa0af7518 100644
+--- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
++++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
+@@ -1,8 +1,18 @@
++import { useCallback, useEffect, useSyncExternalStore } from 'react'
+ import { Check } from 'lucide-react'
+ import { useTranslate } from '@/i18n/use-translate'
+ import type { BotRef } from '@/lib/bot-hosts'
+ import { cn } from '@/lib/class-names'
++import { useHostBots } from '@/lib/bot-catalog'
+ import { openBotItem } from '@/components/bots/items/bot-item-open'
++import {
++  botItemAskDraftScope,
++  hasBotItemAskDraft
++} from '@/components/bots/items/bot-item-comment-draft'
++import { subscribeToNativeChatComposerDraft } from '../drafts/native-chat-composer-draft-store'
++import type { Bot } from '../../../../../shared/bot-types'
++import type { BotItem } from '../../../../../shared/bots/bot-items'
++import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
+ import { botItemQuestionLine } from '../../../../../shared/bots/bot-item-ask'
+ import type { NativeChatBotAskedItem } from '../../../../../shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
+ import { useNativeChatVisualOwner } from '../media/visuals/native-chat-visual-owner'
+@@ -15,11 +25,14 @@ import {
+ import {
+   botHostPairsAnswers,
+   botItemInlineAsk,
++  isBotItemRowAskOpen,
+   useBotAskOwners,
+   type BotItemInlineAsk
+ } from './bot-item-inline-ask'
+ import { isBotAskedItemWaiting, useBotItemLiveRead } from './bot-item-live-read'
++import { notifyLiveReadCache } from './bot-item-live-cache'
+ import { NativeChatBotAskAnswer, useBotAskSend } from './NativeChatBotAskAnswer'
++import { NativeChatBotAskBox } from './NativeChatBotAskBox'
+ 
+ /** An asked item's line: plain row with orange dot + Needs you + always-visible ↗ while waiting; once
+  *  resolved (answered, superseded, closed), muted check + Answered + hover-revealed ↗. Full row opens. */
+@@ -121,41 +134,70 @@ function NeedsYouRow({ item, home, itemBot, ownerBotId }: NeedsYouRowProps): Rea
+   const live = useBotItemLiveRead(itemBot, item.uid)
+   const openItem = home ? () => openBotItem(home, item.uid, ownerBotId) : null
+   const ask = itemBot && botHostPairsAnswers(itemBot) ? botItemInlineAsk(item, live) : null
+-  if (ask && itemBot) {
++  const owner = useHostBots(itemBot?.hostId ?? LOCAL_EXECUTION_HOST_ID, itemBot !== null).find(
++    (bot) => bot.id === itemBot?.id
++  )
++  const draftScope = itemBot ? botItemAskDraftScope(itemBot, item) : ''
++  const kept = useKeptDraft(draftScope, live !== null && !isBotItemRowAskOpen(item, live))
++  if (ask && itemBot && live) {
+     return (
+       <AnswerableRow
+         item={item}
+         bot={itemBot}
+         ask={ask}
+-        lastEventId={live?.lastEventId ?? null}
++        live={live}
++        owner={owner}
++        draftScope={draftScope}
+         openItem={openItem}
+       />
+     )
+   }
+   return (
+-    <NeedsYouLine
+-      title={item.question}
+-      questionLine={botItemQuestionLine(item.question) || item.question}
+-      waiting={isBotAskedItemWaiting(item, live)}
+-      openItem={openItem}
+-    />
++    <div className="flex flex-col">
++      <NeedsYouLine
++        title={item.question}
++        questionLine={botItemQuestionLine(item.question) || item.question}
++        waiting={!kept && isBotAskedItemWaiting(item, live)}
++        openItem={openItem}
++      />
++      {kept && owner && live ? (
++        <div className="ps-6">
++          <NativeChatBotAskBox bot={owner} item={live} scopeKey={draftScope} ask={null} />
++        </div>
++      ) : null}
++    </div>
++  )
++}
++
++/** Whether the row holds an answer typed for an ask that ended before it was sent. */
++function useKeptDraft(scope: string, ended: boolean): boolean {
++  const subscribe = useCallback(
++    (listener: () => void) => subscribeToNativeChatComposerDraft(scope, listener),
++    [scope]
+   )
++  const kept = useSyncExternalStore(subscribe, () => ended && hasBotItemAskDraft(scope))
++  useEffect(() => (kept ? notifyLiveReadCache : undefined), [kept])
++  return kept
+ }
+ 
+ function AnswerableRow({
+   item,
+   bot,
+   ask,
+-  lastEventId,
++  live,
++  owner,
++  draftScope,
+   openItem
+ }: {
+   item: NativeChatBotAskedItem
+   bot: BotRef
+   ask: BotItemInlineAsk
+-  lastEventId: string | null
++  live: BotItem
++  owner: Bot | undefined
++  draftScope: string
+   openItem: (() => void) | null
+ }): React.JSX.Element {
+-  const send = useBotAskSend(bot, item.uid, ask, lastEventId)
++  const send = useBotAskSend(bot, item.uid, ask, live.lastEventId, draftScope)
+   const waiting = send.answered === null
+   return (
+     <div className="flex flex-col">
+@@ -167,7 +209,15 @@ function AnswerableRow({
+         wraps={waiting}
+         openItem={openItem}
+       />
+-      {waiting ? <NativeChatBotAskAnswer ask={ask} send={send} /> : null}
++      {waiting ? (
++        <NativeChatBotAskAnswer
++          ask={ask}
++          send={send}
++          box={
++            owner && <NativeChatBotAskBox bot={owner} item={live} scopeKey={draftScope} ask={ask} />
++          }
++        />
++      ) : null}
+     </div>
+   )
+ }
+diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
+index 8fe6170d4c1..14c3555241a 100644
+--- a/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
++++ b/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
+@@ -1,4 +1,4 @@
+-// Which asks a chat row can answer in place: one decision, one pick, and only while the host's own
++// Which asks a chat row can answer in place: a question in prose, or one decision with one pick, and only while the host's own
+ // read says that very ask waits. Every other ask is answered on its item.
+ import { useCallback } from 'react'
+ import type { BotRef } from '@/lib/bot-hosts'
+@@ -26,6 +26,20 @@ export type BotItemInlineAsk = {
+   replies: readonly BotItemQuickReply[]
+ }
+ 
++/** Whether the host's read says this row's question waits; a prose one is matched by its words. */
++export function isBotItemRowAskOpen(
++  item: NativeChatBotAskedItem,
++  live: Pick<BotItem, 'status' | 'question' | 'waitingAsk'>
++): boolean {
++  const asked = live.question
++  return (
++    asked !== undefined &&
++    asked !== null &&
++    (item.questionId ? asked.eventId === item.questionId : asked.text === item.question) &&
++    botItemHostWaitingAsk(live) === asked.eventId
++  )
++}
++
+ export function botItemInlineAsk(
+   item: NativeChatBotAskedItem,
+   live: Pick<BotItem, 'status' | 'question' | 'waitingAsk'> | null
+@@ -33,18 +47,27 @@ export function botItemInlineAsk(
+   const asked = live?.question
+   if (
+     !asked ||
+-    !item.questionId ||
+-    asked.eventId !== item.questionId ||
+-    botItemHostWaitingAsk(live) !== item.questionId ||
++    !isBotItemRowAskOpen(item, live) ||
+     asked.images?.length ||
+-    asked.decisions?.length !== 1
++    (asked.decisions?.length ?? 0) > 1
+   ) {
+     return null
+   }
++  if (!asked.decisions?.length) {
++    const [first = '', ...rest] = asked.text.trim().split('\n')
++    const line = botItemQuestionLine(first)
++    return {
++      askId: asked.eventId,
++      shape: { body: asked.text, decisions: [] },
++      question: line || botItemQuestionLine(asked.text) || asked.text,
++      context: line ? rest.join('\n').trim() : asked.text,
++      replies: []
++    }
++  }
+   const decision = asked.decisions[0]!
+   const context = botItemAskContext(asked.text, asked.decisions)
+   // Context that can't be told apart is never left out silently.
+-  if (decision.multi || decision.replies.length === 0 || context === null) {
++  if (decision.multi || context === null) {
+     return null
+   }
+   return {
+diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
+index d95d06d7bac..680280482db 100644
+--- a/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
++++ b/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
+@@ -69,6 +69,13 @@ export function subscribeLiveReadCache(listener: () => void): () => void {
+   }
+ }
+ 
++/** A kept draft of an ended ask went: its row may fold now. */
++export function notifyLiveReadCache(): void {
++  for (const listener of cacheListeners) {
++    listener()
++  }
++}
++
+ function ensureLiveItem(key: string): LiveItem {
+   const entry = liveItems.get(key) ?? {
+     item: null,
+@@ -144,9 +151,7 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
+       for (const listener of entry.listeners) {
+         listener()
+       }
+-      for (const listener of cacheListeners) {
+-        listener()
+-      }
++      notifyLiveReadCache()
+     }
+   } catch (error) {
+     entry.current = false
+diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
+index 07827321d73..246966d342f 100644
+--- a/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
++++ b/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
+@@ -2,6 +2,10 @@
+ // notices; transcript folding passively tracks resolved asks without eagerly reading historical ones.
+ import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
+ import type { BotRef } from '@/lib/bot-hosts'
++import {
++  botItemAskDraftScope,
++  hasBotItemAskDraft
++} from '@/components/bots/items/bot-item-comment-draft'
+ import { botItemLastRead } from '@/components/bots/items/use-bot-items'
+ import { parseBotItemEventId, type BotItem } from '../../../../../shared/bots/bot-items'
+ import { botItemHostWaitingAsk } from '../../../../../shared/bots/bot-item-question-answers'
+@@ -61,7 +65,7 @@ export function isBotAskedItemWaiting(
+ 
+ type WatchedAsk = {
+   messageId: string
+-  checks: { key: string; botId: string; item: NativeChatBotAskedItem }[]
++  checks: { key: string; botId: string; item: NativeChatBotAskedItem; draftScope: string }[]
+ }
+ 
+ const NO_WATCHED_ASKS: readonly WatchedAsk[] = []
+@@ -110,7 +114,8 @@ export function useResolvedAskMessageIds(
+       const checks = items.map((item) => ({
+         key: liveItemKey(itemBot, item.uid),
+         botId: itemBot.id,
+-        item
++        item,
++        draftScope: botItemAskDraftScope(itemBot, item)
+       }))
+       askList.push({ messageId: message.id, checks })
+     }
+@@ -162,15 +167,15 @@ export function useResolvedAskMessageIds(
+     }
+     let next: Set<string> | undefined
+     for (const ask of asks) {
+-      const resolved = ask.checks.every(({ key, item }) => {
++      const resolved = ask.checks.every(({ key, item, draftScope }) => {
+         const askKey = `${key}\u0000${item.questionId ?? ''}`
+         const live = getLiveItem(key)
+         if (live != null) {
+           const done = !isBotAskedItemWaiting(item, live)
+           setAskResolved(askKey, done)
+-          return done
+         }
+-        return hasResolvedAsk(askKey)
++        // An unsent answer stays in view on its own row.
++        return hasResolvedAsk(askKey) && !hasBotItemAskDraft(draftScope)
+       })
+       if (resolved) {
+         if (next === undefined) {
+diff --git a/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts b/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
+index c5325394aff..1b7acd84e71 100644
+--- a/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
++++ b/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
+@@ -73,6 +73,7 @@ const NEEDS_YOU_CONTEXT_LINES = 3
+ /** An option's padding and border (`py-1`), one `text-xs` line, and `gap-1.5`. */
+ const NEEDS_YOU_OPTION_CHROME_PX = 10
+ const NEEDS_YOU_OPTION_LINE_PX = 16
++const NEEDS_YOU_ANSWER_BOX_PX = 42
+ const SUBAGENT_ROW_PX = 32
+ export const NATIVE_CHAT_SUBAGENT_HEAD_PX = SUBAGENT_ROW_PX
+ const STATUS_ROW_PX = 28
+@@ -128,7 +129,8 @@ export function estimateNativeChatNeedsYouAnswerPx(
+   const chars = Math.max(1, typography.charsPerLine - NEEDS_YOU_LABEL_CHARS)
+   const questionLines = estimateNativeChatTextLines(ask.question, chars)
+   const contextLines = estimateNativeChatTextLines(ask.context, typography.charsPerLine)
+-  let height = (questionLines - 1) * lineHeightPx
++  let height =
++    (questionLines - 1) * lineHeightPx + (NEEDS_YOU_ANSWER_BOX_PX + NEEDS_YOU_GAP_PX) * scale
+   if (contextLines > 0) {
+     height += Math.min(contextLines, NEEDS_YOU_CONTEXT_LINES) * lineHeightPx
+     // Show more.
+-- 
+2.43.0
+
