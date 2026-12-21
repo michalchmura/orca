@@ -21,7 +21,11 @@ import {
   takeClaudeInsightHeading
 } from '../../markdown/claude-insight-quotes'
 import { agentMessageDisplayText } from '../../agent-session/view/messages/agent-message-display-text'
-import { stripNativeChatAttachmentTokens } from '../attachments/native-chat-text-attachment-references'
+import { nativeChatReplyAttachmentDisplay } from '../attachments/native-chat-reply-attachment-display'
+import {
+  nativeChatFindCardName,
+  stripNativeChatAttachmentTokens
+} from '../attachments/native-chat-text-attachment-references'
 import { nativeChatReplyQuoteOf } from '../input/quotes/native-chat-reply-quote'
 import { showSlackCodeEscapes } from '../../connectors/slack-message-markup'
 
@@ -50,8 +54,8 @@ function createProcessor() {
     .use(chatMarkdownRehypePlugins)
 }
 
-/** The markdown a stored message draws in the transcript as prose, or null for rows drawn otherwise. */
-export function nativeChatFindSource(message: NativeChatMessage): string | null {
+/** A drawn row's prose, and the paths of the files a reply shows as cards; null for rows drawn otherwise. */
+function drawnRow(message: NativeChatMessage): { text: string; paths: string[] } | null {
   if (
     (message.role !== 'user' && message.role !== 'assistant') ||
     message.restartContinuation ||
@@ -62,17 +66,41 @@ export function nativeChatFindSource(message: NativeChatMessage): string | null 
   ) {
     return null
   }
-  let text =
+  const raw =
     message.drawnMarkdown ??
     agentMessageDisplayText(message.blocks, message.from, message.shortened) ??
     nativeChatMessageCopyText(message)
-  if (message.role === 'user' && !message.from) {
-    if (!message.asker && message.drawnMarkdown === undefined) {
-      text = nativeChatReplyQuoteOf(text)?.rest ?? text
-    }
-    text = stripNativeChatAttachmentTokens(text)
+  // Rows draw their `@` files as cards, not as the raw path.
+  if (message.from) {
+    return { text: raw, paths: [] }
   }
-  return text.trim() ? text : null
+  if (message.role !== 'user') {
+    return nativeChatReplyAttachmentDisplay(raw)
+  }
+  const own =
+    !message.asker && message.drawnMarkdown === undefined
+      ? (nativeChatReplyQuoteOf(raw)?.rest ?? raw)
+      : raw
+  return { text: stripNativeChatAttachmentTokens(own), paths: [] }
+}
+
+/** The markdown a stored message draws in the transcript as prose, or null for rows drawn otherwise. */
+export function nativeChatFindSource(message: NativeChatMessage): string | null {
+  const text = drawnRow(message)?.text
+  return text?.trim() ? text : null
+}
+
+/** Everything Find counts for a stored message, in drawn order: its prose, then its reply cards' names. */
+export function nativeChatFindMessageText(message: NativeChatMessage): string {
+  const row = drawnRow(message)
+  if (!row) {
+    return ''
+  }
+  const names = row.paths.flatMap((path) => nativeChatFindCardName(path) ?? [])
+  const prose = row.text.trim()
+    ? [nativeChatFindText(row.text, message.drawnMarkdown !== undefined)]
+    : []
+  return [...prose, ...names].join(NATIVE_CHAT_FIND_SEGMENT_BREAK)
 }
 
 function isMath(node: Nodes): boolean {

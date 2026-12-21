@@ -5,7 +5,10 @@ import {
   isChatAttachmentStorePath,
   type ChatAttachmentPart
 } from './chat-attachment-tokens'
-import { getMarkdownFenceRanges } from '../../markdown/markdown-fence-scanner'
+import {
+  getMarkdownFenceRanges,
+  type MarkdownFenceRanges
+} from '../../markdown/markdown-fence-scanner'
 import { isModuleAliasReference } from '../input/composer/module-alias-reference'
 import { NATIVE_CHAT_PASTE_FOLDER } from '../input/composer/native-chat-paste-folder'
 import { isDropStagingPath } from '../../file-import/drop-staging-ignore'
@@ -17,12 +20,22 @@ export function isCommittedChatAttachmentCandidate(path: string): boolean {
 
 export { isAbsoluteChatPath, isChatAttachmentStorePath, type ChatAttachmentPart }
 
+type AttachmentScanOptions = {
+  /** Prose writers end a sentence right after a path: an unquoted token leaves that punctuation as text. */
+  sentencePunctuation?: boolean
+  /** Code the caller's markdown parse found, sorted; the line scan below misses indented and quoted blocks. */
+  codeRanges?: MarkdownFenceRanges
+}
+
 export function nativeChatTextAttachmentParts(
   text: string,
   structured: boolean,
-  acceptPath: (path: string) => boolean = isCommittedChatAttachmentCandidate
+  acceptPath: (path: string) => boolean = isCommittedChatAttachmentCandidate,
+  options: AttachmentScanOptions = {}
 ): ChatAttachmentPart[] {
-  return structured ? chatAttachmentParts(text, acceptPath) : [{ text }]
+  return structured
+    ? chatAttachmentParts(text, acceptPath, undefined, options.sentencePunctuation)
+    : [{ text }]
 }
 
 export function chatTextAttachmentName(path: string, pastedText = 'Pasted text'): string {
@@ -53,6 +66,11 @@ export function nativeChatFileType(path: string): string {
   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : 'FILE'
 }
 
+/** A reply card's name as Find counts it; null for a pasted text, whose card shows a translated label. */
+export function nativeChatFindCardName(path: string): string | null {
+  return chatTextAttachmentName(path, '') || null
+}
+
 const EDGE_BLANK_LINES = /^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g
 
 export function isAttachmentCardPath(path: string): boolean {
@@ -61,34 +79,40 @@ export function isAttachmentCardPath(path: string): boolean {
   )
 }
 
+/** The text with these ranges, sorted by start, turned to spaces, so offsets still match. */
+export function blankTextRanges(text: string, ranges: MarkdownFenceRanges): string {
+  if (ranges.length === 0) {
+    return text
+  }
+  const chunks: string[] = []
+  let cursor = 0
+  for (const [start, end] of ranges) {
+    const nextStart = Math.max(cursor, start)
+    if (end > nextStart) {
+      if (nextStart > cursor) {
+        chunks.push(text.slice(cursor, nextStart))
+      }
+      chunks.push(' '.repeat(end - nextStart))
+      cursor = end
+    }
+  }
+  if (cursor < text.length) {
+    chunks.push(text.slice(cursor))
+  }
+  return chunks.join('')
+}
+
 function scanAttachmentParts(
   text: string,
-  acceptPath: (path: string) => boolean = isAttachmentCardPath
+  acceptPath: (path: string) => boolean = isAttachmentCardPath,
+  options: AttachmentScanOptions = {}
 ): ChatAttachmentPart[] | null {
   if (!text.includes('@')) {
     return null
   }
   // Code quotes `@/alias` imports; blank fences then code spans so those aren't taken for files.
-  const fenceRanges = getMarkdownFenceRanges(text)
-  let prose = text
-  if (fenceRanges.length > 0) {
-    const chunks: string[] = []
-    let cursor = 0
-    for (const [start, end] of fenceRanges) {
-      const nextStart = Math.max(cursor, start)
-      if (end > nextStart) {
-        if (nextStart > cursor) {
-          chunks.push(text.slice(cursor, nextStart))
-        }
-        chunks.push(' '.repeat(end - nextStart))
-        cursor = end
-      }
-    }
-    if (cursor < text.length) {
-      chunks.push(text.slice(cursor))
-    }
-    prose = chunks.join('')
-  }
+  const known = options.codeRanges ? blankTextRanges(text, options.codeRanges) : text
+  let prose = blankTextRanges(known, getMarkdownFenceRanges(known))
   if (prose.includes('`')) {
     const runs = indexBacktickRuns(prose)
     const chunks: string[] = []
@@ -110,7 +134,7 @@ function scanAttachmentParts(
       prose = chunks.join('')
     }
   }
-  return chatAttachmentParts(prose, acceptPath).map((part) =>
+  return nativeChatTextAttachmentParts(prose, true, acceptPath, options).map((part) =>
     part.path && isModuleAliasReference(part.text) && !isChatAttachmentStorePath(part.path)
       ? { text: part.text }
       : part
@@ -143,9 +167,10 @@ export function nativeChatAttachmentSpans(
 /** Carded attachment paths and the display text with their `@` tokens dropped (single scan). */
 export function nativeChatAttachmentDisplay(
   text: string,
-  acceptPath: (path: string) => boolean = isAttachmentCardPath
+  acceptPath: (path: string) => boolean = isAttachmentCardPath,
+  options: AttachmentScanOptions = {}
 ): { text: string; paths: string[] } {
-  const parts = scanAttachmentParts(text, acceptPath)
+  const parts = scanAttachmentParts(text, acceptPath, options)
   if (!parts) {
     return { text, paths: [] }
   }
@@ -163,6 +188,10 @@ export function nativeChatAttachmentDisplay(
       justDropped = true
     } else {
       const chunk = text.slice(offset, nextOffset)
+      if (options.sentencePunctuation && justDropped && /^[.,;:!?)\]]/.test(chunk)) {
+        // "See @path." reads "See." once the token is a card.
+        stripped = stripped.replace(/[ \t]+$/, '')
+      }
       stripped +=
         justDropped && (stripped === '' || /[ \t\n]$/.test(stripped))
           ? chunk.replace(/^[ \t]+/, '')
@@ -184,7 +213,8 @@ export function nativeChatAttachmentDisplay(
         return [entry]
       }
       const tidied = entry.replace(/\r$/, '').trim()
-      return tidied ? [tidied] : []
+      const leftover = options.sentencePunctuation && /^[.,;:!?)\]]+$/.test(tidied)
+      return tidied && !leftover ? [tidied] : []
     })
     .join('\n')
     .replace(EDGE_BLANK_LINES, '')

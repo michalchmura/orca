@@ -19,27 +19,35 @@ export function isChatAttachmentStorePath(path: string): boolean {
 }
 
 export type ChatAttachmentPart = { text: string; path?: string }
+const SENTENCE_PUNCTUATION = /[.,;:!?)\]]+$/
+
 /** Discover exact source tokens independently of their presentation. */
 export function chatAttachmentParts(
   text: string,
   acceptPath: (path: string) => boolean,
-  maxTokenLength = 8192
+  maxTokenLength = 8192,
+  /** Leaves punctuation right after an unquoted path as text. */
+  sentencePunctuation = false
 ): ChatAttachmentPart[] {
   const parts: ChatAttachmentPart[] = []
   const pattern = /@"(?:\\"|[^"])*"|@'[^']*'|@[^\s]+/g
   let end = 0
   for (const match of text.matchAll(pattern)) {
-    const token = match[0]
+    let token = match[0]
     if (token.length > maxTokenLength) {
       continue
     }
     const quoted = token[1] === '"' || token[1] === "'"
-    const path = quoted
+    let path = quoted
       ? token[1] === '"'
         ? token.slice(2, -1).replace(/\\"/g, '"')
         : token.slice(2, -1)
       : token.slice(1)
-    if (!acceptPath(path)) {
+    const bare = !quoted && sentencePunctuation ? path.replace(SENTENCE_PUNCTUATION, '') : path
+    if (bare !== path && acceptPath(bare)) {
+      path = bare
+      token = `@${bare}`
+    } else if (!acceptPath(path)) {
       continue
     }
     if (match.index > end) {
