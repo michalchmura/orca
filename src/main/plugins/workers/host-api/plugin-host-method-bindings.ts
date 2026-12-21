@@ -44,6 +44,7 @@ import {
 import type { PluginAppearanceService } from '../../appearance/plugin-appearance-service'
 import type { PluginEditorTypographySource } from '../../appearance/plugin-editor-typography'
 import { PluginHostCallError } from './plugin-host-call-scope'
+import type { PluginAttachmentOpener } from './plugin-host-attachment-method-bindings'
 import type {
   PluginActionConfirmation,
   PluginConfirmationSubject
@@ -70,6 +71,7 @@ export type PluginDesktopFrameServices = {
     url: string,
     scope: PluginHostCallScope
   ): Promise<{ opened: boolean; reason?: 'cancelled' | 'consent-unavailable' }>
+  openAttachment: PluginAttachmentOpener
   /** False when the person cancelled the dialog. */
   saveFile(
     pluginId: string,
