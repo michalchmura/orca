@@ -25,6 +25,11 @@ READY="$NQ_HOME/ready.json"
 RELAUNCH="$NQ_HOME/relaunch"
 DECISIONS="$NQ_HOME/plugin-decisions.json"
 ANSWERS="$NQ_HOME/plugin-answers"
+# The program that reads Orca's keychain item, so an update is not a new program to macOS.
+KEY_HELPER=com.michalchmura.orca-nq.key-helper
+KEY_HELPER_DIR="$NQ_HOME/key-helper"
+KEY_HELPER_PLIST="$HOME/Library/LaunchAgents/$KEY_HELPER.plist"
+LOGIN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 WORK=""
 
 usage() {
@@ -167,6 +172,110 @@ unpack() {
   /usr/bin/codesign --verify --deep --strict "$WORK/app/Orca.app" || die "the downloaded app's signature is broken"
   [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$WORK/app/Orca.app/Contents/Info.plist")" = "$BUNDLE_ID" ] ||
     die "the downloaded app has an unexpected bundle id"
+}
+
+key_helper_on() { [ -f "$KEY_HELPER_PLIST" ] && /bin/launchctl print "gui/$(id -u)/$KEY_HELPER" >/dev/null 2>&1; }
+
+# Puts the key helper that the installed app carries in place, with GitHub's voucher for that app. The
+# file is the same in every release, so this normally changes nothing but the voucher. The helper
+# checks the voucher itself. Without any of it Orca reads the keychain itself and macOS asks.
+set_up_key_helper() {
+  local carried="$APP/Contents/Resources/orca-nq-key-helper" helper="$KEY_HELPER_DIR/orca-nq-key-helper"
+  local version tag cdhash voucher next
+  [ -f "$carried" ] || return 0
+  version=$(installed_version)
+  cdhash=$(/usr/bin/codesign -dvvv "$APP" 2>&1 | sed -n 's/^CDHash=//p')
+  [ -n "$cdhash" ] || return 1
+  voucher="$KEY_HELPER_DIR/vouchers/$cdhash.json"
+  if [ -s "$voucher" ] && /usr/bin/cmp -s "$carried" "$helper" && key_helper_on; then return 0; fi
+  mkdir -p "$KEY_HELPER_DIR/vouchers" "$(dirname "$KEY_HELPER_PLIST")" || return 1
+  chmod 700 "$KEY_HELPER_DIR"
+  if [ ! -s "$voucher" ]; then
+    tag="v${version%+nq.*}-nq.${version##*+nq.}"
+    next="$WORK/voucher.json"
+    fetch "https://github.com/$REPO/releases/download/$tag/orca-nq-macos-$(arch).voucher.json" -o "$next" 2>/dev/null || return 1
+    find "$KEY_HELPER_DIR/vouchers" -type f -name '*.json' -delete
+    mv "$next" "$voucher" || return 1
+  fi
+  if /usr/bin/cmp -s "$carried" "$helper" && key_helper_on; then return 0; fi
+  remove_key_helper_job
+  cp "$carried" "$helper.new" && chmod 755 "$helper.new" && mv "$helper.new" "$helper" || return 1
+  # plutil writes the values, so a home folder with & or < in its name still gives a valid job.
+  rm -f "$KEY_HELPER_PLIST"
+  /usr/bin/plutil -create xml1 "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert Label -string "$KEY_HELPER" "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert ProgramArguments -array "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert ProgramArguments.0 -string "$helper" "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert MachServices -json "{\"$KEY_HELPER\":true}" "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert ProcessType -string Interactive "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -lint "$KEY_HELPER_PLIST" >/dev/null || return 1
+  start_job "$KEY_HELPER_PLIST"
+}
+
+remove_key_helper_job() {
+  /bin/launchctl bootout "gui/$(id -u)/$KEY_HELPER" >/dev/null 2>&1 || true
+  rm -f "$KEY_HELPER_PLIST"
+}
+
+# The keychain item and the secrets stay. Its approval of the helper stays too, unless the owner takes
+# it out: the helper is public, so another program could start a copy of it (key-helper/DESIGN.md).
+remove_key_helper() {
+  local hashes
+  hashes=$(key_helper_hashes)
+  remove_key_helper_job
+  rm -rf "$KEY_HELPER_DIR"
+  if [ -n "$hashes" ]; then offer_to_revoke_key_helper "$hashes"; fi
+}
+
+key_helper_hashes() {
+  local arch
+  [ -f "$KEY_HELPER_DIR/orca-nq-key-helper" ] || return 0
+  for arch in arm64 x86_64; do
+    /usr/bin/codesign -dvvv --arch "$arch" "$KEY_HELPER_DIR/orca-nq-key-helper" 2>&1 | sed -n 's/^CDHash=/cdhash:/p'
+  done
+}
+
+# The item's partition list: who may read it without asking. One line, "cdhash:…, teamid:…".
+item_partitions() {
+  /usr/bin/security dump-keychain -a "$LOGIN_KEYCHAIN" 2>/dev/null | awk '
+    /^keychain: / { inside = 0 }
+    /"svce"<blob>="orca Safe Storage"/ { inside = 1 }
+    inside && /authorizations \([0-9]+\): partition_id/ { next_one = 1; next }
+    inside && next_one && /description: / { sub(/^.*description: /, ""); print; exit }'
+}
+
+# Only in Terminal: macOS asks for the login password, and a background run must never wait.
+offer_to_revoke_key_helper() {
+  local current kept id answer
+  [ -t 0 ] && [ -t 1 ] || return 0
+  current=$(item_partitions)
+  case "$current" in *cdhash:*) ;; *) return 0 ;; esac
+  kept=""
+  for id in $(printf '%s' "$current" | tr ',' ' '); do
+    if grep -qx "$id" <<<"$1"; then continue; fi
+    kept="${kept:+$kept,}$id"
+  done
+  if [ "$kept" = "$(printf '%s' "$current" | tr -d ' ')" ] || [ -z "$kept" ]; then return 0; fi
+  say "The keychain item \"orca Safe Storage\" still lets the key helper read it without asking."
+  printf 'Take that approval out? macOS asks for your login password. Your secrets stay. [y/N] '
+  read -r answer </dev/tty || answer=""
+  case "$answer" in y | Y | yes) ;; *) say "Left as it is."; return 0 ;; esac
+  if /usr/bin/security set-generic-password-partition-list -S "$kept" -s 'orca Safe Storage' -a 'orca Key' "$LOGIN_KEYCHAIN" >/dev/null; then
+    say "Done. Programs allowed to read it without asking: $kept"
+  else
+    say "macOS did not change it. Nothing else was changed."
+  fi
+}
+
+# An older nq build does not carry the helper, and then does not use one that is still there.
+key_helper_ready() { [ -f "$APP/Contents/Resources/orca-nq-key-helper" ] && set_up_key_helper && key_helper_on; }
+
+keychain_note() {
+  if key_helper_ready; then
+    say "If macOS asks whether \"orca-nq-key-helper\" may use \"orca Safe Storage\", choose Always Allow. It asks once, not after each update."
+  else
+    say "macOS asks for your login password for \"orca Safe Storage\" when Orca starts. Choose Always Allow; Orca's window stays blank until you answer."
+  fi
 }
 
 # Call only while the app is closed. The old app is deleted only after the new one is in place.
@@ -330,13 +439,17 @@ auto_on() {
 </dict></plist>
 PLIST
   /usr/bin/plutil -lint "$PLIST" >/dev/null
-  # bootout returns before launchd has let go of the old job.
+  start_job "$PLIST" || die "could not start the background updater; updates still work with: ~/.orca-nq/orca-nq update"
+}
+
+# bootout returns before launchd has let go of the old job.
+start_job() {
   local try
   for try in 1 2 3 4 5; do
-    if /bin/launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null; then return 0; fi
+    if /bin/launchctl bootstrap "gui/$(id -u)" "$1" 2>/dev/null; then return 0; fi
     sleep "$try"
   done
-  die "could not start the background updater; updates still work with: ~/.orca-nq/orca-nq update"
+  return 1
 }
 
 open_app() {
@@ -362,7 +475,7 @@ cmd_install() {
   if [ -n "$pinned" ]; then auto_off; else auto_on; fi
   say "Installed Orca $(installed_version)${before:+ (was $before)}."
   if [ -n "$pinned" ]; then say "Automatic updates are off because you chose a tag. Turn them on with: ~/.orca-nq/orca-nq auto on"; fi
-  say "macOS asks for your login password for \"orca Safe Storage\" now and after each nq update. Choose Always Allow; Orca's window stays blank until you answer."
+  keychain_note
   open_app
 }
 
@@ -373,6 +486,7 @@ cmd_update() {
   tag=$(latest_tag)
   version=$(tag_version "$tag")
   if [ -z "$tag" ] || ! newer "$version" "$current"; then
+    set_up_key_helper || say "The key helper is not set up, so macOS asks about \"orca Safe Storage\" after updates."
     say "Orca $current is the newest nq build."
     return 0
   fi
@@ -381,7 +495,7 @@ cmd_update() {
   swap_in "$version"
   refresh_script
   say "Updated Orca $current to $version."
-  say "Choose Always Allow when macOS asks about \"orca Safe Storage\"."
+  keychain_note
   open_app
 }
 
@@ -393,6 +507,8 @@ cmd_background() {
   current=$(installed_version)
   # The owner went back to the official app, or removed it: leave it alone.
   is_nq "$current" || return 0
+  # An update done by an older copy of this script did not do it.
+  set_up_key_helper || true
   tag=$(latest_tag)
   version=$(tag_version "$tag")
   if [ -z "$tag" ] || ! newer "$version" "$current"; then return 0; fi
@@ -433,13 +549,20 @@ cmd_background() {
     return 1
   fi
   refresh_script
+  # Before Orca opens again, so that start already reads the key through the helper.
+  helper=no
+  if key_helper_ready; then helper=yes; fi
   # Orca quit for this, from its notice.
   if [ -f "$RELAUNCH" ]; then
     rm -f "$RELAUNCH"
     open_app
     return 0
   fi
-  notify "Orca updated to $version. When you open it, choose Always Allow in the keychain prompt."
+  if [ "$helper" = yes ]; then
+    notify "Orca updated to $version."
+  else
+    notify "Orca updated to $version. When you open it, choose Always Allow in the keychain prompt."
+  fi
 }
 
 cmd_official() {
@@ -458,6 +581,7 @@ cmd_official() {
   wait_for_quit
   auto_off
   swap_in
+  remove_key_helper
   say "Installed the official Orca $(installed_version). It updates itself again. Your settings were not touched."
   open_app
 }
@@ -469,6 +593,7 @@ cmd_status() {
   say "Installed:         ${current:-nothing at $APP}"
   say "Newest nq build:   $([ -n "$tag" ] && tag_version "$tag" || echo none)"
   say "Automatic updates: $(agent_on && echo on || echo off)"
+  say "Key helper:        $(key_helper_on && echo on || echo "off (macOS asks for the keychain after each update)")"
 }
 
 main() {
