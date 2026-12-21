@@ -74,6 +74,9 @@ const LAYOUT = `The new demo data (!2) is merged and live, and [the faster check
 // A bot's folder chat: `owner/repo#12` is a pill only for a project the owner's accounts reach.
 const FOLDER_CHAT = `The share fix is ready as acme/app#1, after Acme/App#2 and acme/web/shop!2. Someone else's other/lib#5 and a bare #3 stay text.`
 
+// A bot whose workers check out acme/web/shop: `!12` goes there, while `#12` names its items.
+const BOT_CHAT = `The Mac checkout for !2 is ready at 6f01d909, and !1 waits for review. Item #5 stays text.`
+
 function seed(): void {
   const key = repoSlugCacheKey(GITHUB)
   if (key) {
@@ -151,3 +154,8 @@ export const states = reply(STATES)
 export const layout = reply(LAYOUT)
 export const narrow = reply(LAYOUT, 320)
 export const folderChat = reply(FOLDER_CHAT, 760, { ...PEEK, isFolderChat: true })
+export const botChat = reply(BOT_CHAT, 760, {
+  ...PEEK,
+  isFolderChat: true,
+  botGitlabProjectPath: 'acme/web/shop'
+})

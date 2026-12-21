@@ -46,3 +46,15 @@ it("reads numbers as the chat's own GitLab project, whole tokens only", () => {
   ])
   expect(linked('wow!4 a#5 ##5 #1.5 #1/2 !0 #5-x &#39;', 'acme/shop')).toEqual([])
 })
+
+it("sends only !n to a bot's GitLab project, as #n there names its items", () => {
+  const tree = { type: 'root', children: [{ type: 'text', value: 'MR !72 for #145' }] }
+  linkBareForgeReferences(tree, {
+    mentioned: new Map(),
+    gitlabProjectPath: null,
+    mergeRequestProjectPath: 'acme/shop'
+  })
+  expect(tree.children.flatMap((node) => ('url' in node ? [node.url] : []))).toEqual([
+    'https://gitlab.com/acme/shop/-/merge_requests/72'
+  ])
+})
