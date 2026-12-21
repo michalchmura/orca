@@ -37,6 +37,7 @@ Upstream states are as of 2026-12-20.
 | Only a person's window gives agents more access: a chat's permission mode, a new chat's mode, the new-chat and terminal defaults, terminal arguments, command and environment, and a bot's mode. Programs, plugins and the CLI can still lower it. With **Let coordinators approve worker permissions** on, an agent's approval counts only from that worker's coordinator, proven by its own launch secret ([details](#who-gives-agents-more-access)). | Both | [0024](patches/0024-feat-permissions-only-a-person-widens-agent-permissi.patch) | [#50](https://github.com/michalchmura/orca/pull/50) | None |
 | A plugin's panel or page can open a file an agent attached in a chat, also one on a paired server, in the computer's default app: pictures, PDF, HTML, Markdown, text, CSV and office documents of up to 50 MB, from the chat attachment store only. Orca asks you before a plugin's first file, naming the file and its computer, and can remember your yes for that plugin. Bot Fleet opens a file named in an item this way ([details](#opening-a-chats-files-from-a-plugin)). | Mac app | [0025](patches/0025-feat-plugins-open-a-chat-attachment-from-a-panel-wit.patch) | [#58](https://github.com/michalchmura/orca/pull/58) | Issue [#75519](https://github.com/stablyai/orca/issues/75519), open; PR [#75520](https://github.com/stablyai/orca/pull/75520), open |
 | In a chat that runs in a folder, such as a bot's, `owner/repo#123` links to that GitHub issue or pull request and shows as a pill once read. A bare `#123` there stays text, since its project would be a guess ([details](#links-in-a-chat)). | Mac app | [0026](patches/0026-feat-native-chat-link-owner-repo-n-in-folder-chats-s.patch) | [#67](https://github.com/michalchmura/orca/pull/67) | Issue [#76096](https://github.com/stablyai/orca/issues/76096), open; PR [#76106](https://github.com/stablyai/orca/pull/76106), open |
+| A file an agent names in its chat reply as `@<path>` of the chat's attachment store, such as one it attached to an item with `orca bot item comment --file`, shows as a file card under the reply instead of the path. Pictures and PDFs show on the card (a PDF's first page), also for a chat on a paired server; a click opens the file as other chat files open ([details](#files-in-an-agents-reply)). | Mac app | [0027](patches/0027-feat-native-chat-show-files-an-agent-reply-names-as-.patch) | [#70](https://github.com/michalchmura/orca/pull/70) | Issue [#76122](https://github.com/stablyai/orca/issues/76122), open; PR [#76126](https://github.com/stablyai/orca/pull/76126), open; part of issue [#74868](https://github.com/stablyai/orca/issues/74868), open |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | When the [updater](#install-update-go-back) has downloaded a new version, Orca offers to restart for it: **Restart when safe** (chosen by itself after a 10-second countdown), **Restart now** or **Dismiss**. It also asks about plugin updates that want more access ([details](#updates-reach-every-computer)). | Mac app | [mac/0003](patches/mac/0003-nq-offer-to-restart-for-a-downloaded-nq-build-and-as.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | None, fork only |
@@ -447,6 +448,26 @@ if (orca.host.has('attachment.open')) {
 | What opens | A private copy under Orca's data folder (`plugin-attachment-open`, folder 0700, file 0600), marked as downloaded on the Mac and Windows, opened by the default app. HTML and SVG open in the browser, as a download would. Orca empties the folder when it starts. |
 
 Limit: a server file over 50 MB is refused by the server's own read with "Attachment changed. Close it and try again.", which is its message for that case.
+
+## Files in an agent's reply
+
+Patch 0027. Orca writes a chat's stored files as `@<path>` tokens: `orca bot item comment --file`
+copies the file into the chat attachment store and puts the token in the comment, and user messages
+and agent mail draw the token as a file card. Agent replies now draw it too:
+
+```text
+I made the test PDF and attached it to the item.
+
+@/home/me/.config/orca/agent-session-attachments/<upload id>/report.pdf
+```
+
+| | |
+| --- | --- |
+| Which paths | Only files directly in a chat attachment store (`…/agent-session-attachments/<upload id>/<name>`). Other `@/…` paths, tokens in code and a reply still being written stay text. |
+| The picture | Images and PDFs (first page) of up to 10 MB, read through the chat's host with the store's own read, as the attachment preview reads; a paired server needs no patch. Other files, larger ones and ones that fail to draw keep the plain card. |
+| A click | The same as any chat file card: Open file in Orca, Open with default app, Open Containing Folder. |
+
+Bots learn the form from the `fleet-reporting` skill of Bot Fleet. A Mac without this patch shows the path as text, as before.
 
 ## Reading and opening messages
 
