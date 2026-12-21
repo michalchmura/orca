@@ -1,0 +1,165 @@
+From 182e91d4e2269ba9366cf5849f32d0d7cde6eca1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Mon, 21 Dec 2026 09:52:32 +0000
+Subject: [PATCH] feat(native-chat): link owner/repo#n in folder chats, such as
+ a bot's
+
+A bot chats in a folder workspace, which has no repo for a bare #12, so
+GitHub references a bot wrote stayed plain text. A reference that names
+its repo, owner/repo#12, now links there; a bare #12 still stays text,
+since any repo for it would be a guess.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../native-chat-link-peek-context.tsx         |  6 +++++
+ .../NativeChatReferencePills.fixture.tsx      | 13 ++++++++---
+ ...iveChatMarkdown.folder-references.test.tsx | 22 +++++++++++++++++++
+ .../markdown/NativeChatMarkdown.tsx           |  5 +++--
+ 4 files changed, 41 insertions(+), 5 deletions(-)
+ create mode 100644 src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx
+
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
+index 5de9f0b0ee9..6ea4f4f1b11 100644
+--- a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
+@@ -9,6 +9,7 @@ import {
+   type NativeChatGitHubRepo
+ } from './native-chat-github-repo'
+ import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
++import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
+ import {
+   authorityKey,
+   type HostAuthorityKey
+@@ -21,6 +22,8 @@ export type NativeChatLinkPeek = {
+   githubRoutingAuthorityKey: HostAuthorityKey | null
+   /** The gitlab.com project the chat's workspace is a checkout of. */
+   gitlabProjectPath?: string | null
++  /** A folder chat, such as a bot's, has no repo for a bare `#12`; `owner/repo#12` still names one. */
++  linkQualifiedGitHubReferences?: boolean
+   /** Null while web link previews are turned off. */
+   webPreviews: { runtimeEnvironmentId: string | null } | null
+ }
+@@ -48,6 +51,7 @@ export function NativeChatLinkPeekProvider({
+   const repo = useNativeChatRepo(fileLinkContext?.worktreeId, hostId)
+   const githubRepo = useNativeChatGitHubRepo(repo, isVisible)
+   const gitlabProjectPath = gitLabProjectPathOf(repo)
++  const isFolderChat = parseWorkspaceKey(fileLinkContext?.worktreeId ?? '')?.type === 'folder'
+   const webPreviewsEnabled = useAppStoreKey(
+     'settings',
+     (settings) => settings?.nativeChatLinkPreviews !== false
+@@ -64,12 +68,14 @@ export function NativeChatLinkPeekProvider({
+       githubRepo,
+       githubRoutingAuthorityKey,
+       gitlabProjectPath,
++      linkQualifiedGitHubReferences: isFolderChat,
+       webPreviews: webPreviewsEnabled ? { runtimeEnvironmentId } : null
+     }),
+     [
+       githubRepo,
+       githubRoutingAuthorityKey,
+       gitlabProjectPath,
++      isFolderChat,
+       runtimeEnvironmentId,
+       webPreviewsEnabled
+     ]
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+index bbdb860e3f9..293c5f7a606 100644
+--- a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+@@ -4,7 +4,10 @@ import { githubRepoIdentityKey } from '../../../../../../shared/github/repositor
+ import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
+ import type { Repo } from '../../../../../../shared/repository/repo-types'
+ import { NativeChatMarkdown } from '../../markdown/NativeChatMarkdown'
+-import { NativeChatLinkPeekContext } from '../previews/native-chat-link-peek-context'
++import {
++  NativeChatLinkPeekContext,
++  type NativeChatLinkPeek
++} from '../previews/native-chat-link-peek-context'
+ 
+ const repo = (id: string, remoteUrl: string): Repo => ({
+   id,
+@@ -68,6 +71,9 @@ const LAYOUT = `The new demo data (!2) is merged and live, and [the faster check
+ | Share | ${gh(2)} |
+ | Cart | ${gl(6, 'issues')} |`
+ 
++// A bot's folder chat: no repo for a bare number, so only references that name theirs are pills.
++const FOLDER_CHAT = `The share fix is ready as [#1](${gh(1)}), after acme/app#2. May I post the reply on acme/app#5? Bare #3 stays text.`
++
+ function seed(): void {
+   const key = repoSlugCacheKey(GITHUB)
+   if (key) {
+@@ -123,13 +129,13 @@ const PEEK = {
+   webPreviews: null
+ } as const
+ 
+-const reply = (content: string, width = 760) =>
++const reply = (content: string, width = 760, peek: NativeChatLinkPeek = PEEK) =>
+   defineFixture({
+     width,
+     store: { repos: [GITHUB, GITLAB] },
+     setup: seed,
+     render: () => (
+-      <NativeChatLinkPeekContext.Provider value={PEEK}>
++      <NativeChatLinkPeekContext.Provider value={peek}>
+         <div className="native-chat-appearance p-5 text-sm leading-relaxed text-chat-foreground">
+           <NativeChatMarkdown content={content} variant="document" />
+         </div>
+@@ -143,3 +149,4 @@ const reply = (content: string, width = 760) =>
+ export const states = reply(STATES)
+ export const layout = reply(LAYOUT)
+ export const narrow = reply(LAYOUT, 320)
++export const folderChat = reply(FOLDER_CHAT, 760, { ...PEEK, linkQualifiedGitHubReferences: true })
+diff --git a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx
+new file mode 100644
+index 00000000000..377c9b2a6d6
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx
+@@ -0,0 +1,22 @@
++// @vitest-environment happy-dom
++import { cleanup, render } from '@testing-library/react'
++import { afterEach, expect, it } from 'vitest'
++import { NativeChatLinkPeekProvider } from '../links/previews/native-chat-link-peek-context'
++import { NativeChatMarkdown } from './NativeChatMarkdown'
++
++afterEach(cleanup)
++
++// A bot chats in a folder: only a reference that names its repo can be linked, never a guessed one.
++it('links owner/repo#n in a folder chat and leaves a bare #n as text', () => {
++  const { container } = render(
++    <NativeChatLinkPeekProvider
++      fileLinkContext={{ worktreeId: 'folder:bot-home', runtimeEnvironmentId: null }}
++    >
++      <NativeChatMarkdown content="Ready as acme/app#3927, after #3758." variant="document" />
++    </NativeChatLinkPeekProvider>
++  )
++  expect(Array.from(container.querySelectorAll('a'), (a) => a.getAttribute('href'))).toEqual([
++    'https://github.com/acme/app/issues/3927'
++  ])
++  expect(container.textContent).toContain('after #3758.')
++})
+diff --git a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
+index 109fec9e9e8..ddfd77c9f22 100644
+--- a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
++++ b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
+@@ -373,7 +373,7 @@ export function NativeChatMarkdown({
+   )
+   const fileLinkWindowsHost = useNativeChatFileLinkWindowsHost()
+   const fileLinkRootName = useNativeChatFileLinkRootName()
+-  const { githubRepo } = useContext(NativeChatLinkPeekContext)
++  const { githubRepo, linkQualifiedGitHubReferences } = useContext(NativeChatLinkPeekContext)
+   const contentGrowing = growing || streaming
+   const extension = useBareForgeReferences(baseExtension, content, variant, contentGrowing)
+   const codeBlockContext = useMemo(
+@@ -392,7 +392,8 @@ export function NativeChatMarkdown({
+           // Only the document variant's links can peek; bare #123 links follow it.
+           githubRepo={variant === 'document' ? githubRepo?.referenceRepo : undefined}
+           linkQualifiedGitHubReferences={
+-            variant === 'document' && githubRepo?.linkQualifiedGitHubReferences
++            variant === 'document' &&
++            (githubRepo?.linkQualifiedGitHubReferences || linkQualifiedGitHubReferences)
+           }
+           onLinkClick={onLinkClick}
+           allowFileUriLinks={onLinkClick !== undefined}
+-- 
+2.43.0
+
