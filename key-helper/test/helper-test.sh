@@ -46,7 +46,20 @@ try "another repository" "refused: voucher has another repository" "repository=1
 try "another issuer" "refused: voucher has another issuer" "issuer=https://example.com"
 try "a self-hosted runner" "refused: voucher has another runner" "runner=self-hosted"
 try "another kind of attestation" "refused: voucher is about something else" "predicateType=https://slsa.dev/provenance/v1"
-ca vouch "$T/other-ca" "$good" "$T/v.json"
+try "the cdhash under another name" "refused: voucher is about something else" "subject=orca-nq-macos-arm64.zip.cdhash"
+try "the x64 build's subject" accepted "arch=x64"
+try "not in the log" "refused: voucher is not in the transparency log" "tlog=none"
+try "logged by another log" "refused: voucher is not in the transparency log" "rekor=other-rekor" "logId=other-rekor"
+try "a log entry signed by another key" "refused: voucher's log entry is not signed by Rekor" "rekor=other-rekor" "logId=rekor"
+try "a log time changed after signing" "refused: voucher's log entry is not signed by Rekor" "claimTime=1800000000"
+try "a log entry for another payload" "refused: voucher's log entry is about another signature" "loggedPayload=other"
+try "a log entry for another certificate" "refused: voucher's log entry is about another signature" "verifier=other"
+try "signed after the certificate expired" "refused: voucher was signed outside its certificate's lifetime" "integratedOffset=200000"
+sed 's/timeIntervalSince1970: 1_797_811_200/timeIntervalSince1970: 4_000_000_000/' "$T/ca/Policy.swift" >"$T/late-policy.swift"
+checker late "$T/late-policy.swift"
+ca vouch "$T/ca" "$good" "$T/v.json"
+expect "a helper with a later cutoff" "$("$T/late" "$T/v.json" "${good:0:40}")" "refused: voucher is older than this helper accepts"
+ca vouch "$T/other-ca" "$good" "$T/v.json" "logDir=$T/ca"
 expect "another CA" "$("$T/check" "$T/v.json" "${good:0:40}")" "refused: voucher certificate is not from Sigstore"
 echo '{}' >"$T/v.json"; expect "an empty object" "$("$T/check" "$T/v.json" "${good:0:40}")" "refused: voucher is not a Sigstore bundle"
 head -c 300000 /dev/zero >"$T/v.json"; expect "an oversized file" "$("$T/check" "$T/v.json" "${good:0:40}")" "refused: voucher too large"
@@ -56,15 +69,18 @@ node "$here/damage.mjs" "$T/check" "$T/fuzz-base.json" "${good:0:40}"; code=$?
 expect "damaged vouchers" "$code" 0
 
 echo "== a genuine Sigstore bundle (cli/cli), against the CA in the real policy"
-sed -e 's#"https://github.com/michalchmura/orca/.github/workflows/nq-mac-app.yml@refs/heads/nq/automation"#"https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk"#' -e 's#"1503107720"#"212613049"#' "$here/../Policy.swift" >"$T/cli-policy.swift"
+sed -e 's#"https://github.com/michalchmura/orca/.github/workflows/nq-mac-app.yml@refs/heads/nq/automation"#"https://github.com/cli/cli/.github/workflows/deployment.yml@refs/heads/trunk"#' -e 's#"1503107720"#"212613049"#' -e 's/timeIntervalSince1970: 1_797_811_200/timeIntervalSince1970: 0/' "$here/../Policy.swift" >"$T/cli-policy.swift"
 checker genuine "$T/cli-policy.swift"
 checker genuine-ours "$here/../Policy.swift"
-# Its chain, identity and signature pass; it is refused for what it is about, which is checked last.
-expect "chain, identity and signature pass" "$("$T/genuine" "$here/genuine-bundle.json" "${good:0:40}")" "refused: voucher is about something else"
+# Rekor's real signature, the chain, identity and signature pass; it is refused for what it is about,
+# which is checked last.
+expect "log entry, chain, identity and signature pass" "$("$T/genuine" "$here/genuine-bundle.json" "${good:0:40}")" "refused: voucher is about something else"
 expect "our policy refuses the other repository" "$("$T/genuine-ours" "$here/genuine-bundle.json" "${good:0:40}")" "refused: voucher has another workflow"
 
 echo "== callers"
-KC="$HOME/Library/Keychains/nqtest.keychain-db"
+# The helper reads only the login keychain, so this one takes its place.
+KC="$HOME/Library/Keychains/login.keychain-db"
+security delete-keychain "$KC" 2>/dev/null
 security create-keychain -p "$pw" "$KC"; security unlock-keychain -p "$pw" "$KC"; security set-keychain-settings "$KC"
 security list-keychains -d user -s "$KC"; security default-keychain -d user -s "$KC"
 mkdir -p "$vouchers" "$T/bin"
@@ -95,6 +111,13 @@ install_helper "$T/helper"
 expect "a build without a voucher" "$(ask a)" "refused no voucher for build $(cdhash "$T/bin/a")"
 for name in a b; do ca vouch "$T/ca" "$(full "$T/bin/$name")" "$vouchers/$(cdhash "$T/bin/$name").json"; done
 expect "no keychain item yet" "$(ask a)" "unavailable keychain error -25300"
+# Another program puts a keychain with an item of its own first in the search list.
+EVIL="$HOME/Library/Keychains/planted.keychain-db"
+security create-keychain -p x "$EVIL"; security unlock-keychain -p x "$EVIL"
+security add-generic-password -s 'orca Safe Storage' -a 'orca Key' -w planted-key -A "$EVIL"
+security list-keychains -d user -s "$EVIL" "$KC"
+expect "an item planted in another keychain first in the search list" "$(ask a)" "unavailable keychain error -25300"
+security list-keychains -d user -s "$KC"; security delete-keychain "$EVIL"
 security add-generic-password -s 'orca Safe Storage' -a 'orca Key' -w the-key -T /usr/bin/true "$KC"
 expect "before approval, prompts forbidden" "$(ask a)" needs-approval
 ask a yes "$pins" 0 >"$T/asked" & asking=$!
@@ -106,7 +129,7 @@ expect "the next build, prompts forbidden" "$(ask b)" "ok key=the-key"
 expect "a stranger with Orca's identifier" "$(ask stranger)" "refused no voucher for build *"
 cp "$vouchers/$(cdhash "$T/bin/a").json" "$vouchers/$(cdhash "$T/bin/stranger").json"
 expect "a stranger with a copied voucher" "$(ask stranger)" "refused voucher is for another build"
-ca vouch "$T/other-ca" "$(full "$T/bin/stranger")" "$vouchers/$(cdhash "$T/bin/stranger").json"
+ca vouch "$T/other-ca" "$(full "$T/bin/stranger")" "$vouchers/$(cdhash "$T/bin/stranger").json" "logDir=$T/ca"
 expect "a stranger with a voucher it made itself" "$(ask stranger)" "refused voucher certificate is not from Sigstore"
 mkfifo "$T/pipe"; ln -sf "$T/pipe" "$vouchers/$(cdhash "$T/bin/stranger").json"
 expect "a voucher that is a link to a pipe" "$(ask stranger)" "refused no voucher*"

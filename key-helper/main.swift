@@ -1,11 +1,15 @@
-// Reads the "orca Safe Storage" key and hands it to nq builds of Orca, and to nothing else. macOS ties
-// its Always Allow to this exact program, so it is built once and not rebuilt with Orca. DESIGN.md.
+// Reads the "orca Safe Storage" key and hands it to processes whose main program is an nq build of Orca
+// that GitHub vouched for. That identifies a program file, not what the process runs: Orca run as plain
+// Node or with --inspect passes too (DESIGN.md). macOS ties its Always Allow to this exact helper, so it
+// is built once and not rebuilt with Orca.
 import Foundation
 import Security
 import XPC
 import os
 
 let log = Logger(subsystem: "com.michalchmura.orca-nq", category: "key-helper")
+// Not $HOME: whoever starts a program chooses its environment.
+let home = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) }
 let keychain = DispatchQueue(label: "keychain")
 let prompting = OSAllocatedUnfairLock(initialState: false)
 
@@ -33,9 +37,8 @@ func identifyCaller(_ message: xpc_object_t) throws {
   else { throw Voucher.Refused(reason: "caller is gone or not signed") }
 
   let name = Voucher.hex(cdhash)
-  // Not $HOME: whoever starts a program chooses its environment.
-  guard let home = getpwuid(getuid())?.pointee.pw_dir else { throw Voucher.Refused(reason: "no home folder") }
-  let path = String(cString: home) + "/.orca-nq/key-helper/vouchers/\(name).json"
+  guard let home else { throw Voucher.Refused(reason: "no home folder") }
+  let path = home + "/.orca-nq/key-helper/vouchers/\(name).json"
   guard let bundle = readVoucher(path) else {
     throw Voucher.Refused(reason: "no voucher for build \(name)")
   }
@@ -60,13 +63,18 @@ func readVoucher(_ path: String) -> Data? {
   return try? handle.read(upToCount: Voucher.maximumSize)
 }
 
-/// The item lives in a file keychain, for which macOS has only these deprecated calls.
+/// The item lives in a file keychain, for which macOS has only these deprecated calls. Only the login
+/// keychain: another program could put a keychain with an item of its own first in the search list.
 func readKey(interactive: Bool) -> Answer {
+  var login: SecKeychain?
+  guard let home, SecKeychainOpen(home + "/Library/Keychains/login.keychain-db", &login) == errSecSuccess, let login else {
+    return .unavailable(errSecNoSuchKeychain)
+  }
   SecKeychainSetUserInteractionAllowed(interactive)
   var length: UInt32 = 0
   var bytes: UnsafeMutableRawPointer?
   let status = SecKeychainFindGenericPassword(
-    nil, UInt32(Policy.keychainService.utf8.count), Policy.keychainService,
+    login, UInt32(Policy.keychainService.utf8.count), Policy.keychainService,
     UInt32(Policy.keychainAccount.utf8.count), Policy.keychainAccount, &length, &bytes, nil)
   switch status {
   case errSecSuccess:

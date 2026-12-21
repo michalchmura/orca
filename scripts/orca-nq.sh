@@ -29,6 +29,7 @@ ANSWERS="$NQ_HOME/plugin-answers"
 KEY_HELPER=com.michalchmura.orca-nq.key-helper
 KEY_HELPER_DIR="$NQ_HOME/key-helper"
 KEY_HELPER_PLIST="$HOME/Library/LaunchAgents/$KEY_HELPER.plist"
+LOGIN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 WORK=""
 
 usage() {
@@ -199,16 +200,15 @@ set_up_key_helper() {
   if /usr/bin/cmp -s "$carried" "$helper" && key_helper_on; then return 0; fi
   remove_key_helper_job
   cp "$carried" "$helper.new" && chmod 755 "$helper.new" && mv "$helper.new" "$helper" || return 1
-  cat >"$KEY_HELPER_PLIST" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>$KEY_HELPER</string>
-  <key>ProgramArguments</key><array><string>$helper</string></array>
-  <key>MachServices</key><dict><key>$KEY_HELPER</key><true/></dict>
-  <key>ProcessType</key><string>Interactive</string>
-</dict></plist>
-PLIST
+  # plutil writes the values, so a home folder with & or < in its name still gives a valid job.
+  rm -f "$KEY_HELPER_PLIST"
+  /usr/bin/plutil -create xml1 "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert Label -string "$KEY_HELPER" "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert ProgramArguments -array "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert ProgramArguments.0 -string "$helper" "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert MachServices -json "{\"$KEY_HELPER\":true}" "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -insert ProcessType -string Interactive "$KEY_HELPER_PLIST" &&
+    /usr/bin/plutil -lint "$KEY_HELPER_PLIST" >/dev/null || return 1
   start_job "$KEY_HELPER_PLIST"
 }
 
@@ -217,10 +217,54 @@ remove_key_helper_job() {
   rm -f "$KEY_HELPER_PLIST"
 }
 
-# The keychain item stays as it is. The helper's approval in it is for a program that is gone.
+# The keychain item and the secrets stay. Its approval of the helper stays too, unless the owner takes
+# it out: the helper is public, so another program could start a copy of it (key-helper/DESIGN.md).
 remove_key_helper() {
+  local hashes
+  hashes=$(key_helper_hashes)
   remove_key_helper_job
   rm -rf "$KEY_HELPER_DIR"
+  if [ -n "$hashes" ]; then offer_to_revoke_key_helper "$hashes"; fi
+}
+
+key_helper_hashes() {
+  local arch
+  [ -f "$KEY_HELPER_DIR/orca-nq-key-helper" ] || return 0
+  for arch in arm64 x86_64; do
+    /usr/bin/codesign -dvvv --arch "$arch" "$KEY_HELPER_DIR/orca-nq-key-helper" 2>&1 | sed -n 's/^CDHash=/cdhash:/p'
+  done
+}
+
+# The item's partition list: who may read it without asking. One line, "cdhash:…, teamid:…".
+item_partitions() {
+  /usr/bin/security dump-keychain -a "$LOGIN_KEYCHAIN" 2>/dev/null | awk '
+    /^keychain: / { inside = 0 }
+    /"svce"<blob>="orca Safe Storage"/ { inside = 1 }
+    inside && /authorizations \([0-9]+\): partition_id/ { next_one = 1; next }
+    inside && next_one && /description: / { sub(/^.*description: /, ""); print; exit }'
+}
+
+# Only in Terminal: macOS asks for the login password, and a background run must never wait.
+offer_to_revoke_key_helper() {
+  local current kept id answer
+  [ -t 0 ] && [ -t 1 ] || return 0
+  current=$(item_partitions)
+  case "$current" in *cdhash:*) ;; *) return 0 ;; esac
+  kept=""
+  for id in $(printf '%s' "$current" | tr ',' ' '); do
+    if grep -qx "$id" <<<"$1"; then continue; fi
+    kept="${kept:+$kept,}$id"
+  done
+  if [ "$kept" = "$(printf '%s' "$current" | tr -d ' ')" ] || [ -z "$kept" ]; then return 0; fi
+  say "The keychain item \"orca Safe Storage\" still lets the key helper read it without asking."
+  printf 'Take that approval out? macOS asks for your login password. Your secrets stay. [y/N] '
+  read -r answer </dev/tty || answer=""
+  case "$answer" in y | Y | yes) ;; *) say "Left as it is."; return 0 ;; esac
+  if /usr/bin/security set-generic-password-partition-list -S "$kept" -s 'orca Safe Storage' -a 'orca Key' "$LOGIN_KEYCHAIN" >/dev/null; then
+    say "Done. Programs allowed to read it without asking: $kept"
+  else
+    say "macOS did not change it. Nothing else was changed."
+  fi
 }
 
 # An older nq build does not carry the helper, and then does not use one that is still there.

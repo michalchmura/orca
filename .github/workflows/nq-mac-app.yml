@@ -113,11 +113,21 @@ jobs:
             exit 0
           fi
           none() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; out arches '[]'; out complete "$2"; exit 0; }
+          # A release's app gets vouched for the key helper, so it is built only from reviewed code.
+          if [ "$GITHUB_REF" != refs/heads/nq/automation ]; then
+            echo "::error::Mac apps for releases are built only from nq/automation, not $GITHUB_REF"; exit 1
+          fi
           release="$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 50 --json tagName -q '.[].tagName' |
             grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-nq\.[0-9]+$' | sed 's/-nq\./ /' | sort -k1,1V -k2,2n | tail -n 1 | sed 's/ /-nq./')"
           record="$(gh api "repos/$GITHUB_REPOSITORY/contents/NQ-RELEASE?ref=$release" -q .content | base64 -d)"
           field() { sed -n "s/^$1: //p" <<<"$record"; }
           ref="$(field automation)"
+          # Any branch could once publish a release record; its patches must be part of nq/automation.
+          contained="$(gh api "repos/$GITHUB_REPOSITORY/compare/$ref...nq/automation" -q .status 2>/dev/null || echo unknown)"
+          case "$contained" in
+            identical | ahead) ;;
+            *) echo "::error::$release was built from $ref, which nq/automation does not contain ($contained)"; exit 1 ;;
+          esac
           # The app must come from the same patches as the server release it is attached to.
           if ! gh api "repos/$GITHUB_REPOSITORY/contents/patches/mac?ref=$ref" >/dev/null 2>&1; then
             none "$release predates the Mac app" true
@@ -233,6 +243,14 @@ jobs:
           git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way \
             "$RUNNER_TEMP"/nq-patches/patches/*.patch "$RUNNER_TEMP"/nq-patches/patches/mac/*.patch
           echo "ORCA_BUILD_COMMIT=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+      # Before anything from npm runs: the stored helper must be what its source gives.
+      - name: Rebuild the key helper and compare it with the stored one
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/nq-tools/key-helper/build.sh" "$RUNNER_TEMP/rebuilt-key-helper"
+          cmp "$RUNNER_TEMP/rebuilt-key-helper" "$RUNNER_TEMP/nq-tools/key-helper/dist/orca-nq-key-helper"
       - uses: ./.github/actions/setup-pnpm
       - uses: actions/setup-node@v6
         with:
@@ -328,6 +346,9 @@ jobs:
           shasum -a 256 orca-nq-macos-${{ matrix.arch }}.zip | tee orca-nq-macos-${{ matrix.arch }}.zip.sha256
           codesign -dvvvvv "$(echo mac*/Orca.app)" 2>&1 | sed -n 's/^CandidateCDHashFull sha256=//p' | tee orca-nq-macos-${{ matrix.arch }}.zip.cdhash
           grep -Eq '^[0-9a-f]{64}$' orca-nq-macos-${{ matrix.arch }}.zip.cdhash
+          # vouch computes it again from the zip with this parser; both must agree.
+          node "$RUNNER_TEMP/nq-tools/scripts/nq-cdhash.mjs" "$(echo mac*/Orca.app)/Contents/MacOS/Orca" | tee "$RUNNER_TEMP/parsed"
+          [ "$(cut -d' ' -f2 "$RUNNER_TEMP/parsed")" = "$(cat orca-nq-macos-${{ matrix.arch }}.zip.cdhash)" ]
       - uses: actions/upload-artifact@v7
         with:
           name: orca-nq-macos-${{ matrix.arch }}
@@ -343,8 +364,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # GitHub signs "this workflow built the app with this cdhash" with a key that exists for this step
-  # only. Nothing from npm runs in this job.
+  # GitHub signs "this workflow published this zip, whose app has this cdhash" with a key that exists
+  # for this job only. It reads both from the zip itself; nothing the build job wrote is signed.
+  # Every action here is pinned by commit, since any step could ask for the signing token.
   vouch:
     needs: [plan, build]
     if: ${{ !cancelled() && needs.plan.outputs.release != '' && needs.build.result != 'skipped' }}
@@ -355,28 +377,40 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: scripts/nq-cdhash.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: orca-nq-macos-${{ matrix.arch }}
           path: dist
-      - id: cdhash
+      - name: Read the cdhash and the checksum from the zip
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          echo "sha256=$(grep -Ex '[0-9a-f]{64}' dist/orca-nq-macos-${{ matrix.arch }}.zip.cdhash)" >> "$GITHUB_OUTPUT"
+          zip="dist/orca-nq-macos-$ARCH.zip"
+          unzip -p "$zip" Orca.app/Contents/MacOS/Orca >"$RUNNER_TEMP/orca-main"
+          read -r _ cdhash < <(node scripts/nq-cdhash.mjs "$RUNNER_TEMP/orca-main")
+          [ "$cdhash" = "$(cat "$zip.cdhash")" ] || { echo "::error::the build job reported cdhash $(cat "$zip.cdhash"), the zip has $cdhash"; exit 1; }
+          sum="$(sha256sum "$zip" | cut -d' ' -f1)"
+          printf '%s  %s\n' "$cdhash" "orca-nq-macos-$ARCH.cdhash" "$sum" "orca-nq-macos-$ARCH.zip" | tee "$RUNNER_TEMP/subjects.txt"
       - id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: orca-nq-macos-${{ matrix.arch }}
-          subject-digest: sha256:${{ steps.cdhash.outputs.sha256 }}
+          subject-checksums: ${{ runner.temp }}/subjects.txt
           predicate-type: https://github.com/michalchmura/orca/nq-app-cdhash/v1
           predicate: '{"version":"${{ needs.plan.outputs.app_version }}"}'
       - env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: cp "$BUNDLE" orca-nq-macos-${{ matrix.arch }}.voucher.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: orca-nq-macos-voucher-${{ matrix.arch }}
           path: orca-nq-macos-${{ matrix.arch }}.voucher.json

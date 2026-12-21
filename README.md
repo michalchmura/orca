@@ -109,7 +109,8 @@ group makes runs queue instead of overlapping.
    orcad with "Plugin service is not available on this runtime". It then loads a fixture plugin
    and drives the panel gateway over HTTP: single-use link, same-origin POST, path cookie,
    sandboxed frame, and a bridge call that reaches the plugin's worker.
-4. **publish**: creates the GitHub release `<tag>-nq.<n>`. It attaches both tarballs and an
+4. **publish**: creates the GitHub release `<tag>-nq.<n>`, only when the run is on `nq/automation`,
+   because Macs install the newest release by themselves. On other branches the run is a dry run. It attaches both tarballs and an
    `orca-server-sha256sums.txt` in upstream's format. The notes record `nq-upstream:` and
    `nq-series:`.
 5. **start-mac-app**: starts `nq-mac-app.yml` for the new release. See [Mac app](#mac-app).
@@ -216,8 +217,10 @@ Privacy & Security > App Management, then run `update`.
 
 Orca's saved secrets are sealed with a key in the macOS keychain. macOS allows one exact program to
 read it, and every nq build is a new program. So a small program that never changes,
-`orca-nq-key-helper`, reads the key and gives it only to nq builds of Orca that this repository's
-release workflow made. You approve that program once. [How it works and what it protects
+`orca-nq-key-helper`, reads the key and gives it to processes started from an nq build of Orca that
+this repository's release workflow made. You approve that program once. It checks which program file
+asks, not what the program does, so it does not protect against something that already runs as you
+and starts Orca to do its work (neither does macOS today). [How it works and what it protects
 against](key-helper/DESIGN.md).
 
 - `orca-nq install` and `update` set it up in `~/.orca-nq/key-helper`, with a launchd job of its own.
@@ -226,7 +229,10 @@ against](key-helper/DESIGN.md).
   If you deny that too, Orca cannot read its saved secrets in that session. It keeps them encrypted
   on disk and asks again the next time it starts.
 - On an account that never ran Orca, the prompt comes at the second start: the first one makes the key.
-- `orca-nq official` removes it. The keychain item and your secrets stay.
+- `orca-nq official` removes it. The keychain item and your secrets stay. In Terminal it offers to take
+  the helper's approval out of the item as well; say yes unless you will come back to nq soon.
+- If a bad build was ever vouched, deleting the helper is not enough: see
+  [Recovery](key-helper/DESIGN.md#no-signing-key).
 
 ### It replaces the official app
 
@@ -286,9 +292,11 @@ Macs take `orca-nq.sh` from `nq/automation` by themselves after each update. So 
 that wait for the same quit, and a release that appears during the wait. Only `pr-check` is required,
 so wait for the `updater` job before you merge a change to that script.
 
-After the build, the `vouch` job has GitHub sign each app's cdhash and attaches the result as
+Every Mac build first rebuilds the key helper from source and stops if the bytes differ from
+`key-helper/dist`. After the build, the `vouch` job reads the app's cdhash and the zip's checksum from
+the published zip itself, has GitHub sign both, and attaches the result as
 `orca-nq-macos-<arch>.voucher.json`. The key helper accepts only builds with such a voucher from this
-workflow on `nq/automation`. If the job fails, the app works and macOS asks as before. The signatures
+workflow on `nq/automation`, and `plan` builds only releases whose patches `nq/automation` contains. If the job fails, the app works and macOS asks as before. The signatures
 are public: GitHub lists them under the repository's attestations, and Sigstore logs them for good.
 
 The build sets none of upstream's telemetry, diagnostics or release variables, so the app sends no

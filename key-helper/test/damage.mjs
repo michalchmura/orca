@@ -31,10 +31,10 @@ for (let length = 0; length < good.length; length += 7) run(`certificate cut to 
 for (let at = 0; at < text.length; at += 37) {
   const bytes = Buffer.from(text)
   bytes[at] ^= 1 << (at % 7)
-  // JSON fields nobody reads may change; the payload, its type and the signature may not.
+  // JSON fields nobody reads may change; the envelope and the log entry's signed fields may not.
   const sent = (() => { try { return JSON.parse(bytes) } catch { return null } })()
-  const { dsseEnvelope } = JSON.parse(text)
-  run(`voucher byte ${at}`, bytes, JSON.stringify(sent?.dsseEnvelope) !== JSON.stringify(dsseEnvelope))
+  const signed = (v) => { const e = v?.verificationMaterial?.tlogEntries?.[0]; return JSON.stringify([v?.dsseEnvelope, e?.canonicalizedBody, e?.integratedTime, e?.logIndex, e?.logId, e?.inclusionPromise]) }
+  run(`voucher byte ${at}`, bytes, signed(sent) !== signed(JSON.parse(text)))
 }
 console.log(`damaged vouchers: ${crashed} crashes, ${accepted} accepted with signed content changed, ${harmless} harmless`)
 process.exit(crashed + accepted === 0 ? 0 : 1)
