@@ -4,7 +4,10 @@ import { githubRepoIdentityKey } from '../../../../../../shared/github/repositor
 import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
 import type { Repo } from '../../../../../../shared/repository/repo-types'
 import { NativeChatMarkdown } from '../../markdown/NativeChatMarkdown'
-import { NativeChatLinkPeekContext } from '../previews/native-chat-link-peek-context'
+import {
+  NativeChatLinkPeekContext,
+  type NativeChatLinkPeek
+} from '../previews/native-chat-link-peek-context'
 
 const repo = (id: string, remoteUrl: string): Repo => ({
   id,
@@ -68,12 +71,16 @@ const LAYOUT = `The new demo data (!2) is merged and live, and [the faster check
 | Share | ${gh(2)} |
 | Cart | ${gl(6, 'issues')} |`
 
+// A bot's folder chat: `owner/repo#12` is a pill only for a project the owner's accounts reach.
+const FOLDER_CHAT = `The share fix is ready as acme/app#1, after Acme/App#2 and acme/web/shop!2. Someone else's other/lib#5 and a bare #3 stay text.`
+
 function seed(): void {
   const key = repoSlugCacheKey(GITHUB)
   if (key) {
     rememberRepoSlug(key, githubRepoIdentityKey({ owner: 'acme', repo: 'app' }))
   }
   const shared = { labels: [], updatedAt: new Date().toISOString(), author: 'sam-dev' }
+  window.api.gh.accessibleRepos = async () => ({ github: ['acme/app'], gitlab: ['acme/web/shop'] })
   window.api.gh.workItemByOwnerRepo = async ({ number, owner, repo: name }) => {
     const item = GITHUB_ITEMS[number]
     return item
@@ -123,13 +130,13 @@ const PEEK = {
   webPreviews: null
 } as const
 
-const reply = (content: string, width = 760) =>
+const reply = (content: string, width = 760, peek: NativeChatLinkPeek = PEEK) =>
   defineFixture({
     width,
     store: { repos: [GITHUB, GITLAB] },
     setup: seed,
     render: () => (
-      <NativeChatLinkPeekContext.Provider value={PEEK}>
+      <NativeChatLinkPeekContext.Provider value={peek}>
         <div className="native-chat-appearance p-5 text-sm leading-relaxed text-chat-foreground">
           <NativeChatMarkdown content={content} variant="document" />
         </div>
@@ -143,3 +150,4 @@ const reply = (content: string, width = 760) =>
 export const states = reply(STATES)
 export const layout = reply(LAYOUT)
 export const narrow = reply(LAYOUT, 320)
+export const folderChat = reply(FOLDER_CHAT, 760, { ...PEEK, isFolderChat: true })
