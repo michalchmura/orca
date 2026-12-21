@@ -32,9 +32,19 @@ official app (one item, shared). The helper asks for exactly that item.
 **Existing data.** Both directions use Chromium's format: prefix `v10`, AES-128-CBC, key from
 PBKDF2-SHA1 over the item's password. Orca gets the same password, so it opens old data, and the
 official app opens new data. Nothing is converted. The helper cannot write: if there is no item, Orca
-makes it through Electron as before. The helper reads only the login keychain
-(`~/Library/Keychains/login.keychain-db`), not the search list, which any program of the owner can
-change to put a keychain with an item of its own first.
+makes it through Electron as before. The helper looks the item up as Electron does, through the
+search list, and gives it out only when it comes from the login keychain
+(`~/Library/Keychains/login.keychain-db`). Any program of the owner can change the search list to
+put a keychain with an item of its own first; the helper then refuses, and Orca falls back to
+Electron, which takes that item as it does today. The helper does not open the login keychain
+itself, so it shares Electron's view of the keychain in securityd.
+
+**A loss seen in testing, not caused by the helper.** On GitHub's Mac runners, with the runner's login
+keychain replaced by a test one, the item sometimes disappeared between two starts, and the next start
+made a new one, so what was sealed with the old one could not be opened. A control run with only
+builds that have no key helper (nq.11 and the official app) lost it too: 9 of 20 starts found the
+setting unreadable after the item disappeared at start 11 (run 50742715824). It has not been seen
+on a real Mac. Worth knowing for anyone who replaces a login keychain to test Orca.
 
 ## How it works
 

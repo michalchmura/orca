@@ -63,22 +63,22 @@ func readVoucher(_ path: String) -> Data? {
   return try? handle.read(upToCount: Voucher.maximumSize)
 }
 
-/// The item lives in a file keychain, for which macOS has only these deprecated calls. Only the login
-/// keychain: another program could put a keychain with an item of its own first in the search list.
+/// The item lives in a file keychain, for which macOS has only these deprecated calls. Looked up as
+/// Electron looks it up, through the search list, so both share one copy of the keychain in securityd.
+/// The item must come from the login keychain: another program could put a keychain with an item of
+/// its own first in that list.
 func readKey(interactive: Bool) -> Answer {
-  var login: SecKeychain?
-  guard let home, SecKeychainOpen(home + "/Library/Keychains/login.keychain-db", &login) == errSecSuccess, let login else {
-    return .unavailable(errSecNoSuchKeychain)
-  }
   SecKeychainSetUserInteractionAllowed(interactive)
   var length: UInt32 = 0
   var bytes: UnsafeMutableRawPointer?
+  var item: SecKeychainItem?
   let status = SecKeychainFindGenericPassword(
-    login, UInt32(Policy.keychainService.utf8.count), Policy.keychainService,
-    UInt32(Policy.keychainAccount.utf8.count), Policy.keychainAccount, &length, &bytes, nil)
+    nil, UInt32(Policy.keychainService.utf8.count), Policy.keychainService,
+    UInt32(Policy.keychainAccount.utf8.count), Policy.keychainAccount, &length, &bytes, &item)
   switch status {
   case errSecSuccess:
     defer { SecKeychainItemFreeContent(nil, bytes) }
+    guard let item, isInLoginKeychain(item) else { return .unavailable(errSecNoSuchKeychain) }
     guard let bytes, length > 0 else { return .unavailable(errSecDecode) }
     return .key(Data(bytes: bytes, count: Int(length)))
   // With prompts off, macOS answers "not approved yet" with either of these.
@@ -87,6 +87,15 @@ func readKey(interactive: Bool) -> Answer {
   default:
     return .unavailable(status)
   }
+}
+
+func isInLoginKeychain(_ item: SecKeychainItem) -> Bool {
+  var keychain: SecKeychain?
+  guard let home, SecKeychainItemCopyKeychain(item, &keychain) == errSecSuccess, let keychain else { return false }
+  var path = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+  var size = UInt32(PATH_MAX)
+  guard SecKeychainGetPath(keychain, &size, &path) == errSecSuccess else { return false }
+  return String(cString: path) == home + "/Library/Keychains/login.keychain-db"
 }
 
 func serve(interactive: Bool, _ done: @escaping (Answer) -> Void) {

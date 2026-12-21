@@ -115,8 +115,12 @@ expect "no keychain item yet" "$(ask a)" "unavailable keychain error -25300"
 EVIL="$HOME/Library/Keychains/planted.keychain-db"
 security create-keychain -p x "$EVIL"; security unlock-keychain -p x "$EVIL"
 security add-generic-password -s 'orca Safe Storage' -a 'orca Key' -w planted-key -A "$EVIL"
+# Open to the helper too, so the helper really gets that item and must refuse it for its keychain.
+security set-generic-password-partition-list -S "apple-tool:,apple:,$(for a in arm64 x86_64; do codesign -dvvv --arch $a "$T/helper" 2>&1 | sed -n 's/^CDHash=/cdhash:/p'; done | paste -sd, -)" -s 'orca Safe Storage' -k x "$EVIL" >/dev/null
 security list-keychains -d user -s "$EVIL" "$KC"
-expect "an item planted in another keychain first in the search list" "$(ask a)" "unavailable keychain error -25300"
+# A program reads the search list when it starts, so the helper starts again to see the planted one.
+install_helper "$T/helper"
+expect "an item planted in another keychain first in the search list" "$(ask a)" "unavailable keychain error -25294"
 security list-keychains -d user -s "$KC"; security delete-keychain "$EVIL"
 security add-generic-password -s 'orca Safe Storage' -a 'orca Key' -w the-key -T /usr/bin/true "$KC"
 expect "before approval, prompts forbidden" "$(ask a)" needs-approval
