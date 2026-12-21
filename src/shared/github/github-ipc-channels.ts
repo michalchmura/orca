@@ -79,6 +79,7 @@ export type GitHubIssueMutationChannel = (typeof GITHUB_ISSUE_MUTATION_CHANNELS)
 
 export const GITHUB_ACCOUNT_CHANNELS = [
   'gh:viewer',
+  'gh:accessibleRepos',
   'gh:checkOrcaStarred',
   'gh:starOrca',
   'gh:rateLimit',
