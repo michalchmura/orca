@@ -107,6 +107,8 @@ declare module 'orca' {
     "shell.openExternal": { params: { url: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" } }
     /** Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only. */
     "files.saveAs": { params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }; result: { status: "saved" | "cancelled" } }
+    /** Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. */
+    "attachment.open": { params: { hostId: string; path: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" } }
     /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. */
     "history.push": { params: { state: JsonValue; title: string }; result: { ok: true } }
     /** Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. */
