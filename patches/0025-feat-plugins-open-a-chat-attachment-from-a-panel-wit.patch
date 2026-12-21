@@ -1,4 +1,4 @@
-From 02ba12baf6d658a5f6dbac3b7f039f3a5812c17b Mon Sep 17 00:00:00 2001
+From 3fcdb50568b06b84cbba6feec62524d7aedc0d4d Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Mon, 21 Dec 2026 00:16:54 +0000
 Subject: [PATCH] feat(plugins): open a chat attachment from a panel with
@@ -36,10 +36,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ...ent-session-attachment-environment-call.ts |   7 +-
  .../ipc/settings/renderer-settings-update.ts  |   1 +
  .../installation/plugin-removal-settings.ts   |   6 +-
- .../plugin-attachment-open-consent.test.ts    |  53 ++++
- .../plugin-attachment-open-consent.ts         |  62 +++++
- .../plugin-attachment-open.test.ts            | 229 ++++++++++++++++++
- .../desktop-actions/plugin-attachment-open.ts | 141 +++++++++++
+ .../plugin-attachment-open-consent.test.ts    |  63 +++++
+ .../plugin-attachment-open-consent.ts         |  63 +++++
+ .../plugin-attachment-open.test.ts            | 252 ++++++++++++++++++
+ .../desktop-actions/plugin-attachment-open.ts | 145 ++++++++++
  .../plugin-attachment-remote-read.ts          |  40 +++
  .../plugin-frame-desktop-services.ts          |  60 ++++-
  .../plugin-host-attachment-method-bindings.ts |  25 ++
@@ -60,10 +60,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../languages/protected-copy-keys.json        |   5 +
  src/shared/plugins/plugin-system-settings.ts  |   2 +
  .../plugins/workers/plugin-host-api-1-14.ts   |   2 +
- .../workers/plugin-host-api-attachment.ts     |  41 ++++
+ .../workers/plugin-host-api-attachment.ts     |  41 +++
  .../workers/plugin-host-api-panel-methods.ts  |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
- 35 files changed, 793 insertions(+), 12 deletions(-)
+ 35 files changed, 831 insertions(+), 12 deletions(-)
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
@@ -267,10 +267,10 @@ index 470f77792c6..f24babd2cbb 100644
      },
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
 new file mode 100644
-index 00000000000..242c87b3f80
+index 00000000000..b513d254799
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,63 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest'
 +import { getDefaultSettings } from '../../../../shared/orca-profiles/constants'
 +
@@ -315,6 +315,16 @@ index 00000000000..242c87b3f80
 +    expect(confirmPluginAction).toHaveBeenCalledTimes(1)
 +  })
 +
++  it('refuses a remembered plugin that lost its approval, before anything is read', async () => {
++    settings = { ...settings, pluginAttachmentOpenGrants: ['acme.files'] }
++    await expect(
++      ask(() => {
++        throw new Error('plugin is no longer approved')
++      })
++    ).rejects.toThrow('plugin is no longer approved')
++    expect(confirmPluginAction).not.toHaveBeenCalled()
++  })
++
 +  it('keeps no grant for a plugin removed while the person read the question', async () => {
 +    await expect(
 +      ask(() => {
@@ -326,10 +336,10 @@ index 00000000000..242c87b3f80
 +})
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
 new file mode 100644
-index 00000000000..35bc66bbf0b
+index 00000000000..e0201078865
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +// @protected-copy: a plugin language pack must not reword what the person is asked to allow.
 +import type { BrowserWindow } from 'electron'
 +import type { Store } from '../../../persistence/loading-store/store'
@@ -360,6 +370,7 @@ index 00000000000..35bc66bbf0b
 +  assertActive: () => void
 +}): Promise<PluginActionConfirmation> {
 +  if (granted(input.store, input.pluginId)) {
++    input.assertActive()
 +    return 'allowed'
 +  }
 +  const host =
@@ -394,10 +405,10 @@ index 00000000000..35bc66bbf0b
 +}
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
 new file mode 100644
-index 00000000000..82610733893
+index 00000000000..813a3f567eb
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,252 @@
 +import {
 +  mkdir,
 +  mkdtemp,
@@ -537,6 +548,29 @@ index 00000000000..82610733893
 +    expect(await readdir(dir).catch(() => [])).toEqual([])
 +  })
 +
++  it('stops reading once the plugin loses its approval mid-read', async () => {
++    const path = await stored(stores.server, 'scan.png', Buffer.alloc(5 * 1024 * 1024, 7))
++    const base = deps()
++    const revokeAfterProbe: PluginAttachmentOpenDeps = {
++      ...base,
++      readerFor: async (host) => {
++        const { read, hostName } = await base.readerFor(host)
++        return {
++          hostName,
++          read: (request) => {
++            revoked = true
++            return read(request)
++          }
++        }
++      }
++    }
++    await expect(
++      openPluginAttachment({ hostId: 'runtime:box', path }, revokeAfterProbe)
++    ).rejects.toThrow('plugin is no longer approved')
++    expect(reads).toHaveLength(1)
++    expect(opened).toEqual([])
++  })
++
 +  it("never removes another plugin's copy when one plugin is refused", async () => {
 +    const path = await stored(stores.local, 'report.pdf')
 +    await openPluginAttachment({ hostId: 'local', path }, deps('acme.files'))
@@ -629,10 +663,10 @@ index 00000000000..82610733893
 +})
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
 new file mode 100644
-index 00000000000..4d386987364
+index 00000000000..5ce79187be4
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,145 @@
 +// `attachment.open`: a chat attachment store file, on this computer or a paired server, opened from a
 +// private copy. The store's own read checks the path, so this never reads anything else.
 +import { createHash, randomUUID } from 'node:crypto'
@@ -722,8 +756,12 @@ index 00000000000..4d386987364
 +  if (answer !== 'allowed') {
 +    return { opened: false, reason: answer === 'cancelled' ? 'cancelled' : 'consent-unavailable' }
 +  }
++  // Each range first: a plugin that lost its approval mid-read fetches nothing more.
 +  const content = await readAttachmentBase64InRanges(
-+    read,
++    (request) => {
++      deps.assertActive()
++      return read(request)
++    },
 +    params.path,
 +    AGENT_SESSION_ATTACHMENT_MAX_BYTES,
 +    { concurrency: 2 }
