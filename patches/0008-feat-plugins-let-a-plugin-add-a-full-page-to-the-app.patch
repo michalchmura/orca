@@ -1,8 +1,7 @@
-From cfaa707f69e2d488ef0a7c636cf5891fe641ce12 Mon Sep 17 00:00:00 2001
+From cd0be6bd83a7efb52f79772a83bbfa1bf8d06b36 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
-Subject: [PATCH 08/12] feat(plugins): let a plugin add a full page to the app
- rail
+Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
 
 A plugin can declare pages in orca-pages.json, beside its manifest. Each gets its
 own icon in the app rail, below Orca's pages, and opens over the whole main area.
@@ -266,67 +265,45 @@ diff --git a/src/cli/plugins/authoring/plugin-folder-validation.ts b/src/cli/plu
 index 99bb49c921e..9c11063481d 100644
 --- a/src/cli/plugins/authoring/plugin-folder-validation.ts
 +++ b/src/cli/plugins/authoring/plugin-folder-validation.ts
-@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
- import { basename, dirname, join, resolve, sep } from 'node:path'
- import { hashPluginTree } from '../../../main/plugins/artifacts/plugin-content-hash'
+@@ -5,2 +5,3 @@ import { hashPluginTree } from '../../../main/plugins/artifacts/plugin-content-h
  import {
 +  readPluginPages,
    validateDeclaredPluginArtifacts,
-   validatePluginInstallContent
- } from '../../../main/plugins/artifacts/plugin-artifact-validation'
-@@ -118,12 +119,13 @@ export async function validatePluginTarget(target: string): Promise<PluginValida
-   if (!parsed?.ok) {
-     return { path: root, file, kind, valid: errors.length === 0, errors }
+@@ -120,3 +121,3 @@ export async function validatePluginTarget(target: string): Promise<PluginValida
    }
 -  const { manifest } = parsed
 +  const { manifest, warnings: pageWarnings } = await readPluginPages(root, parsed.manifest)
    const hostCalls = await validatePluginHostCalls(root, manifest)
-   errors.push(...(await contentErrors(root, manifest)), ...hostCalls.errors)
-   const warnings = [
-     ...strictPluginArtifactWarnings(manifest, manifestTextReader(root)),
+@@ -126,2 +127,3 @@ export async function validatePluginTarget(target: string): Promise<PluginValida
      ...hostCalls.warnings,
 +    ...pageWarnings,
      ...(parsed.warnings ?? [])
-   ]
-   return {
 diff --git a/src/cli/plugins/view/plugin-open-reply.ts b/src/cli/plugins/view/plugin-open-reply.ts
 index 63c5da7d868..57d7316db16 100644
 --- a/src/cli/plugins/view/plugin-open-reply.ts
 +++ b/src/cli/plugins/view/plugin-open-reply.ts
-@@ -14,7 +14,7 @@ export type PluginOpenReply =
- 
- export function formatPluginOpenReply(result: PluginOpenReply): string {
+@@ -16,3 +16,3 @@ export function formatPluginOpenReply(result: PluginOpenReply): string {
    if (result.kind === 'panel') {
 -    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
 +    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca.`
    }
-   if (result.kind === 'editor') {
-     return `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`
 diff --git a/src/main/plugins/artifacts/plugin-artifact-validation.ts b/src/main/plugins/artifacts/plugin-artifact-validation.ts
 index 44062d145d1..38bead45d77 100644
 --- a/src/main/plugins/artifacts/plugin-artifact-validation.ts
 +++ b/src/main/plugins/artifacts/plugin-artifact-validation.ts
-@@ -1,5 +1,5 @@
+@@ -1,3 +1,3 @@
  import { readdir, realpath } from 'node:fs/promises'
 -import { join, resolve } from 'node:path'
 +import { resolve } from 'node:path'
  import type { PluginManifest } from '../../../shared/plugins/manifest/plugin-manifest'
- import {
-   PLUGIN_SYNTAX_CONFIGURATION_MAX_BYTES,
-@@ -18,6 +18,10 @@ import {
-   readContainedPluginArtifactText,
-   resolvePathFromRealRoot
+@@ -20,2 +20,6 @@ import {
  } from './plugin-contained-artifact'
 +import { assertExactPathSpelling } from './plugin-path-spelling'
 +
 +// From here, because the packaged CLI ships this module and not every one it might import.
 +export { readPluginPages } from '../pages/plugin-pages-file'
  
- export type PluginArtifactValidationResult = { ok: true } | { ok: false; error: string }
- 
-@@ -112,28 +116,6 @@ function declaredArtifactPaths(manifest: PluginManifest): DeclaredArtifact[] {
-   ]
- }
+@@ -114,24 +118,2 @@ function declaredArtifactPaths(manifest: PluginManifest): DeclaredArtifact[] {
  
 -/** Why: APFS and NTFS resolve `dark.json` to a committed `DARK.json`, but Linux does not. */
 -async function assertExactPathSpelling(
@@ -351,8 +328,6 @@ index 44062d145d1..38bead45d77 100644
 -}
 -
  /** Presence and containment checks are bounded by the manifest's declared artifacts. */
- export async function validateDeclaredPluginArtifacts(
-   rootDir: string,
 diff --git a/src/main/plugins/artifacts/plugin-path-spelling.ts b/src/main/plugins/artifacts/plugin-path-spelling.ts
 new file mode 100644
 index 00000000000..a5e03ac5065
@@ -386,77 +361,49 @@ diff --git a/src/main/plugins/discovery/plugin-discovery.ts b/src/main/plugins/d
 index 9cb7a2baeb4..fb323377a04 100644
 --- a/src/main/plugins/discovery/plugin-discovery.ts
 +++ b/src/main/plugins/discovery/plugin-discovery.ts
-@@ -37,6 +37,7 @@ import {
-   getRequiredTeamPlugins,
-   teamAllowsMemberPluginSource
+@@ -39,2 +39,3 @@ import {
  } from '../installation/plugin-team-install-policy'
 +import { readPluginPages } from '../pages/plugin-pages-file'
  import { logPluginManifestWarnings } from './plugin-manifest-warning-log'
- 
- const INSTALLED_PLUGIN_DISCOVERY_CONCURRENCY = 8
-@@ -129,7 +130,8 @@ async function readManifestDir(
-     installedPublisher ?? localPluginPublisher(parsed.manifest.publisher)
-   )
+@@ -131,3 +132,4 @@ async function readManifestDir(
    const pluginKey = qualifiedPluginKey(manifest)
 -  logPluginManifestWarnings(rootDir, pluginKey, parsed.warnings ?? [])
 +  const pages = await readPluginPages(rootDir, manifest)
 +  logPluginManifestWarnings(rootDir, pluginKey, [...(parsed.warnings ?? []), ...pages.warnings])
    if (!satisfiesOrcaEngineRange(hostVersion, manifest.engines.orca)) {
-     return {
-       pluginKey,
-@@ -174,7 +176,7 @@ async function readManifestDir(
-   return {
-     pluginKey,
+@@ -176,3 +178,3 @@ async function readManifestDir(
      rootDir,
 -    manifest,
 +    manifest: pages.manifest,
      consentFingerprint: fingerprintPluginConsent(
-       manifest,
-       isDev
 diff --git a/src/main/plugins/discovery/plugin-list-projection.ts b/src/main/plugins/discovery/plugin-list-projection.ts
 index 6706e4b9fed..a070e1a98b2 100644
 --- a/src/main/plugins/discovery/plugin-list-projection.ts
 +++ b/src/main/plugins/discovery/plugin-list-projection.ts
-@@ -32,6 +32,7 @@ import {
-   customEditorContentKind,
-   customEditorFrame
+@@ -34,2 +34,3 @@ import {
  } from '../../../shared/plugins/contributions/plugin-custom-editor-contribution'
 +import { isPluginPage } from '../../../shared/plugins/pages/plugin-pages'
  import { pluginExecutionProfile } from '../../../shared/plugins/contributions/plugin-execution-profile'
- import { isRequiredTeamPluginInstall } from '../installation/plugin-team-install-policy'
- import { installedPluginReleasePolicyError } from '../activation/plugin-activation-policy'
-@@ -230,7 +231,8 @@ export async function buildPluginList(
-           title: panel.title,
-           ...projectPluginPanelIcon(panel.icon),
+@@ -232,3 +233,4 @@ export async function buildPluginList(
            tabKey: pluginPanelTabKey(plugin.pluginKey, panel.id),
 -          ...projectPluginPanelRetention(panel)
 +          ...projectPluginPanelRetention(panel),
 +          ...(isPluginPage(panel) ? { page: true as const } : {})
          })),
-         customEditors: plugin.manifest.contributes.customEditors.map((editor, index) => ({
-           id: editor.id,
 diff --git a/src/main/plugins/installation/plugin-install-staging.ts b/src/main/plugins/installation/plugin-install-staging.ts
 index f92b79d4bea..9c6cb1c8151 100644
 --- a/src/main/plugins/installation/plugin-install-staging.ts
 +++ b/src/main/plugins/installation/plugin-install-staging.ts
-@@ -27,6 +27,7 @@ import { renameWithWindowsRetry } from '../../filesystem/windows-rename-retry'
- import { hashPluginTree } from '../artifacts/plugin-content-hash'
- import { publishPluginInstall } from './plugin-install-publication'
+@@ -29,2 +29,3 @@ import { publishPluginInstall } from './plugin-install-publication'
  import { readPluginManifestText } from '../artifacts/plugin-manifest-file'
 +import { readPluginPages } from '../pages/plugin-pages-file'
  import { pluginInstallTrustError } from './plugin-install-trust'
- import { pluginCatalogTakeoverError } from './plugin-catalog-install-guard'
- import { readPluginLockfile } from './plugin-install-lockfile-store'
-@@ -131,7 +132,8 @@ export async function inspectPluginInstallTree(input: {
-   }
-   return {
+@@ -133,3 +134,4 @@ export async function inspectPluginInstallTree(input: {
      ok: true,
 -    manifest,
 +    // After the release check: a catalog entry describes the manifest, not the pages file.
 +    manifest: (await readPluginPages(input.rootDir, manifest)).manifest,
      pluginKey,
-     contentHash: treeHash.hash,
-     consentFingerprint: fingerprintPluginConsent(manifest, treeHash.hash)
 diff --git a/src/main/plugins/pages/plugin-pages-file.test.ts b/src/main/plugins/pages/plugin-pages-file.test.ts
 new file mode 100644
 index 00000000000..31ef3cf4b1f
@@ -712,17 +659,11 @@ diff --git a/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx b/src/ren
 index 508b1de6dbc..0dfb2f55914 100644
 --- a/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx
 +++ b/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx
-@@ -24,6 +24,7 @@ import { DiscordSetupMount } from '@/components/bots/discord/DiscordSetupMount'
- import { TelegramSetupMount } from '@/components/bots/telegram/TelegramSetupMount'
- import { SharedBotPendingPage } from '@/components/bots/SharedBotPendingPage'
+@@ -26,2 +26,3 @@ import { SharedBotPendingPage } from '@/components/bots/SharedBotPendingPage'
  import { LazyBotNowProbe } from '@/components/bots/LazyBotNowProbe'
 +import { PluginPageHost } from '@/components/plugins/rail-pages/PluginPageHost'
  import {
-   clampRightSidebarPanelWidth,
-   computeMaxRightSidebarPanelWidth,
-@@ -88,7 +89,12 @@ function HandToBotMount(): React.JSX.Element | null {
- 
- /** Share the exact eager pending page and loading cue with fixtures so cold shared-bot opens never cover the page with a blank layer. */
+@@ -90,3 +91,8 @@ function HandToBotMount(): React.JSX.Element | null {
  export function SharedBotPendingPageHost(): React.JSX.Element | null {
 -  return <SharedBotPendingPage />
 +  return (
@@ -732,8 +673,6 @@ index 508b1de6dbc..0dfb2f55914 100644
 +    </>
 +  )
  }
- 
- /**
 diff --git a/src/renderer/src/app-shell/plugin-page-entry.test.tsx b/src/renderer/src/app-shell/plugin-page-entry.test.tsx
 new file mode 100644
 index 00000000000..1d16e1f2924
@@ -1042,71 +981,41 @@ diff --git a/src/renderer/src/components/app-rail/AppRail.tsx b/src/renderer/src
 index 7020980cdd6..9a45390dc8a 100644
 --- a/src/renderer/src/components/app-rail/AppRail.tsx
 +++ b/src/renderer/src/components/app-rail/AppRail.tsx
-@@ -44,6 +44,7 @@ import { AppRailAccountMenu } from './AppRailAccountMenu'
- import { partitionAppRail } from './app-rail-overflow'
- import { railItemOwningFocus } from './app-rail-focus-ownership'
+@@ -46,2 +46,3 @@ import { railItemOwningFocus } from './app-rail-focus-ownership'
  import { useWorkspaceListRegionPresent } from './workspace-list-region-presence'
 +import { usePluginRail, usePluginRailFocusOwner } from '../plugins/rail-pages/PluginRailPages'
  import {
-   APP_RAIL_DESTINATION_IDS,
-   activateRailDestination,
-@@ -74,7 +75,7 @@ export function AppRail({
-   )
-   const autoHide = useAppStore(selectAppRailAutoHide)
+@@ -76,3 +77,3 @@ export function AppRail({
    const shownDestinationsKey = useAppStore(selectShownRailDestinationsKey)
 -  const currentDestination = useAppStore(selectCurrentRailDestination)
 +  const { currentDestination, ...pages } = usePluginRail(useAppStore(selectCurrentRailDestination))
    const listRegionPresent = useWorkspaceListRegionPresent()
-   const setupProgress = useSetupGuideProgressSnapshot()
-   // The account menu's Milestones row and ring read the app-wide setup reading; the rail runs no setup checks itself.
-@@ -98,7 +99,7 @@ export function AppRail({
-     setToolbar(node)
-   }, [])
+@@ -100,3 +101,3 @@ export function AppRail({
    // Focus ownership sampled at the moment a fold/unfold is about to commit; only that transition may recover it.
 -  const transitionOwnerRef = useRef<AppRailItemId | null>(null)
 +  const transitionOwnerRef = usePluginRailFocusOwner(toolbarRef)
    const capacity = useAppRailSlotCapacity(toolbar, () => {
-     transitionOwnerRef.current = toolbarRef.current ? railItemOwningFocus(toolbarRef.current) : null
-   })
-@@ -124,7 +125,7 @@ export function AppRail({
-             railItemOwningFocus(toolbarRef.current) ?? transitionOwnerRef.current
-         }
+@@ -126,3 +127,3 @@ export function AppRail({
        }),
 -    []
 +    [transitionOwnerRef]
    )
-   // Hidden destinations are left out before partitioning; hidden is never folded.
-   const shownDestinations = shownRailDestinationsFromKey(shownDestinationsKey)
-@@ -136,7 +137,7 @@ export function AppRail({
-   const fixedExtraSlots =
-     (activityInbox ? 1 : 0) + (revealCurrentShown ? 1 : 0) + (workspaceBoardShown ? 1 : 0)
+@@ -138,3 +139,3 @@ export function AppRail({
    const partition = partitionAppRail(
 -    shownDestinations.length,
 +    shownDestinations.length + pages.count,
      Math.max(0, capacity - fixedExtraSlots)
-   )
-   const railDestinations = shownDestinations.slice(0, partition.shownDestinations)
-@@ -146,7 +147,7 @@ export function AppRail({
-   const renderedItems: AppRailItemId[] = [
-     'workspaces',
+@@ -148,3 +149,3 @@ export function AppRail({
      ...(activityInbox ? (['activity'] as const) : []),
 -    ...railDestinations,
 +    ...pages.items(partition, shownDestinations),
      partition.more ? 'more' : 'customize',
-     ...(revealCurrentShown ? (['revealCurrent'] as const) : []),
-     ...(workspaceBoardShown ? (['workspaceBoard'] as const) : []),
-@@ -164,7 +165,7 @@ export function AppRail({
-           : 'more'
-         : settingsActive
+@@ -166,3 +167,3 @@ export function AppRail({
            ? 'account'
 -          : null
 +          : pages.activeItem(partition, shownDestinations)
    const [lastFocusedItem, setLastFocusedItem] = useState<AppRailItemId | null>(null)
-   const tabStopItem =
-     lastFocusedItem && renderedItems.includes(lastFocusedItem)
-@@ -206,9 +207,9 @@ export function AppRail({
-         ?.focus({ preventScroll: true })
-     })
+@@ -208,5 +209,5 @@ export function AppRail({
      return () => cancelAnimationFrame(frame)
 -    // The shown set and the list state are deps so a sample taken for a change that moved nothing on the rail is
 -    // consumed, not kept for a later unrelated transition.
@@ -1115,26 +1024,18 @@ index 7020980cdd6..9a45390dc8a 100644
 +    // the rail is consumed, not kept for a later unrelated transition.
 +  }, [renderedKey, shownDestinationsKey, pages.key, railListState, transitionOwnerRef])
  
-   // Turning the experiment off unmounts the rail (cleanup runs before its nodes leave the DOM): if a rail button or a
-   // menu opened from one has focus, hand it to the titlebar's sidebar toggle, else blur. Other focus is untouched.
-@@ -398,8 +399,10 @@ export function AppRail({
-               />
-             </RailItem>
+@@ -400,4 +401,6 @@ export function AppRail({
            ))}
 +          {pages.buttons(partition, shownDestinations, tabStopItem)}
            {partition.more ? (
              <AppRailMoreMenu
 +              pluginPages={pages.folded(partition, shownDestinations)}
                tabStop={tabStopItem === 'more'}
-               customizeRows={customizeRows}
-               destinations={foldedDestinations.map((id) => ({
 diff --git a/src/renderer/src/components/app-rail/AppRailButton.tsx b/src/renderer/src/components/app-rail/AppRailButton.tsx
 index e8111ffb5dd..3625f313cc9 100644
 --- a/src/renderer/src/components/app-rail/AppRailButton.tsx
 +++ b/src/renderer/src/components/app-rail/AppRailButton.tsx
-@@ -22,10 +22,14 @@ const APP_RAIL_ITEM_IDS = [
-   'revealCurrent',
-   'account'
+@@ -24,6 +24,10 @@ const APP_RAIL_ITEM_IDS = [
  ] as const
 -export type AppRailItemId = (typeof APP_RAIL_ITEM_IDS)[number]
 +/** `plugin:` ids are plugin pages. */
@@ -1147,87 +1048,62 @@ index e8111ffb5dd..3625f313cc9 100644
 +    (typeof value === 'string' && value.startsWith('plugin:'))
 +  )
  }
- 
- type AppRailButtonProps = Omit<React.ComponentProps<'button'>, 'id'> & {
 diff --git a/src/renderer/src/components/app-rail/AppRailMoreMenu.tsx b/src/renderer/src/components/app-rail/AppRailMoreMenu.tsx
 index 8cc0190b22e..594a604a46d 100644
 --- a/src/renderer/src/components/app-rail/AppRailMoreMenu.tsx
 +++ b/src/renderer/src/components/app-rail/AppRailMoreMenu.tsx
-@@ -24,15 +24,19 @@ const LazyAppRailMoreMenuContent = lazyWithRetry(
-  */
- export function AppRailMoreMenu({
+@@ -26,3 +26,4 @@ export function AppRailMoreMenu({
    tabStop,
 -  destinations,
 +  destinations: builtIns,
 +  pluginPages,
    customizeRows
- }: {
-   tabStop: boolean
-   /** Folded destinations, in rail order: plain rows that open their page. */
+@@ -32,2 +33,4 @@ export function AppRailMoreMenu({
    destinations: readonly AppRailMoreDestination[]
 +  /** Folded plugin pages, below them. */
 +  pluginPages: readonly AppRailMoreDestination[]
    customizeRows: readonly AppRailCustomizeRow[]
- }): React.JSX.Element {
+@@ -35,2 +38,3 @@ export function AppRailMoreMenu({
    const t = useTranslate()
 +  const destinations = [...builtIns, ...pluginPages]
    const label = t('appRail.more', 'More')
-   const triggerRef = useRef<HTMLButtonElement>(null)
-   const [menuOpen, setMenuOpen] = useState(false)
 diff --git a/src/renderer/src/components/app-rail/app-rail-destinations.ts b/src/renderer/src/components/app-rail/app-rail-destinations.ts
 index eb632c8c6e3..091577074bc 100644
 --- a/src/renderer/src/components/app-rail/app-rail-destinations.ts
 +++ b/src/renderer/src/components/app-rail/app-rail-destinations.ts
-@@ -10,6 +10,7 @@ import {
- import { navigateFromRail } from './app-rail-navigation'
- import { shouldShowPluginsRailPage } from './plugins-rail-page-visibility'
+@@ -12,2 +12,3 @@ import { shouldShowPluginsRailPage } from './plugins-rail-page-visibility'
  import { APP_RAIL_DESTINATION_IDS, type AppRailDestinationId } from './app-rail-layout'
 +import { pluginPageCovers } from '@/store/plugins/navigation/plugin-page-route'
  
- export { APP_RAIL_DESTINATION_IDS, type AppRailDestinationId } from './app-rail-layout'
- 
-@@ -97,7 +98,7 @@ export function activateRailDestination(id: AppRailDestinationId): void {
-       useAppStore.getState().closeSettingsPage()
-     }
+@@ -99,3 +100,3 @@ export function activateRailDestination(id: AppRailDestinationId): void {
      const state = useAppStore.getState()
 -    if (state.activeView === id) {
 +    if (state.activeView === id && !pluginPageCovers(id)) {
        return
-     }
-     DESTINATION_OPEN[id](state)
 diff --git a/src/renderer/src/components/plugins/PluginsPage.tsx b/src/renderer/src/components/plugins/PluginsPage.tsx
 index 4c475dc44b4..4c18060f0f4 100644
 --- a/src/renderer/src/components/plugins/PluginsPage.tsx
 +++ b/src/renderer/src/components/plugins/PluginsPage.tsx
-@@ -1,13 +1,16 @@
- import { useAppStoreKey } from '@/store/use-app-store-keys'
- import { PluginsSettingsSection } from './list/PluginsSettingsSection'
+@@ -3,2 +3,3 @@ import { PluginsSettingsSection } from './list/PluginsSettingsSection'
  import { appStoreActions } from '@/store/actions'
 +import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
  
- /** The app rail's Plugins page: Settings > Plugins' content in the rail-page frame. */
- export default function PluginsPage(): React.JSX.Element | null {
-   const settings = useAppStoreKey('settings')
-   const updateSettingsOrThrow = appStoreActions.updateSettingsOrThrow
+@@ -9,3 +10,5 @@ export default function PluginsPage(): React.JSX.Element | null {
    const closePluginsPage = appStoreActions.closePluginsPage
 -  if (!settings) {
 +  // PluginPageHost draws a plugin's own page in this view.
 +  const pluginPageOpen = usePluginPageRoute((state) => state.tabKey !== null)
 +  if (!settings || pluginPageOpen) {
      return null
-   }
-   return (
 diff --git a/src/renderer/src/components/plugins/page/PluginContributionActionPanel.tsx b/src/renderer/src/components/plugins/page/PluginContributionActionPanel.tsx
 index f191fb320e8..cb8205c0d8f 100644
 --- a/src/renderer/src/components/plugins/page/PluginContributionActionPanel.tsx
 +++ b/src/renderer/src/components/plugins/page/PluginContributionActionPanel.tsx
-@@ -2,10 +2,15 @@ import type { PluginHostPanel } from '../../../../../shared/plugins/plugin-list-
- import { useTranslate } from '@/i18n/use-translate'
- import { useAppStore } from '@/store'
+@@ -4,2 +4,3 @@ import { useAppStore } from '@/store'
  import { Button } from '../../ui/button'
 +import { openPluginPage } from '../rail-pages/plugin-page-navigation'
  import { pluginPanelUnavailableReason } from './plugin-contribution-action-availability'
- 
+@@ -7,3 +8,7 @@ import { pluginPanelUnavailableReason } from './plugin-contribution-action-avail
  /** Leaves Settings for the workspace it came from and reveals the panel there. */
 -export function openPluginPanelFromSettings(panel: Pick<PluginHostPanel, 'tabKey'>): void {
 +export function openPluginPanelFromSettings(panel: Pick<PluginHostPanel, 'tabKey' | 'page'>): void {
@@ -1236,19 +1112,13 @@ index f191fb320e8..cb8205c0d8f 100644
 +    return
 +  }
    const state = useAppStore.getState()
-   // Why re-check: the store may have moved on since this rendered.
-   if (pluginPanelUnavailableReason(state)) {
-@@ -22,7 +27,9 @@ export function PluginContributionActionPanel({
-   panel: PluginHostPanel
- }): React.JSX.Element {
+@@ -24,3 +29,5 @@ export function PluginContributionActionPanel({
    const t = useTranslate()
 -  const unavailableReason = useAppStore((state) => pluginPanelUnavailableReason(state))
 +  const unavailableReason = useAppStore((state) =>
 +    panel.page ? null : pluginPanelUnavailableReason(state)
 +  )
    return (
-     <span className="flex items-center gap-2">
-       {unavailableReason ? (
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx b/src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx
 new file mode 100644
 index 00000000000..4477cdc2084
@@ -1865,117 +1735,77 @@ diff --git a/src/renderer/src/components/plugins/view/plugin-view-request-handle
 index 975bdd2b4e5..4fdb2760254 100644
 --- a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
 +++ b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
-@@ -30,6 +30,7 @@ import {
- } from './plugin-view-panel-settle'
- import { restoreActedPanel, settleAndActOnPanel } from './plugin-view-capture-acts'
+@@ -32,2 +32,3 @@ import { restoreActedPanel, settleAndActOnPanel } from './plugin-view-capture-ac
  import { pluginPanelNotShownReason } from './plugin-view-shown'
 +import { openPluginPageView } from '../rail-pages/plugin-page-view-request'
  import { endPluginShotReplay, replayPluginPanel } from './plugin-view-replay'
- import { showWorkspaceForFile } from './plugin-view-editor-workspace'
- import { captureOpenEditor } from './plugin-view-editor-capture'
-@@ -98,6 +99,10 @@ async function openPanel(
-   if (!known) {
-     return fail(requestId, 'panel_unavailable', `This window does not list ${tabKey} yet.`)
+@@ -100,2 +101,6 @@ async function openPanel(
    }
 +  const page = openPluginPageView(request, tabKey, capturePanel)
 +  if (page) {
 +    return page
 +  }
    if (capture?.ifShown) {
-     // Never open or switch: the person may have moved on to another tab.
-     const away = pluginPanelNotShownReason(useAppStore.getState(), tabKey)
 diff --git a/src/renderer/src/components/right-sidebar/plugin-panels/declarative/PluginDeclarativePanel.tsx b/src/renderer/src/components/right-sidebar/plugin-panels/declarative/PluginDeclarativePanel.tsx
 index 284e579ad0c..43680ac5dcf 100644
 --- a/src/renderer/src/components/right-sidebar/plugin-panels/declarative/PluginDeclarativePanel.tsx
 +++ b/src/renderer/src/components/right-sidebar/plugin-panels/declarative/PluginDeclarativePanel.tsx
-@@ -19,6 +19,7 @@ import { useReportDeclarativePanelDraw } from '../health/use-plugin-panel-draw-r
- import { usePluginDeclarativeImages } from './use-plugin-declarative-images'
- import { usePluginPanelActDriver } from '../health/plugin-panel-act-driver'
+@@ -21,2 +21,3 @@ import { usePluginPanelActDriver } from '../health/plugin-panel-act-driver'
  import { useAppStoreKey } from '@/store/use-app-store-keys'
 +import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
  import {
-   PluginDeclarativeIssueNotice,
-   PluginDeclarativeReloadedNotice
-@@ -65,6 +66,8 @@ export function PluginDeclarativePanel({
-     pluginFrameWindowOf(frameRef.current)?.postMessage(pluginEvent(event, payload), '*')
-   }, [])
+@@ -67,2 +68,4 @@ export function PluginDeclarativePanel({
    const sidebarOpen = useAppStoreKey('rightSidebarOpen')
 +  // A page shows without the sidebar, and is mounted only while it shows.
 +  const isPage = usePluginPageRoute((route) => route.tabKey === tabKey)
    const windowVisible = useSyncExternalStore(
-     subscribeDocumentVisibility,
-     () => document.visibilityState !== 'hidden'
-@@ -72,7 +75,7 @@ export function PluginDeclarativePanel({
-   const state = usePluginDeclarativeState({
-     panelId,
+@@ -74,3 +77,3 @@ export function PluginDeclarativePanel({
      sessionToken,
 -    visible: sidebarOpen && windowVisible,
 +    visible: (sidebarOpen || isPage) && windowVisible,
      sendToGuest,
-     hotReload
-   })
 diff --git a/src/renderer/src/components/right-sidebar/plugin-panels/plugin-panel-activity-items.ts b/src/renderer/src/components/right-sidebar/plugin-panels/plugin-panel-activity-items.ts
 index 1b175c618ac..5f1e9c6777e 100644
 --- a/src/renderer/src/components/right-sidebar/plugin-panels/plugin-panel-activity-items.ts
 +++ b/src/renderer/src/components/right-sidebar/plugin-panels/plugin-panel-activity-items.ts
-@@ -198,10 +198,11 @@ export function withDistinctPluginPanelNames(
- }
- 
+@@ -200,3 +200,3 @@ export function withDistinctPluginPanelNames(
  export function getPluginPanelActivityItems(
 -  panels: ActivePluginPanel[],
 +  installed: ActivePluginPanel[],
    panelErrors: Readonly<Record<string, true>> = {},
-   builtInNames: ReadonlySet<string> = NO_NAMES
+@@ -204,2 +204,3 @@ export function getPluginPanelActivityItems(
  ): ActivityBarItem[] {
 +  const panels = installed.filter((panel) => !panel.page)
    return panels.map((panel) => ({
-     id: panel.tabKey,
-     pluginKey: panel.pluginKey,
 diff --git a/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts b/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
 index 40261361c7e..d1524a01dc7 100644
 --- a/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
 +++ b/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
-@@ -18,6 +18,7 @@ import {
-   buildPluginNewFileQuickActions,
-   buildPluginQuickActions
+@@ -20,2 +20,3 @@ import {
  } from '@/components/cmd-j/plugin-quick-actions'
 +import { buildPluginPageQuickActions } from '@/components/plugins/rail-pages/plugin-page-quick-actions'
  import type { ProjectTargetPaletteItem } from '../worktree-jump-palette-model'
- import type { WorktreeJumpPaletteFilter } from '../results/use-worktree-jump-palette-filter'
- import type { WorktreeJumpPaletteLocalState } from '../state/use-worktree-jump-palette-local-state'
-@@ -67,7 +68,8 @@ export function useWorktreeJumpPaletteProjectTargets({
-       buildCmdJActionResults([
-         ...getCmdJQuickActions(),
+@@ -69,3 +70,4 @@ export function useWorktreeJumpPaletteProjectTargets({
          ...buildPluginNewFileQuickActions(pluginNewFiles),
 -        ...buildPluginQuickActions(pluginCommands, floatingWorkspaceShortcutsActive)
 +        ...buildPluginQuickActions(pluginCommands, floatingWorkspaceShortcutsActive),
 +        ...buildPluginPageQuickActions()
        ]),
-     [floatingWorkspaceShortcutsActive, pluginCommands, pluginNewFiles]
-   )
 diff --git a/src/renderer/src/runtime/window-ownership/open-app-view-in-main-window.ts b/src/renderer/src/runtime/window-ownership/open-app-view-in-main-window.ts
 index 25dfda0bf55..bac174ef6fd 100644
 --- a/src/renderer/src/runtime/window-ownership/open-app-view-in-main-window.ts
 +++ b/src/renderer/src/runtime/window-ownership/open-app-view-in-main-window.ts
-@@ -3,6 +3,7 @@ import { openBotAutomation, openBotAutomations } from '@/components/bots/bot-aut
- import { isSettingsNavigationTarget } from '@/components/settings/navigation/settings-navigation-types'
- import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
+@@ -5,2 +5,3 @@ import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
  import { useAppStore } from '@/store/index'
 +import { openPluginPage } from '@/components/plugins/rail-pages/plugin-page-navigation'
  
- function applyMainWindowViewRequest(request: OpenInMainWindowRequest): void {
-   const store = useAppStore.getState()
-@@ -42,6 +43,10 @@ function applyMainWindowViewRequest(request: OpenInMainWindowRequest): void {
-       store.openMobilePage()
-       return
+@@ -44,2 +45,6 @@ function applyMainWindowViewRequest(request: OpenInMainWindowRequest): void {
      case 'plugins':
 +      if (request.pluginPage) {
 +        openPluginPage(request.pluginPage)
 +        return
 +      }
        store.openPluginsPage()
-       return
-     case 'activity':
 diff --git a/src/renderer/src/store/plugins/navigation/plugin-page-route.ts b/src/renderer/src/store/plugins/navigation/plugin-page-route.ts
 new file mode 100644
 index 00000000000..ee6a74cde45
@@ -2027,36 +1857,24 @@ diff --git a/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts b/src/ren
 index d8361544bc1..5828c81af2b 100644
 --- a/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts
 +++ b/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts
-@@ -4,6 +4,7 @@ import type { UISlice, UISliceGet, UISliceSet } from './ui-slice-contract'
- import { rewindHistoryIndexPastView } from './workspace-navigation-history'
- import { isAutomationsHistoryEntry } from './automations-page-location'
+@@ -6,2 +6,3 @@ import { isAutomationsHistoryEntry } from './automations-page-location'
  import { appendAutomationsPageEntry } from './automations-page-history'
 +import { setPluginPageRoute } from '../../plugins/navigation/plugin-page-route'
  
- export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<UISlice> {
-   return {
-@@ -174,6 +175,7 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
-         routeAppViewToMainWindow({ view: 'plugins' })
-         return
+@@ -176,2 +177,3 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
        }
 +      setPluginPageRoute(null)
        set((state) => ({
-         activeView: 'plugins',
-         previousViewBeforePlugins:
 diff --git a/src/shared/plugins/approval/plugin-update-access-growth.ts b/src/shared/plugins/approval/plugin-update-access-growth.ts
 index 24909fc6269..f1ca590fb6b 100644
 --- a/src/shared/plugins/approval/plugin-update-access-growth.ts
 +++ b/src/shared/plugins/approval/plugin-update-access-growth.ts
-@@ -53,7 +53,8 @@ function entryIdentity(point: PluginContributionPoint, entry: unknown): string {
-     return JSON.stringify(Object.entries(entry).filter(([field]) => !displayOnly.includes(field)))
-   }
+@@ -55,3 +55,4 @@ function entryIdentity(point: PluginContributionPoint, entry: unknown): string {
    if (point === 'panels' && 'id' in entry) {
 -    return `id:${String(entry.id)}`
 +    // Why the kind too: a panel that becomes a page gains a place in the app rail.
 +    return `${entry.page === true ? 'page' : 'id'}:${String(entry.id)}`
    }
-   if (point === 'commands') {
-     const field = (key: string): unknown => (key in entry ? entry[key] : null)
 diff --git a/src/shared/plugins/pages/plugin-pages.ts b/src/shared/plugins/pages/plugin-pages.ts
 new file mode 100644
 index 00000000000..642a9383ff0
@@ -2152,37 +1970,25 @@ diff --git a/src/shared/plugins/plugin-list-entry.ts b/src/shared/plugins/plugin
 index 04caeb0f851..26c72d9c60f 100644
 --- a/src/shared/plugins/plugin-list-entry.ts
 +++ b/src/shared/plugins/plugin-list-entry.ts
-@@ -20,6 +20,8 @@ export type PluginHostPanel = {
-   /** The html panel's manifest set `whenHidden: "keep"`. Absent when it did not, and on older
-    *  hosts, which close a hidden panel as before. */
+@@ -22,2 +22,4 @@ export type PluginHostPanel = {
    retainWhenHidden?: true
 +  /** A full page opened from the app rail, not a right-sidebar tab. Absent on older hosts. */
 +  page?: true
  }
- 
- /** pending awaits consent; idle defers worker startup; errored exhausted retries or failed startup. */
 diff --git a/src/shared/window-ownership/main-window-view-request.ts b/src/shared/window-ownership/main-window-view-request.ts
 index 0e659cbeec6..33f3b9dcf17 100644
 --- a/src/shared/window-ownership/main-window-view-request.ts
 +++ b/src/shared/window-ownership/main-window-view-request.ts
-@@ -1,4 +1,5 @@
+@@ -1,2 +1,3 @@
  import type { ExecutionHostId } from '../execution-host/execution-host'
 +import { isPluginPanelTabKey } from '../plugins/frames/plugin-tab-key'
  import { isNonEmptyString, isPlainObject, parseExactHostId } from './window-claim-codec'
- 
- export const MAIN_WINDOW_APP_VIEWS = [
-@@ -32,6 +33,8 @@ export type OpenInMainWindowRequest = {
-   readonly settingsTarget?: unknown
-   readonly automationRunNavigation?: MainWindowAutomationRunNavigation
+@@ -34,2 +35,4 @@ export type OpenInMainWindowRequest = {
    readonly automationBotFilter?: MainWindowAutomationBotFilter
 +  /** With `plugins`: the plugin page to open, by tab key, instead of the catalog. */
 +  readonly pluginPage?: string
  }
- 
- const MAIN_WINDOW_APP_VIEW_SET: ReadonlySet<string> = new Set(MAIN_WINDOW_APP_VIEWS)
-@@ -93,6 +96,9 @@ export function parseOpenInMainWindowRequest(raw: unknown): OpenInMainWindowRequ
-     view,
-     ...(settingsTarget !== undefined ? { settingsTarget } : {}),
+@@ -95,3 +98,6 @@ export function parseOpenInMainWindowRequest(raw: unknown): OpenInMainWindowRequ
      ...(automationRunNavigation ? { automationRunNavigation } : {}),
 -    ...(automationBotFilter ? { automationBotFilter } : {})
 +    ...(automationBotFilter ? { automationBotFilter } : {}),
@@ -2190,7 +1996,6 @@ index 0e659cbeec6..33f3b9dcf17 100644
 +      ? { pluginPage: raw.pluginPage }
 +      : {})
    }
- }
 -- 
 2.43.0
 
