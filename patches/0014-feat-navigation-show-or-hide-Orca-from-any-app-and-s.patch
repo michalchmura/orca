@@ -1,4 +1,4 @@
-From 7d3eac843617194658da50e8838d9ebda736c54c Mon Sep 17 00:00:00 2001
+From 250aa6bff481e34cbe5e4b41010dde78728ee259 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../main-window/main-window-actions.ts        |   9 +-
  .../main-window/main-window-controller.ts     |   2 +
  .../app-visibility-shortcut.test.ts           | 131 +++++++++++
- .../activation/app-visibility-shortcut.ts     | 100 ++++++++
+ .../activation/app-visibility-shortcut.ts     | 100 +++++++++
  .../api/preferences/keybindings-bridge.ts     |   2 +
  src/preload/api/preferences/settings-api.ts   |   2 +
  .../src/app-shell/AppBackgroundServices.tsx   |  10 +
@@ -42,22 +42,23 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../worktree-nav-view-history-replay.ts       |   8 +
  .../WorkspaceScreenRecorderGate.tsx           |   7 +
  .../saved-screen-history.test.ts              |  60 +++++
- .../screen-history/saved-screen-history.ts    | 113 +++++++++
+ .../screen-history/saved-screen-history.ts    | 113 ++++++++++
  .../screen-history/workspace-screen-layout.ts | 122 ++++++++++
  .../workspace-screen-recorder.ts              | 148 ++++++++++++
  .../slices/ui/app-rail-preview-history.ts     |  16 +-
  .../slices/ui/workspace-navigation-entry.ts   | 133 +++++++++++
- .../slices/ui/workspace-navigation-history.ts | 215 ++++++++----------
+ .../slices/ui/workspace-navigation-history.ts | 212 ++++++++----------
+ .../ui/workspace-navigation-live-entry.ts     |   4 +-
  .../slices/ui/workspace-screen-entry.test.ts  | 209 +++++++++++++++++
  .../store/slices/ui/workspace-screen-entry.ts | 135 +++++++++++
- src/shared/keybindings/definitions-core-2.ts  |  25 +-
+ src/shared/keybindings/definitions-core-2.ts  |  25 +--
  src/shared/keybindings/definitions-core-3.ts  |   4 +-
  src/shared/keybindings/definitions-core-4.ts  |  15 +-
  src/shared/keybindings/definitions-support.ts |  26 +++
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 39 files changed, 1558 insertions(+), 171 deletions(-)
+ 40 files changed, 1559 insertions(+), 171 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -76,17 +77,11 @@ diff --git a/src/main/keybindings/keybindings-broadcast.ts b/src/main/keybinding
 index 5b89f39543f..4872fc595f9 100644
 --- a/src/main/keybindings/keybindings-broadcast.ts
 +++ b/src/main/keybindings/keybindings-broadcast.ts
-@@ -1,6 +1,7 @@
- import { BrowserWindow } from 'electron'
- import type { KeybindingFileSnapshot } from '../../shared/keybindings/types'
+@@ -3,2 +3,3 @@ import type { KeybindingFileSnapshot } from '../../shared/keybindings/types'
  import { refreshGrabShortcutPolicies } from '../browser/guest-lifecycle/input/shortcuts/browser-guest-grab-shortcuts'
 +import { registerAppVisibilityShortcut } from '../window/activation/app-visibility-shortcut'
  import { rebuildAppMenu } from '../menu/register-app-menu'
- 
- export function broadcastKeybindingsChanged(snapshot: KeybindingFileSnapshot): void {
-@@ -20,6 +21,11 @@ export function broadcastKeybindingsChanged(snapshot: KeybindingFileSnapshot): v
-   } catch (error) {
-     console.error('[keybindings] Failed to refresh grab shortcut policies:', error)
+@@ -22,2 +23,7 @@ export function broadcastKeybindingsChanged(snapshot: KeybindingFileSnapshot): v
    }
 +  try {
 +    registerAppVisibilityShortcut()
@@ -94,22 +89,17 @@ index 5b89f39543f..4872fc595f9 100644
 +    console.error('[keybindings] Failed to register the show/hide shortcut:', error)
 +  }
    try {
-     rebuildAppMenu()
-   } catch (error) {
 diff --git a/src/main/menu/app-menu-shortcut-hint.ts b/src/main/menu/app-menu-shortcut-hint.ts
 index dff67888934..cbf0386fb6f 100644
 --- a/src/main/menu/app-menu-shortcut-hint.ts
 +++ b/src/main/menu/app-menu-shortcut-hint.ts
-@@ -28,17 +28,19 @@ const ELECTRON_KEY_TOKENS: Record<string, string> = {
-   NumpadSubtract: 'numsub'
- }
+@@ -30,3 +30,4 @@ const ELECTRON_KEY_TOKENS: Record<string, string> = {
  
 -function toNonMacMenuAccelerator(binding: string): string | null {
 +/** null for chords Electron cannot express, such as a double-tapped modifier. */
 +export function toElectronAccelerator(binding: string, platform: NodeJS.Platform): string | null {
    const parsed = parseKeybinding(binding)
-   if (!parsed || parsed.doubleTapModifier || !parsed.key) {
-     return null
+@@ -35,8 +36,9 @@ function toNonMacMenuAccelerator(binding: string): string | null {
    }
 +  const isMac = platform === 'darwin'
    const parts: string[] = []
@@ -122,18 +112,13 @@ index dff67888934..cbf0386fb6f 100644
 +  if (parsed.meta || (parsed.mod && isMac)) {
 +    parts.push(isMac ? 'Cmd' : 'Super')
    }
-   if (parsed.alt) {
-     parts.push('Alt')
-@@ -62,6 +64,8 @@ export function appMenuShortcutHint(
-       : { label }
-   }
+@@ -64,3 +66,5 @@ export function appMenuShortcutHint(
    // Chromium's views menus draw a label tab as a literal arrow (#34491); show the first binding natively instead.
 -  const accelerator = bindings.map(toNonMacMenuAccelerator).find((value) => value !== null)
 +  const accelerator = bindings
 +    .map((binding) => toElectronAccelerator(binding, platform))
 +    .find((value) => value !== null)
    return accelerator ? { label, accelerator, registerAccelerator: false } : { label }
- }
 diff --git a/src/main/startup/main-window/app-visibility-toggle.ts b/src/main/startup/main-window/app-visibility-toggle.ts
 new file mode 100644
 index 00000000000..7cc98447736
@@ -163,9 +148,7 @@ diff --git a/src/main/startup/main-window/main-window-actions.ts b/src/main/star
 index 452a6bee786..5a32b74d796 100644
 --- a/src/main/startup/main-window/main-window-actions.ts
 +++ b/src/main/startup/main-window/main-window-actions.ts
-@@ -52,14 +52,17 @@ export function setMainWindowOpener(
- }
- 
+@@ -54,6 +54,9 @@ export function setMainWindowOpener(
  // Not isQuittingForUpdate: preflight and deferred staging can abort or stall with the app still in use.
 -const isWindowRevealBlocked = (): boolean =>
 +export const isWindowRevealBlocked = (): boolean =>
@@ -177,33 +160,23 @@ index 452a6bee786..5a32b74d796 100644
 +  getWindow: () => BrowserWindow | null = mainWindow
 +): void {
    focusExistingMainWindow({
-     app,
+@@ -61,3 +64,3 @@ export function focusExistingWindow(request: DesktopActivationRequest = {}): voi
      background: request.background === true,
 -    getWindow: () => mainWindow(),
 +    getWindow,
      openWindow,
-     // Repair rewrites renderer DACLs; second-click activation during a blank launch must wait for the gated opener.
-     // A window opened after committed quit teardown binds to dying services and hangs the exit (#37625).
 diff --git a/src/main/startup/main-window/main-window-controller.ts b/src/main/startup/main-window/main-window-controller.ts
 index afa6bbb69a8..bad7d3ea6b7 100644
 --- a/src/main/startup/main-window/main-window-controller.ts
 +++ b/src/main/startup/main-window/main-window-controller.ts
-@@ -23,6 +23,7 @@ import {
- } from '../../window/visibility/main-window-visibility'
- import { setTrayAttention } from '../../tray/system-tray'
+@@ -25,2 +25,3 @@ import { setTrayAttention } from '../../tray/system-tray'
  import { createSystemTrayDeferred } from './main-window-actions'
 +import { installAppVisibilityToggle } from './app-visibility-toggle'
  import { showRendererRecoveryPrompt } from './main-window-renderer-recovery-prompt'
- import { installMainWindowAgentStatusListeners } from './main-window-agent-status'
- import { mainProcessState as state } from '../main-process-state'
-@@ -199,6 +200,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
-   })
-   recordCrashBreadcrumb('main_window_created')
+@@ -201,2 +202,3 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
    logStartupMilestone('window-created')
 +  installAppVisibilityToggle()
    const createTray = createSystemTrayDeferred(window, () => logStartupMilestone('tray-created'))
-   window.once('ready-to-show', () => {
-     logStartupMilestone('ready-to-show')
 diff --git a/src/main/window/activation/app-visibility-shortcut.test.ts b/src/main/window/activation/app-visibility-shortcut.test.ts
 new file mode 100644
 index 00000000000..56eefd49777
@@ -451,35 +424,25 @@ diff --git a/src/preload/api/preferences/keybindings-bridge.ts b/src/preload/api
 index febe0fd03fc..daa4e48cbac 100644
 --- a/src/preload/api/preferences/keybindings-bridge.ts
 +++ b/src/preload/api/preferences/keybindings-bridge.ts
-@@ -12,6 +12,8 @@ export const keybindingsApi = {
-   }): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:setAction', args),
-   reload: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:reload'),
+@@ -14,2 +14,4 @@ export const keybindingsApi = {
    openFile: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:openFile'),
 +  getUnregisteredSystemBindings: (): Promise<string[]> =>
 +    ipcRenderer.invoke('keybindings:getUnregisteredSystemBindings'),
    revealFile: (): Promise<KeybindingFileSnapshot> => ipcRenderer.invoke('keybindings:revealFile'),
-   onChanged: (callback: (snapshot: KeybindingFileSnapshot) => void): (() => void) => {
-     const listener = (_event: Electron.IpcRendererEvent, snapshot: KeybindingFileSnapshot): void =>
 diff --git a/src/preload/api/preferences/settings-api.ts b/src/preload/api/preferences/settings-api.ts
 index 571614afdc3..5b270138f40 100644
 --- a/src/preload/api/preferences/settings-api.ts
 +++ b/src/preload/api/preferences/settings-api.ts
-@@ -30,6 +30,8 @@ export type SettingsApi = {
- }
- 
+@@ -32,2 +32,4 @@ export type SettingsApi = {
  export type KeybindingsApi = {
 +  /** Show/hide bindings the OS refused; absent in browsers, which have no system-wide keys. */
 +  getUnregisteredSystemBindings?: () => Promise<string[]>
    get: () => Promise<KeybindingFileSnapshot>
-   ensureFile: () => Promise<KeybindingFileSnapshot>
-   setAction: (args: {
 diff --git a/src/renderer/src/app-shell/AppBackgroundServices.tsx b/src/renderer/src/app-shell/AppBackgroundServices.tsx
 index 2600d38074a..eac3b42349b 100644
 --- a/src/renderer/src/app-shell/AppBackgroundServices.tsx
 +++ b/src/renderer/src/app-shell/AppBackgroundServices.tsx
-@@ -21,6 +21,11 @@ const WorkspacePortScanner = lazy(() =>
-     default: module.WorkspacePortScanner
-   }))
+@@ -23,2 +23,7 @@ const WorkspacePortScanner = lazy(() =>
  )
 +const WorkspaceScreenRecorderGate = lazy(() =>
 +  import('../lib/workspace/screen-history/WorkspaceScreenRecorderGate').then((module) => ({
@@ -487,11 +450,7 @@ index 2600d38074a..eac3b42349b 100644
 +  }))
 +)
  // Linux and Windows never load the macOS permission prompts.
- const MacosTccPromptNoticeHost = lazy(() =>
-   import('../hooks/MacosTccPromptNoticeHost').then((module) => ({
-@@ -97,6 +102,11 @@ export function AppBackgroundServices(): React.JSX.Element {
-           <WorkspacePortScanner />
-         </LazyBackgroundService>
+@@ -99,2 +104,7 @@ export function AppBackgroundServices(): React.JSX.Element {
        ) : null}
 +      {workspaceSessionReady ? (
 +        <LazyBackgroundService boundaryId="app.background.workspace-screen-recorder">
@@ -499,15 +458,11 @@ index 2600d38074a..eac3b42349b 100644
 +        </LazyBackgroundService>
 +      ) : null}
        <ActiveWorkspaceSyncGate />
-       {desktop && window.api?.platform?.get().platform === 'darwin' ? (
-         <LazyBackgroundService boundaryId="app.background.macos-tcc-prompt-notice">
 diff --git a/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts b/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
 index 7fe26509fc1..c98a55ae10b 100644
 --- a/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
 +++ b/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
-@@ -10,11 +10,7 @@ export function shouldShowWorktreeHistoryControls(activeView: UISlice['activeVie
-   )
- }
+@@ -12,9 +12,5 @@ export function shouldShowWorktreeHistoryControls(activeView: UISlice['activeVie
  
 -/** Back/forward act on the view behind; not while Bot templates is open over it. */
 -export function canNavigateWorktreeHistory(
@@ -524,26 +479,16 @@ diff --git a/src/renderer/src/components/bots/items/use-bot-item-walk.ts b/src/r
 index 40495b4a441..22cb9c988ef 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 +++ b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
-@@ -1,7 +1,7 @@
- // The open item and the walk it steps through: the section it opened from. Stepping onto a Closed item not
- // paged in yet reads the next page first; the current item stays up meanwhile, and a failed read keeps the
+@@ -3,3 +3,3 @@
  // place for Retry.
 -import { useEffect, useRef, useState } from 'react'
 +import { useEffect, useLayoutEffect, useRef, useState } from 'react'
  import {
-   botItemWalkDrop,
-   botItemWalkExtend,
-@@ -10,6 +10,7 @@ import {
-   botItemWalkStep,
-   type BotItemWalk
+@@ -12,2 +12,3 @@ import {
  } from '../../../../../shared/bots/bot-item-walk'
 +import { useLatestHandler } from '@/lib/use-latest-handler'
  import type { GroupClosedPaging, GroupClosedWalk } from '../bot-group-closed-page-load'
- import type { BotItemsShownList } from './use-bot-items-shown-list'
- 
-@@ -27,6 +28,32 @@ type Open = {
- // Each bot's open item for the app session, like the panel's settings place: a workspace switch
- // unmounts the panel, and coming back reopens it.
+@@ -29,2 +30,28 @@ type Open = {
  const openByBot = new Map<string, Open>()
 +const openItemListeners = new Set<() => void>()
 +const shownPanels = new Map<string, (uid: string | null) => void>()
@@ -572,19 +517,11 @@ index 40495b4a441..22cb9c988ef 100644
 +  }
 +}
  
- export type BotItemWalkState = {
-   uid: string | null
-@@ -66,6 +93,7 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
-     } else {
-       openByBot.delete(botKey)
+@@ -68,2 +95,3 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
      }
 +    openItemListeners.forEach((listener) => listener())
    }, [botKey, current])
- 
-   const settle = (next: Open | null): void => {
-@@ -82,6 +110,15 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
-     settle({ uid, walk, closedWalk, gone: false })
-   }
+@@ -84,2 +112,11 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
  
 +  const show = useLatestHandler((uid: string | null): void => (uid ? open(uid) : settle(null)))
 +  // Layout: a restore from an effect of the commit that mounts this panel must find it.
@@ -596,47 +533,31 @@ index 40495b4a441..22cb9c988ef 100644
 +  }, [botKey, show])
 +
    const moved = (from: Open, walk: BotItemWalk, to: string): Open => ({
-     uid: to,
-     closedWalk: from.closedWalk,
 diff --git a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
 index f3f605a0e6d..ae9a9fe6734 100644
 --- a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
 +++ b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
-@@ -61,6 +61,8 @@ const STATIC_TITLE_COPY = {
-   'zoom.in': () => translate('keybindings.title.f233164080', 'Zoom in'),
-   'zoom.out': () => translate('keybindings.title.2b20f1f14a', 'Zoom out'),
+@@ -63,2 +63,4 @@ const STATIC_TITLE_COPY = {
    'zoom.reset': () => translate('keybindings.title.bb3beaeef6', 'Reset size'),
 +  'app.toggleVisibility': () =>
 +    translate('keybindings.title.appToggleVisibility', 'Show or hide Orca (from any app)'),
    'worktree.history.back': () => translate('keybindings.title.02dd0f77a0', 'Worktree history back'),
-   'worktree.history.forward': () =>
-     translate('keybindings.title.57c4fb0edd', 'Worktree history forward'),
 diff --git a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
 index f0147af0d6d..15c2cf3fd45 100644
 --- a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
 +++ b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
-@@ -40,6 +40,8 @@ export function buildShortcutDefinitionCatalog(
-     floatingWorkspaceShortcutsActive: boolean
-     /** Fail-open like the setting: only a profile stamped as new drops the board row. */
+@@ -42,2 +42,4 @@ export function buildShortcutDefinitionCatalog(
      workspaceBoardAvailable?: boolean
 +    /** Show/hide bindings the OS refused; null where this client has no system-wide keys. */
 +    unregisteredSystemBindings?: readonly string[] | null
    },
-   t: Translate = translate
- ): ShortcutDefinitionCatalog {
-@@ -57,7 +59,8 @@ export function buildShortcutDefinitionCatalog(
-   )
-   const inactiveActionIds: readonly KeybindingActionId[] = [
+@@ -59,3 +61,4 @@ export function buildShortcutDefinitionCatalog(
      ...inactiveFloatingWorkspaceActionIds(options.floatingWorkspaceShortcutsActive),
 -    ...(options.workspaceBoardAvailable === false ? (['workspace.openBoard'] as const) : [])
 +    ...(options.workspaceBoardAvailable === false ? (['workspace.openBoard'] as const) : []),
 +    ...(options.unregisteredSystemBindings === null ? (['app.toggleVisibility'] as const) : [])
    ]
-   // Rows, conflicts and the live map agree: an inactive action is neither listed nor checked.
-   const groups = groupDefinitions(options.disabledTuiAgents, pluginDefinitions, inactiveActionIds)
-@@ -113,6 +116,16 @@ export function buildShortcutDefinitionCatalog(
-       options.missionControlConflictMessage
-     ])
+@@ -115,2 +118,12 @@ export function buildShortcutDefinitionCatalog(
    }
 +  if (options.unregisteredSystemBindings?.length) {
 +    conflictByAction.set('app.toggleVisibility', [
@@ -649,48 +570,30 @@ index f0147af0d6d..15c2cf3fd45 100644
 +    ])
 +  }
    return {
-     groups,
-     definitions,
 diff --git a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
 index d956c9183e6..6ac404e11ce 100644
 --- a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
 +++ b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
-@@ -27,6 +27,7 @@ import { useTranslate } from '@/i18n/use-translate'
- import { useEditableRunnablePluginCommands } from '@/lib/plugins/commands/plugin-command-board-alias'
- import { EMPTY_DISABLED_TUI_AGENTS } from './shortcut-groups'
+@@ -29,2 +29,3 @@ import { EMPTY_DISABLED_TUI_AGENTS } from './shortcut-groups'
  import { buildShortcutDefinitionCatalog } from './shortcut-definition-catalog'
 +import { useUnregisteredSystemBindings } from './use-unregistered-system-bindings'
  import { useMacCapturedDigitChords } from './use-mac-captured-digit-chords'
- import { keybindingValidationErrorText } from './keybinding-diagnostic-text'
- import {
-@@ -66,6 +67,7 @@ export function useKeybindingActionEditor() {
-   const mountedRef = useMountedRef()
-   const [errors, setErrors] = useState<KeybindingActionErrors>({})
+@@ -68,2 +69,3 @@ export function useKeybindingActionEditor() {
    const macCapturedDigitChords = useMacCapturedDigitChords({ enabled: isMac })
 +  const unregisteredSystemBindings = useUnregisteredSystemBindings(keybindingSnapshot)
    const missionControlConflictMessage = t(
-     'auto.components.settings.shortcutDefinitionCatalog.missionControlConflict',
-     'Blocked by Mission Control. Remap here or change it in System Settings.'
-@@ -82,7 +84,8 @@ export function useKeybindingActionEditor() {
-           macCapturedDigitChords,
-           missionControlConflictMessage,
+@@ -84,3 +86,4 @@ export function useKeybindingActionEditor() {
            floatingWorkspaceShortcutsActive,
 -          workspaceBoardAvailable
 +          workspaceBoardAvailable,
 +          unregisteredSystemBindings
          },
-         t
-       ),
-@@ -95,7 +98,8 @@ export function useKeybindingActionEditor() {
-       missionControlConflictMessage,
-       platform,
+@@ -97,3 +100,4 @@ export function useKeybindingActionEditor() {
        pluginCommands,
 -      t
 +      t,
 +      unregisteredSystemBindings
      ]
-   )
-   const { definitions, definitionsByAction, ignoredConflictActionIds } = catalog
 diff --git a/src/renderer/src/components/settings/shortcuts/use-unregistered-system-bindings.ts b/src/renderer/src/components/settings/shortcuts/use-unregistered-system-bindings.ts
 new file mode 100644
 index 00000000000..7a7b791e111
@@ -728,16 +631,12 @@ diff --git a/src/renderer/src/components/sidebar/worktree-list/navigation/worktr
 index 03874ba81ad..e333e05e63b 100644
 --- a/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts
 +++ b/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts
-@@ -1,5 +1,5 @@
+@@ -1,3 +1,3 @@
  import {
 -  isViewEntry,
 +  historyEntryWorkspaceId,
    type WorktreeNavHistoryEntry
- } from '@/store/slices/ui/workspace-navigation-history'
- import type { HostSectionRow } from '../../../../../../shared/sidebar-list/hosts/host-section-rows'
-@@ -88,9 +88,9 @@ export function resolveCycleAnchorWorktreeId(args: {
-     index >= 0;
-     index--
+@@ -90,5 +90,5 @@ export function resolveCycleAnchorWorktreeId(args: {
    ) {
 -    const entry = args.navHistory[index]
 -    if (entry !== undefined && !isViewEntry(entry) && cyclable.has(entry)) {
@@ -746,57 +645,39 @@ index 03874ba81ad..e333e05e63b 100644
 +    if (workspaceId !== null && cyclable.has(workspaceId)) {
 +      return workspaceId
      }
-   }
-   return null
 diff --git a/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts b/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
 index 36041ce5c01..7a63ea2dde2 100644
 --- a/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
 +++ b/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
-@@ -1,4 +1,4 @@
+@@ -1,2 +1,2 @@
 -import { isViewEntry } from '@/store/slices/ui/workspace-navigation-history'
 +import { historyEntryWorkspaceId } from '@/store/slices/ui/workspace-navigation-history'
  import { useAppStore } from '@/store'
- import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
- import { runtimeEnvironmentIdForWorkspaceOwner } from '@/lib/workspace/ownership/resolve-owner'
-@@ -7,8 +7,7 @@ export function reopenClosedWorkspaceTab(activeWorktreeId: string | null): void
-   const state = useAppStore.getState()
-   // Closing the last tab lands on welcome without discarding the workspace navigation entry.
+@@ -9,4 +9,3 @@ export function reopenClosedWorkspaceTab(activeWorktreeId: string | null): void
    const previous = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
 -  const worktreeId =
 -    activeWorktreeId ?? (typeof previous === 'string' && !isViewEntry(previous) ? previous : null)
 +  const worktreeId = activeWorktreeId ?? historyEntryWorkspaceId(previous)
    if (!worktreeId) {
-     return
-   }
 diff --git a/src/renderer/src/lib/app-commands/app-command-handlers.ts b/src/renderer/src/lib/app-commands/app-command-handlers.ts
 index e4827e19739..e7aafabe664 100644
 --- a/src/renderer/src/lib/app-commands/app-command-handlers.ts
 +++ b/src/renderer/src/lib/app-commands/app-command-handlers.ts
-@@ -135,7 +135,7 @@ export function createAppCommandHandlers(
-       'worktree.history.back',
-       () => {
+@@ -137,3 +137,3 @@ export function createAppCommandHandlers(
          const { activeModal } = useAppStore.getState()
 -        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeView, activeModal })) {
 +        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeModal })) {
            return false
-         }
-         return claim('worktree.history.back', () => useAppStore.getState().goBackWorktree())
-@@ -145,7 +145,7 @@ export function createAppCommandHandlers(
-       'worktree.history.forward',
-       () => {
+@@ -147,3 +147,3 @@ export function createAppCommandHandlers(
          const { activeModal } = useAppStore.getState()
 -        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeView, activeModal })) {
 +        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeModal })) {
            return false
-         }
-         return claim('worktree.history.forward', () => useAppStore.getState().goForwardWorktree())
 diff --git a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
 index f7eba9de209..94564ad2370 100644
 --- a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
 +++ b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
-@@ -66,7 +66,13 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string):
-   if (!target) {
-     return false
+@@ -68,3 +68,9 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string):
    }
 +  activateWorkspaceTab(target)
 +  return true
@@ -806,23 +687,15 @@ index f7eba9de209..94564ad2370 100644
 +export function activateWorkspaceTab(target: Tab): void {
 +  const store = useAppStore.getState()
    cancelPendingBotThreadOpen()
-   cancelPendingChatOpen()
-   const worktreeId = target.worktreeId
-@@ -80,7 +86,6 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string):
-   if (group?.activeTabId !== target.id) {
-     useAppStore.getState().activateTab(target.id, { worktreeId })
+@@ -82,3 +88,2 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string):
    }
 -  return true
  }
- 
- // setActiveFile activates only these in the focused group.
 diff --git a/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts b/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
 index 9cd2bd026e7..44d142a75dd 100644
 --- a/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
 +++ b/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
-@@ -3,8 +3,12 @@ import {
-   setWorktreeNavViewActivator
- } from '@/store/slices/ui/workspace-navigation-history'
+@@ -5,4 +5,8 @@ import {
  import type { WorktreeNavHistoryViewEntry } from '@/store/slices/ui/workspace-navigation-history'
 +import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
  
@@ -832,11 +705,7 @@ index 9cd2bd026e7..44d142a75dd 100644
 +  opts: { navigationIntent: 'user-open'; executionHostId?: ExecutionHostId }
 +) => unknown
  type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
- 
- export function registerWorktreeActivation(
-@@ -12,6 +16,11 @@ export function registerWorktreeActivation(
-   activateView: ViewActivateFn
- ): void {
+@@ -14,3 +18,8 @@ export function registerWorktreeActivation(
    // Why: back/forward is the user reopening a workspace they chose, like a sidebar click.
 -  setWorktreeNavActivator((worktreeId) => activate(worktreeId, { navigationIntent: 'user-open' }))
 +  setWorktreeNavActivator((worktreeId, executionHostId) =>
@@ -846,17 +715,14 @@ index 9cd2bd026e7..44d142a75dd 100644
 +    })
 +  )
    setWorktreeNavViewActivator(activateView)
- }
 diff --git a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
-index 7279e1c931a..25d64223e08 100644
+index 7279e1c931a..8b5b5711067 100644
 --- a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
 +++ b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
 @@ -1 +1,2 @@
 +import { setPluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
  import { useAppStore } from '@/store/index'
-@@ -20,6 +21,13 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
-     })
-     return
+@@ -13,2 +14,9 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
    }
 +  if (typeof entry === 'object' && entry.kind === 'page') {
 +    if (entry.view === 'plugins') {
@@ -865,9 +731,7 @@ index 7279e1c931a..25d64223e08 100644
 +    useAppStore.getState().setActiveView(entry.view)
 +    return
 +  }
-   if (entry === 'tasks') {
-     useAppStore.setState((state) => ({
-       activeView: 'tasks',
+   if (typeof entry === 'object' && entry.kind === 'automations-page') {
 diff --git a/src/renderer/src/lib/workspace/screen-history/WorkspaceScreenRecorderGate.tsx b/src/renderer/src/lib/workspace/screen-history/WorkspaceScreenRecorderGate.tsx
 new file mode 100644
 index 00000000000..8f648931ff4
@@ -1352,17 +1216,12 @@ diff --git a/src/renderer/src/store/slices/ui/app-rail-preview-history.ts b/src/
 index 7639e327a27..d2ff159db0a 100644
 --- a/src/renderer/src/store/slices/ui/app-rail-preview-history.ts
 +++ b/src/renderer/src/store/slices/ui/app-rail-preview-history.ts
-@@ -1,6 +1,6 @@
- import type { AppState } from '../../types'
+@@ -2,3 +2,3 @@ import type { AppState } from '../../types'
  import type { AppRailPreview } from './ui-slice-contract-contextual'
 -import type { appendHistoryEntry } from './workspace-navigation-history'
 +import { historyEntryWorkspaceId, type appendHistoryEntry } from './workspace-navigation-history'
  
- export function previewWorkspaceHistory(
-   state: Pick<AppState, 'appRailPreview' | 'worktreeNavHistory'>,
-@@ -17,20 +17,24 @@ export function previewWorkspaceHistory(
-   const current = preview.workspaceHistory ?? {
-     worktreeNavHistory: history.worktreeNavHistory,
+@@ -19,3 +19,7 @@ export function previewWorkspaceHistory(
      worktreeNavHistoryIndex: workspaceIdAtCursor
 -      ? history.worktreeNavHistory.lastIndexOf(workspaceIdAtCursor, history.worktreeNavHistoryIndex)
 +      ? history.worktreeNavHistory.findLastIndex(
@@ -1371,34 +1230,23 @@ index 7639e327a27..d2ff159db0a 100644
 +            historyEntryWorkspaceId(entry) === workspaceIdAtCursor
 +        )
        : -1
-   }
-   const { worktreeNavHistory: visits, worktreeNavHistoryIndex: cursor } = current
-   // Opening a page copies the stack but preserves replay positions in its unchanged prefix.
-   if (
+@@ -26,3 +30,3 @@ export function previewWorkspaceHistory(
      targetIndex !== undefined &&
 -    visits[targetIndex] === id &&
 +    historyEntryWorkspaceId(visits[targetIndex]) === id &&
      visits.slice(0, targetIndex).every((entry, i) => entry === state.worktreeNavHistory[i])
-   ) {
-     const workspaceHistory = { worktreeNavHistory: visits, worktreeNavHistoryIndex: targetIndex }
-     return { appRailPreview: { ...preview, workspaceHistory } }
+@@ -32,3 +36,3 @@ export function previewWorkspaceHistory(
    }
 -  if (visits[cursor] === id || (navigation === 'back' && cursor <= 0)) {
 +  if (historyEntryWorkspaceId(visits[cursor]) === id || (navigation === 'back' && cursor <= 0)) {
      return {}
-   }
-   if (typeof navigation === 'function') {
-@@ -38,7 +42,9 @@ export function previewWorkspaceHistory(
-     return workspaceHistory === current ? {} : { appRailPreview: { ...preview, workspaceHistory } }
-   }
+@@ -40,3 +44,5 @@ export function previewWorkspaceHistory(
    const index =
 -    navigation === 'back' ? visits.lastIndexOf(id, cursor - 1) : visits.indexOf(id, cursor + 1)
 +    navigation === 'back'
 +      ? visits.findLastIndex((entry, i) => i < cursor && historyEntryWorkspaceId(entry) === id)
 +      : visits.findIndex((entry, i) => i > cursor && historyEntryWorkspaceId(entry) === id)
    if (index < 0) {
-     return {}
-   }
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
 new file mode 100644
 index 00000000000..28b08665a97
@@ -1539,12 +1387,10 @@ index 00000000000..28b08665a97
 +  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 +}
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index d402257e69b..09d230bddc4 100644
+index d402257e69b..3582f5bec5d 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-@@ -1,71 +1,43 @@
- import { previewWorkspaceHistory } from './app-rail-preview-history'
- import type { StateCreator } from 'zustand'
+@@ -3,18 +3,35 @@ import type { StateCreator } from 'zustand'
  import type { AppState } from '../../types'
 -import type { GitHubWorkItem } from '../../../../../shared/github/work-items/work-item-types'
 -import type { JiraIssue } from '../../../../../shared/jira/jira-types'
@@ -1593,8 +1439,7 @@ index d402257e69b..09d230bddc4 100644
 +  type WorktreeNavHistoryViewEntry
 +} from './workspace-navigation-entry'
  
- // Why: bound per-session history growth; 50 keeps goBack/goForward's linear scans cheap yet is never hit in normal use.
- export const MAX_WORKSPACE_HISTORY = 50
+@@ -23,47 +40,2 @@ export const MAX_WORKSPACE_HISTORY = 50
  
 -// Why: entries may be page sentinels, not just worktree IDs; names keep the "worktree" prefix for call-site stability.
 -export type WorktreeNavHistorySimpleViewEntry = 'tasks' | 'automations' | 'artifacts' | 'skills'
@@ -1642,11 +1487,7 @@ index d402257e69b..09d230bddc4 100644
 -export type WorktreeNavHistoryEntry = (string & {}) | WorktreeNavHistoryViewEntry
 -
  export type WorktreeNavHistorySlice = {
-   // Linear history, oldest -> newest.
-   worktreeNavHistory: WorktreeNavHistoryEntry[]
-@@ -76,16 +48,28 @@ export type WorktreeNavHistorySlice = {
- 
-   recordWorktreeVisit: (worktreeId: string) => void
+@@ -78,2 +50,8 @@ export type WorktreeNavHistorySlice = {
    recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
 +  /** `landed`: the first record after Back/Forward, which updates that step instead of adding one. */
 +  recordScreenVisit: (screen: WorkspaceScreenEntry, landed: boolean) => void
@@ -1655,8 +1496,7 @@ index d402257e69b..09d230bddc4 100644
 +    saved: Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
 +  ) => void
    goBackWorktree: () => void
-   goForwardWorktree: () => void
- }
+@@ -82,4 +60,9 @@ export type WorktreeNavHistorySlice = {
  
 -type ActivateFn = (worktreeId: string) => unknown
 +type ActivateFn = (worktreeId: string, hostId?: ExecutionHostId) => unknown
@@ -1667,16 +1507,11 @@ index d402257e69b..09d230bddc4 100644
 +  restore: (entry: WorkspaceScreenEntry) => void
 +}
  
- // Why: injected via setWorktreeNavActivator to avoid an import cycle (activation imports the store).
- let activator: ActivateFn | null = null
+@@ -88,2 +71,3 @@ let activator: ActivateFn | null = null
  let viewActivator: ViewActivateFn | null = null
 +let screenHooks: WorktreeNavScreenHooks | null = null
  
- export function setWorktreeNavActivator(fn: ActivateFn | null): void {
-   activator = fn
-@@ -96,59 +80,14 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
-   viewActivator = fn
- }
+@@ -98,14 +82,4 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
  
 -function isSimpleViewEntry(
 -  entry: WorktreeNavHistoryEntry
@@ -1693,10 +1528,7 @@ index d402257e69b..09d230bddc4 100644
 +export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null): void {
 +  screenHooks = hooks
  }
- 
- function isTaskStackEntry(entry: WorktreeNavHistoryEntry): boolean {
-   return entry === 'tasks' || (typeof entry === 'object' && entry.kind === 'task-detail')
- }
+@@ -116,37 +90,2 @@ function isTaskStackEntry(entry: WorktreeNavHistoryEntry): boolean {
  
 -export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
 -  if (typeof entry === 'string') {
@@ -1734,17 +1566,8 @@ index d402257e69b..09d230bddc4 100644
 -}
 -
  type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
+@@ -161,2 +100,16 @@ export function isLiveEntry(
  
- export function isLiveEntry(
-@@ -156,7 +95,22 @@ export function isLiveEntry(
-   state: WorkspaceCatalog,
-   snap?: OwnershipSnap
- ): boolean {
--  return isViewEntry(entry) || isLiveWorkspaceHistoryEntry(entry, state, snap)
-+  const workspaceId = historyEntryWorkspaceId(entry)
-+  return workspaceId === null || isLiveWorkspaceHistoryEntry(workspaceId, state, snap)
-+}
-+
 +/** Back/Forward may stop here: it still exists and is not the screen already shown. */
 +function isNavigableEntry(
 +  entry: WorktreeNavHistoryEntry,
@@ -1757,33 +1580,23 @@ index d402257e69b..09d230bddc4 100644
 +    !(isScreenEntry(entry) && screenTabClosed(entry, state)) &&
 +    (current === undefined || getHistoryEntryKey(entry) !== getHistoryEntryKey(current))
 +  )
- }
- 
++}
++
  // A duplicate returns the whole state, which would overwrite the activation's other changes.
-@@ -171,7 +125,8 @@ export function appendHistoryEntry(
-   s: { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number },
-   entry: WorktreeNavHistoryEntry
+@@ -173,3 +126,4 @@ export function appendHistoryEntry(
  ): { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number } {
 -  if (typeof entry === 'string' && isPersonWorkspaceKey(entry)) {
 +  const workspaceId = historyEntryWorkspaceId(entry)
 +  if (workspaceId !== null && isPersonWorkspaceKey(workspaceId)) {
      return s
-   }
-   // Why: de-dup only against the current entry so A -> B -> A stays a valid stack.
-@@ -179,6 +134,10 @@ export function appendHistoryEntry(
-   if (current !== undefined && getHistoryEntryKey(current) === getHistoryEntryKey(entry)) {
-     return s
+@@ -181,2 +135,6 @@ export function appendHistoryEntry(
    }
 +  // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
 +  if (typeof entry === 'string' && historyEntryWorkspaceId(current) === entry) {
 +    return s
 +  }
  
-   // Truncate forward entries so appending starts a new branch.
-   const end = s.worktreeNavHistoryIndex + 1
-@@ -197,9 +156,9 @@ export function findLastVisitedLiveWorkspaceId(
-   catalog: WorkspaceCatalog
- ): string | null {
+@@ -199,5 +157,5 @@ export function findLastVisitedLiveWorkspaceId(
    for (let i = index; i >= 0; i--) {
 -    const entry = history[i]
 -    if (!isViewEntry(entry) && isLiveEntry(entry, catalog)) {
@@ -1792,29 +1605,17 @@ index d402257e69b..09d230bddc4 100644
 +    if (workspaceId !== null && isLiveEntry(workspaceId, catalog)) {
 +      return workspaceId
      }
-   }
-   return null
-@@ -210,7 +169,7 @@ export function findPrevLiveWorktreeHistoryIndex(
-   snap?: OwnershipSnap
- ): number | null {
+@@ -212,3 +170,3 @@ export function findPrevLiveWorktreeHistoryIndex(
    for (let i = state.worktreeNavHistoryIndex - 1; i >= 0; i--) {
 -    if (isLiveEntry(state.worktreeNavHistory[i], state, snap)) {
 +    if (isNavigableEntry(state.worktreeNavHistory[i], state, snap)) {
        return i
-     }
-   }
-@@ -235,7 +194,7 @@ export function findNextLiveWorktreeHistoryIndex(
-   snap?: OwnershipSnap
- ): number | null {
+@@ -237,3 +195,3 @@ export function findNextLiveWorktreeHistoryIndex(
    for (let i = state.worktreeNavHistoryIndex + 1; i < state.worktreeNavHistory.length; i++) {
 -    if (isLiveEntry(state.worktreeNavHistory[i], state, snap)) {
 +    if (isNavigableEntry(state.worktreeNavHistory[i], state, snap)) {
        return i
-     }
-   }
-@@ -282,10 +241,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
- 
-   recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
+@@ -284,6 +242,23 @@ export const createWorktreeNavHistorySlice: StateCreator<
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
 -  goBackWorktree: () => navigateToIndex(get, set, 'back'),
 -  goForwardWorktree: () => navigateToIndex(get, set, 'forward')
@@ -1840,11 +1641,7 @@ index d402257e69b..09d230bddc4 100644
 +}
 +
  function navigateToIndex(
-   get: () => AppState,
-   set: (partial: Partial<AppState>) => void,
-@@ -331,10 +307,15 @@ function navigateToIndex(
-         )
-         return
+@@ -333,6 +308,11 @@ function navigateToIndex(
        }
 +      const screen = typeof targetEntry === 'object' ? targetEntry : null
 +      const workspaceId = typeof targetEntry === 'object' ? targetEntry.worktreeId : targetEntry
@@ -1858,8 +1655,23 @@ index d402257e69b..09d230bddc4 100644
 +          screenHooks?.restore(screen)
 +        }
        }
-     }
-   } finally {
+diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
+index 868415b6468..f52b25a6da0 100644
+--- a/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
++++ b/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
+@@ -5,2 +5,3 @@ import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/work
+ import type { AppState } from '../../types'
++import type { WorkspaceScreenEntry } from './workspace-screen-entry'
+ import {
+@@ -14,3 +15,3 @@ type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
+ export function isLiveWorkspaceHistoryEntry(
+-  entry: string,
++  historyEntry: string | WorkspaceScreenEntry,
+   state: WorkspaceCatalog,
+@@ -18,2 +19,3 @@ export function isLiveWorkspaceHistoryEntry(
+ ): boolean {
++  const entry = typeof historyEntry === 'string' ? historyEntry : historyEntry.worktreeId
+   const workspaceScope = parseWorkspaceKey(entry)
 diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
 new file mode 100644
 index 00000000000..ca29e9d270b
@@ -2220,7 +2032,7 @@ diff --git a/src/shared/keybindings/definitions-core-2.ts b/src/shared/keybindin
 index 8b85b8851b0..60cdec10712 100644
 --- a/src/shared/keybindings/definitions-core-2.ts
 +++ b/src/shared/keybindings/definitions-core-2.ts
-@@ -1,5 +1,9 @@
+@@ -1,3 +1,7 @@
  import type { KeybindingDefinition } from './types'
 -import { platformBindings } from './definitions-support'
 +import {
@@ -2229,11 +2041,7 @@ index 8b85b8851b0..60cdec10712 100644
 +  platformBindings
 +} from './definitions-support'
  
- export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
-   {
-@@ -54,25 +58,18 @@ export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
-     title: 'Worktree History Back',
-     group: 'Global',
+@@ -56,9 +60,5 @@ export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
      scope: 'global',
 -    searchKeywords: ['shortcut', 'worktree', 'history', 'back'],
 -    // Why: GNOME claims Ctrl+Alt+Left/Right for workspace switching; Ctrl+Alt+-/= avoids that and terminal Ctrl+_ (readline undo).
@@ -2246,10 +2054,7 @@ index 8b85b8851b0..60cdec10712 100644
 +    defaultBindings: HISTORY_BACK_BINDINGS,
 +    implicitDefaultYields: true
    },
-   {
-     id: 'worktree.history.forward',
-     title: 'Worktree History Forward',
-     group: 'Global',
+@@ -69,8 +69,5 @@ export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
      scope: 'global',
 -    searchKeywords: ['shortcut', 'worktree', 'history', 'forward'],
 -    defaultBindings: {
@@ -2261,38 +2066,30 @@ index 8b85b8851b0..60cdec10712 100644
 +    defaultBindings: HISTORY_FORWARD_BINDINGS,
 +    implicitDefaultYields: true
    },
-   {
-     id: 'tab.newTerminal',
 diff --git a/src/shared/keybindings/definitions-core-3.ts b/src/shared/keybindings/definitions-core-3.ts
 index b57bf29accd..e5a338ce0a2 100644
 --- a/src/shared/keybindings/definitions-core-3.ts
 +++ b/src/shared/keybindings/definitions-core-3.ts
-@@ -1,5 +1,5 @@
+@@ -1,3 +1,3 @@
  import type { KeybindingDefinition } from './types'
 -import { platformBindings } from './definitions-support'
 +import { NEXT_PANE_BINDINGS, platformBindings } from './definitions-support'
  
- export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
-   {
-@@ -304,6 +304,6 @@ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
-     group: 'Terminal Panes',
-     scope: 'terminal',
+@@ -306,3 +306,3 @@ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
      searchKeywords: ['shortcut', 'pane', 'focus', 'next'],
 -    defaultBindings: platformBindings(['Mod+BracketRight'])
 +    defaultBindings: NEXT_PANE_BINDINGS
    }
- ]
 diff --git a/src/shared/keybindings/definitions-core-4.ts b/src/shared/keybindings/definitions-core-4.ts
 index 9b157787c18..d7bda9f771d 100644
 --- a/src/shared/keybindings/definitions-core-4.ts
 +++ b/src/shared/keybindings/definitions-core-4.ts
-@@ -1,16 +1,27 @@
+@@ -1,3 +1,3 @@
  import type { KeybindingDefinition } from './types'
 -import { platformBindings } from './definitions-support'
 +import { PREVIOUS_PANE_BINDINGS, platformBindings } from './definitions-support'
  
- const WINDOWS_LINUX_TOGGLE_BINDINGS = ['Mod+Shift+F11', 'Mod+Shift+J']
- 
+@@ -6,2 +6,13 @@ const WINDOWS_LINUX_TOGGLE_BINDINGS = ['Mod+Shift+F11', 'Mod+Shift+J']
  export const KEYBINDING_DEFINITION_CORE_4: readonly KeybindingDefinition[] = [
 +  {
 +    id: 'app.toggleVisibility',
@@ -2306,23 +2103,16 @@ index 9b157787c18..d7bda9f771d 100644
 +    allowInTerminal: true
 +  },
    {
-     id: 'terminal.focusPreviousPane',
-     title: 'Focus previous pane',
-     group: 'Terminal Panes',
-     scope: 'terminal',
+@@ -12,3 +23,3 @@ export const KEYBINDING_DEFINITION_CORE_4: readonly KeybindingDefinition[] = [
      searchKeywords: ['shortcut', 'pane', 'focus', 'previous'],
 -    defaultBindings: platformBindings(['Mod+BracketLeft'])
 +    defaultBindings: PREVIOUS_PANE_BINDINGS
    },
-   {
-     id: 'terminal.equalizePaneSizes',
 diff --git a/src/shared/keybindings/definitions-support.ts b/src/shared/keybindings/definitions-support.ts
 index fb969cb49da..e282e4f1095 100644
 --- a/src/shared/keybindings/definitions-support.ts
 +++ b/src/shared/keybindings/definitions-support.ts
-@@ -23,3 +23,29 @@ export function isDigitIndexActionId(actionId: KeybindingActionId): boolean {
- export function getKeybindingPlatform(platform: NodeJS.Platform): 'darwin' | 'linux' | 'win32' {
-   return platform === 'darwin' ? 'darwin' : platform === 'win32' ? 'win32' : 'linux'
+@@ -25 +25,27 @@ export function getKeybindingPlatform(platform: NodeJS.Platform): 'darwin' | 'li
  }
 +
 +// Why: GNOME claims Ctrl+Alt+Left/Right for workspace switching; Ctrl+Alt+-/= avoids that and terminal Ctrl+_ (readline undo).
@@ -2354,15 +2144,11 @@ diff --git a/src/shared/keybindings/effective.ts b/src/shared/keybindings/effect
 index 3fea3cce4ef..b26de1af5d2 100644
 --- a/src/shared/keybindings/effective.ts
 +++ b/src/shared/keybindings/effective.ts
-@@ -249,6 +249,8 @@ export function isKeybindingPotentialTerminalConflict(definition: KeybindingDefi
- const MAIN_PROCESS_INTERCEPTED_ACTIONS: Partial<
-   Record<KeybindingActionId, 'beforeBrowserChords' | 'afterBrowserChords'>
+@@ -251,2 +251,4 @@ const MAIN_PROCESS_INTERCEPTED_ACTIONS: Partial<
  > = {
 +  // The OS delivers it to main ahead of any window.
 +  'app.toggleVisibility': 'beforeBrowserChords',
    'worktree.history.back': 'beforeBrowserChords',
-   'worktree.history.forward': 'beforeBrowserChords',
-   'floatingTerminal.toggle': 'beforeBrowserChords',
 diff --git a/src/shared/keybindings/history-shortcut-defaults.test.ts b/src/shared/keybindings/history-shortcut-defaults.test.ts
 new file mode 100644
 index 00000000000..4678a6e21fd
@@ -2430,14 +2216,10 @@ diff --git a/src/shared/keybindings/types.ts b/src/shared/keybindings/types.ts
 index 82b59fc236b..f5e72c0ce26 100644
 --- a/src/shared/keybindings/types.ts
 +++ b/src/shared/keybindings/types.ts
-@@ -34,6 +34,7 @@ export type KeybindingActionId =
-   | 'worktree.navigateDown'
-   | 'app.settings'
+@@ -36,2 +36,3 @@ export type KeybindingActionId =
    | 'app.forceReload'
 +  | 'app.toggleVisibility'
    | 'workspace.create'
-   | 'workspace.rename'
-   | 'workspace.delete'
 -- 
 2.43.0
 

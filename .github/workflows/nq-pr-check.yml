@@ -59,7 +59,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          patches=("$PWD"/.nq/patches/*.patch)
+          # Upstream main already carries the patches in patches/upstream-merged; the release still needs them.
+          mapfile -t main_patches < <(.nq/scripts/nq-main-patches.sh "$PWD/.nq/patches")
+          release_patches=("$PWD"/.nq/patches/*.patch)
           mac_patches=("$PWD"/.nq/patches/mac/*.patch)
           tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
           failed=0
@@ -78,6 +80,7 @@ jobs:
               git fetch -q --depth=1 upstream "$ref"
             fi
             git checkout -q --detach FETCH_HEAD
+            if [ "$ref" = main ]; then patches=("${main_patches[@]}"); else patches=("${release_patches[@]}"); fi
             if git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${patches[@]}"; then
               echo "${#patches[@]} patches apply on upstream ${ref#refs/tags/} ($(git rev-parse --short FETCH_HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
               if ! git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${mac_patches[@]}"; then
