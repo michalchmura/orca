@@ -16,7 +16,12 @@ import { callRuntimeEnvironment } from '../../runtime/environments/requests/runt
 import { teammateViewCall } from '../../runtime/environments/teammate-view/teammate-view-channel'
 import { isTeammateViewSelector } from '../../bots/team-share/teammate-view-caller'
 
-type AttachmentCallContext = AgentSessionAttachmentUploadTarget & {
+type AttachmentCallContext = Pick<
+  AgentSessionAttachmentUploadTarget,
+  'environmentId' | 'expectedEnvironmentPairingRevision' | 'streamedUpload'
+> & {
+  /** Absent only for a first call that learns the runtime id, such as `status.get`. */
+  expectedEnvironmentRuntimeId?: string
   userDataPath: string
   /** Whether a window's own document asked; a teammate view answers nothing else. */
   fromWindow: boolean

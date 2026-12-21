@@ -27,7 +27,7 @@ type AgentSessionAttachmentCallOptions = {
 
 type AgentSessionAttachmentUploadMethod = Extract<
   TypedReplyMethod,
-  `agentSessionAttachment.upload${string}`
+  `agentSessionAttachment.upload${string}` | 'agentSessionAttachment.readTextChunk' | 'status.get'
 >
 
 /** One `agentSessionAttachment.*` call on the store's host; `abort` is the cleanup call, sent even

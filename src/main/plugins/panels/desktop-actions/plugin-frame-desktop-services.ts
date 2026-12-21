@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, shell, webContents } from 'electron'
-import { writeFile } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { grantedHosts, rememberHost } from './plugin-external-host-grants'
 import type { PanelMessageBudget } from '../../../../shared/plugins/frames/plugin-panel-message-budget'
@@ -29,6 +29,9 @@ const hostWindows = new Set<BrowserWindow>()
 const trackedWindows = new WeakSet<BrowserWindow>()
 const budgets = new Map<string, PanelMessageBudget>()
 let services: PluginDesktopFrameServices | null = null
+/** `attachment.open` copies; emptied once per launch, before the first open. */
+const attachmentCopiesDir = (): string => join(app.getPath('userData'), 'plugin-attachment-open')
+let copiesCleared: Promise<void> = Promise.resolve()
 const getAskOnce = memoizeSuccessfulLoad(() =>
   import('../../consent/plugin-confirmation-gate').then(({ createPluginConfirmationGate }) =>
     createPluginConfirmationGate()
@@ -120,6 +123,12 @@ export function installPluginDesktopFrameServices(
     return services
   }
   const backend = 'getSettings' in store ? null : store
+  if (!backend) {
+    // Copies of the last run go before this run's first open.
+    copiesCleared = rm(attachmentCopiesDir(), { recursive: true, force: true }).catch((error) =>
+      console.warn('[plugins] earlier attachment.open copies could not be removed:', error)
+    )
+  }
   const installed: PluginDesktopFrameServices = {
     async confirm(pluginId, subject, scope) {
       const [{ canConfirmInWindow, confirmPluginAction }, { pluginConfirmationCopy }, askOnce] =
@@ -220,6 +229,60 @@ export function installPluginDesktopFrameServices(
       await shell.openExternal(url)
       return { opened: true }
     },
+    async openAttachment(pluginId, file, scope) {
+      if (!('getSettings' in store)) {
+        throw new PluginHostCallError('unavailable', 'attachments open only without backend mode')
+      }
+      const [
+        { openPluginAttachment },
+        { pairedServerAttachmentReader },
+        { getAgentSessionAttachmentStore },
+        { openPathWithSystemDefault },
+        { markPluginSavedFileAsDownloaded },
+        { confirmPluginAttachmentOpen }
+      ] = await Promise.all([
+        import('./plugin-attachment-open'),
+        import('./plugin-attachment-remote-read'),
+        import('../../../native-chat/agent-session-attachments/agent-session-attachment-store-registry'),
+        import('../../../system-default-open-path'),
+        import('./plugin-save-as-download-mark'),
+        import('./plugin-attachment-open-consent')
+      ])
+      const window = callingWindow(scope)
+      await admit(window, pluginId)
+      await copiesCleared
+      return openPluginAttachment(file, {
+        pluginId,
+        copiesDir: attachmentCopiesDir(),
+        readerFor: async (host) => {
+          if (host.kind === 'runtime') {
+            return pairedServerAttachmentReader(
+              app.getPath('userData'),
+              host.environmentId,
+              scope.signal
+            )
+          }
+          const attachments = getAgentSessionAttachmentStore()
+          if (!attachments) {
+            throw new Error('chat attachments are not available here')
+          }
+          return { read: (request) => attachments.readTextChunk(request), hostName: null }
+        },
+        confirm: (named) =>
+          confirmPluginAttachmentOpen({
+            ...named,
+            window,
+            store,
+            pluginId,
+            pluginName: scope.pluginName ?? pluginId,
+            signal: scope.signal,
+            assertActive: () => scope.assertActive()
+          }),
+        assertActive: () => scope.assertActive(),
+        open: (path) => openPathWithSystemDefault(path),
+        markDownloaded: markPluginSavedFileAsDownloaded
+      })
+    },
     async saveFile(pluginId, input, scope) {
       const [
         { normalizeBrowserDownloadFilename },
@@ -281,6 +344,7 @@ export function installPluginDesktopFrameServices(
         }
       } else {
         await writeFile(result.filePath, bytes)
+        // The file is saved either way; the mark only adds an OS warning.
         await markPluginSavedFileAsDownloaded(result.filePath)
       }
       return true

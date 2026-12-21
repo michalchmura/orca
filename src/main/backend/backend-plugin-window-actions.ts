@@ -97,6 +97,10 @@ export async function createPluginWindowActions(
       }
       return reason ? { opened, reason } : { opened }
     },
+    async openAttachment() {
+      // The chats' files and the paired servers' connections are not read from here yet.
+      throw new PluginHostCallError('unavailable', 'attachments open only without backend mode')
+    },
     async saveFile(pluginKey, input, scope) {
       return z
         .boolean()
