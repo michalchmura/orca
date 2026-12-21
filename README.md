@@ -955,6 +955,12 @@ When upstream main merges its own version of a patch, list the patch file in
 `patches/upstream-merged` with the upstream PR: `pr-check` and the sync's main check then skip it, while
 the release tag still gets it. Once an upstream release includes the change, delete the patch and its line.
 
+When a patch must change an upstream file that only main has, put that change in
+`patches/main-only/`: `pr-check` and the sync's main check apply it after the series, the release
+tag never gets it. Once an upstream release has the file, fold the change into its patch and delete
+it from `main-only/`. Now: `0001` adds `claudeAccountId` (patch 0013) to
+`bot-wake-connection.test.ts` from stablyai/orca#75991.
+
 Keep the series rebaseable: one commit per concern, as few desktop files as possible. Upstream
 authorship stays on the ported commit.
 
