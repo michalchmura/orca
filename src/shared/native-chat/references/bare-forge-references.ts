@@ -18,6 +18,9 @@ export type BareForgeTargets = {
   gitlabProjectPath: string | null
   /** In a chat with no project, as a bot's: the forge of each `owner/repo` its owner can reach. */
   accessible?: ReadonlyMap<string, 'github' | 'gitlab'>
+  /** In a bot's chat, the gitlab.com project its workspaces check out: only `!12` goes there, as `#12`
+   *  there names the bot's items. */
+  mergeRequestProjectPath?: string | null
 }
 
 /** The github.com and gitlab.com projects the owner's accounts can reach, as `owner/repo`. */
@@ -107,7 +110,7 @@ function gitLabAddress(path: string, sign: string, number: string): string {
 
 function addressOf(
   [, path, sign, number]: RegExpMatchArray,
-  { mentioned, gitlabProjectPath, accessible }: BareForgeTargets
+  { mentioned, gitlabProjectPath, accessible, mergeRequestProjectPath }: BareForgeTargets
 ): string | null {
   if (!sign || !number) {
     return null
@@ -120,9 +123,10 @@ function addressOf(
     }
     return forge === 'github' && sign === '#' ? `https://github.com/${path}/issues/${number}` : null
   }
+  const projectPath = gitlabProjectPath ?? (sign === '!' ? mergeRequestProjectPath : null)
   return (
     mentioned.get(`${sign}${number}`) ??
-    (gitlabProjectPath ? gitLabAddress(gitlabProjectPath, sign, number) : null)
+    (projectPath ? gitLabAddress(projectPath, sign, number) : null)
   )
 }
 

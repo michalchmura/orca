@@ -113,9 +113,11 @@ function GitHubPill({ href, ...shown }: PillProps): ReactNode {
 }
 
 function GitLabPill({ link, ...shown }: Omit<PillProps, 'href'> & { link: GitLabLink }): ReactNode {
-  const { githubRoutingAuthorityKey, gitlabProjectPath } = useContext(NativeChatLinkPeekContext)
+  const { githubRoutingAuthorityKey, gitlabProjectPath, botGitlabProjectPath } =
+    useContext(NativeChatLinkPeekContext)
   const { host, path } = link.slug
-  const isOwn = host === 'gitlab.com' && path.toLowerCase() === gitlabProjectPath?.toLowerCase()
+  const ownPath = (gitlabProjectPath ?? botGitlabProjectPath)?.toLowerCase()
+  const isOwn = host === 'gitlab.com' && path.toLowerCase() === ownPath
   const lookup = useGitLabPeekLookup(githubRoutingAuthorityKey, link)
   // Any server can use GitLab's paths: only gitlab.com and servers this host's projects use count.
   if (!lookup && host.toLowerCase() !== 'gitlab.com') {
