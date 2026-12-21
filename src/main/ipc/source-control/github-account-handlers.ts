@@ -4,6 +4,7 @@ import { resolveGhAccountRequiredHost } from '../../github/accounts/account-bind
 import { diagnoseGhAuth } from '../../github/accounts/auth-diagnose'
 import { checkOrcaStarred, starOrca } from '../../github/client/fetch/orca-star'
 import { getAuthenticatedViewer } from '../../github/client/fetch/authenticated-viewer'
+import { listAccessibleRepos } from '../../github/client/fetch/accessible-repos'
 import {
   listGhAccountBindingInventory,
   validateGhAccountBinding
@@ -16,6 +17,7 @@ import { assertRegisteredGitHubRepo, getGitHubLocalGitOptionArgs } from './githu
 
 export function registerGitHubAccountHandlers(store: Store, ipc: IpcHandleRegistrar): void {
   ipc.handle('gh:viewer', () => getAuthenticatedViewer())
+  ipc.handle('gh:accessibleRepos', () => listAccessibleRepos())
   ipc.handle('gh:checkOrcaStarred', () => checkOrcaStarred())
   ipc.handle('gh:starOrca', async (_event, source: unknown) => {
     const sourceParse = appStarSourceSchema.safeParse(source)

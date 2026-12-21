@@ -5,6 +5,7 @@ import {
   mentionedForgeAddresses
 } from '../../../../../shared/native-chat/references/bare-forge-references'
 import { NativeChatLinkPeekContext } from '../links/previews/native-chat-link-peek-context'
+import { useAccessibleRepoForges } from './use-accessible-repo-forges'
 
 /** On links the writer made, so one Orca makes of a bare `#12` can be told apart. */
 const WRITTEN_LINK_PROPERTY = 'dataWrittenLink'
@@ -35,8 +36,9 @@ export function useBareForgeReferences(
   variant: 'compact' | 'document' | undefined,
   isGrowing: boolean
 ): CommentMarkdownExtension {
-  const { gitlabProjectPath = null } = useContext(NativeChatLinkPeekContext)
+  const { gitlabProjectPath = null, isFolderChat = false } = useContext(NativeChatLinkPeekContext)
   const isDocument = variant === 'document'
+  const accessible = useAccessibleRepoForges(isDocument && isFolderChat)
   const mentions = useMemo(
     () => (isDocument && !isGrowing ? JSON.stringify([...mentionedForgeAddresses(content)]) : '[]'),
     [content, isDocument, isGrowing]
@@ -46,8 +48,8 @@ export function useBareForgeReferences(
       return extension
     }
     const entries: [string, string][] = JSON.parse(mentions)
-    const targets = { mentioned: new Map(entries), gitlabProjectPath }
-    const isCertain = entries.length > 0 || gitlabProjectPath !== null
+    const targets = { mentioned: new Map(entries), gitlabProjectPath, accessible }
+    const isCertain = entries.length > 0 || gitlabProjectPath !== null || accessible.size > 0
     return {
       ...extension,
       sanitizeAttributes: {
@@ -60,5 +62,5 @@ export function useBareForgeReferences(
         ...(isCertain ? [() => (tree: MarkdownNode) => linkBareForgeReferences(tree, targets)] : [])
       ]
     }
-  }, [extension, gitlabProjectPath, isDocument, mentions])
+  }, [accessible, extension, gitlabProjectPath, isDocument, mentions])
 }
