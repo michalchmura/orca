@@ -6,6 +6,7 @@ import type { GitHubAssignableUser } from '../../../shared/github/pull-requests/
 import type { GitHubRepositoryIdentity as GitHubOwnerRepo } from '../../../shared/github/repositories/repository-identity'
 import type { GitHubLabelListItem } from '../../../shared/github/work-items/label-colors'
 import type { GetRateLimitResult } from '../../../shared/github/api/rate-limit-types'
+import type { AccessibleRepos } from '../../../shared/native-chat/references/bare-forge-references'
 import type {
   GhAccountBindingInventory,
   GhAccountBindingValidationResult,
@@ -165,6 +166,7 @@ export const ghMutationsAndProjectsApi = {
     return subscribeToIpc('gh:workItemMutated', listener)
   },
   checkOrcaStarred: (): Promise<boolean | null> => ipcRenderer.invoke('gh:checkOrcaStarred'),
+  accessibleRepos: (): Promise<AccessibleRepos> => ipcRenderer.invoke('gh:accessibleRepos'),
   starOrca: (source: AppStarSource): Promise<boolean> => ipcRenderer.invoke('gh:starOrca', source),
   rateLimit: (args?: { force?: boolean }): Promise<GetRateLimitResult> =>
     ipcRenderer.invoke('gh:rateLimit', args),

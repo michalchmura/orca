@@ -9,6 +9,7 @@ import {
   type NativeChatGitHubRepo
 } from './native-chat-github-repo'
 import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
 import {
   authorityKey,
   type HostAuthorityKey
@@ -21,6 +22,8 @@ export type NativeChatLinkPeek = {
   githubRoutingAuthorityKey: HostAuthorityKey | null
   /** The gitlab.com project the chat's workspace is a checkout of. */
   gitlabProjectPath?: string | null
+  /** A chat in a folder, such as a bot's, which has no project for its references. */
+  isFolderChat?: boolean
   /** Null while web link previews are turned off. */
   webPreviews: { runtimeEnvironmentId: string | null } | null
 }
@@ -48,6 +51,7 @@ export function NativeChatLinkPeekProvider({
   const repo = useNativeChatRepo(fileLinkContext?.worktreeId, hostId)
   const githubRepo = useNativeChatGitHubRepo(repo, isVisible)
   const gitlabProjectPath = gitLabProjectPathOf(repo)
+  const isFolderChat = parseWorkspaceKey(fileLinkContext?.worktreeId ?? '')?.type === 'folder'
   const webPreviewsEnabled = useAppStoreKey(
     'settings',
     (settings) => settings?.nativeChatLinkPreviews !== false
@@ -64,12 +68,14 @@ export function NativeChatLinkPeekProvider({
       githubRepo,
       githubRoutingAuthorityKey,
       gitlabProjectPath,
+      isFolderChat,
       webPreviews: webPreviewsEnabled ? { runtimeEnvironmentId } : null
     }),
     [
       githubRepo,
       githubRoutingAuthorityKey,
       gitlabProjectPath,
+      isFolderChat,
       runtimeEnvironmentId,
       webPreviewsEnabled
     ]

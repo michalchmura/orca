@@ -54,6 +54,7 @@ export const BACKEND_INTEGRATION_IPC_INVOKE_CHANNELS = [
   'gh:listLabels',
   'gh:listAssignableUsers',
   'gh:viewer',
+  'gh:accessibleRepos',
   'gh:checkOrcaStarred',
   'gh:starOrca',
   'gh:rateLimit',
