@@ -1,4 +1,4 @@
-From 7f6bca2a664552044edf38c6af776a8b48502c59 Mon Sep 17 00:00:00 2001
+From 02ba12baf6d658a5f6dbac3b7f039f3a5812c17b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Mon, 21 Dec 2026 00:16:54 +0000
 Subject: [PATCH] feat(plugins): open a chat attachment from a panel with
@@ -36,11 +36,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ...ent-session-attachment-environment-call.ts |   7 +-
  .../ipc/settings/renderer-settings-update.ts  |   1 +
  .../installation/plugin-removal-settings.ts   |   6 +-
- .../plugin-attachment-open-consent.ts         |  55 +++++
+ .../plugin-attachment-open-consent.test.ts    |  53 ++++
+ .../plugin-attachment-open-consent.ts         |  62 +++++
  .../plugin-attachment-open.test.ts            | 229 ++++++++++++++++++
  .../desktop-actions/plugin-attachment-open.ts | 141 +++++++++++
  .../plugin-attachment-remote-read.ts          |  40 +++
- .../plugin-frame-desktop-services.ts          |  59 ++++-
+ .../plugin-frame-desktop-services.ts          |  60 ++++-
  .../plugin-host-attachment-method-bindings.ts |  25 ++
  .../host-api/plugin-host-method-bindings.ts   |   2 +
  .../workers/host-api/plugin-host-methods.ts   |   6 +
@@ -62,7 +63,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../workers/plugin-host-api-attachment.ts     |  41 ++++
  .../workers/plugin-host-api-panel-methods.ts  |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
- 34 files changed, 732 insertions(+), 12 deletions(-)
+ 35 files changed, 793 insertions(+), 12 deletions(-)
+ create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
@@ -263,12 +265,71 @@ index 470f77792c6..f24babd2cbb 100644
        ...pluginThemeSettingsAfterRemoval(settings, pluginKey),
        ...pluginFontSettingsAfterRemoval(settings, pluginKey)
      },
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
+new file mode 100644
+index 00000000000..242c87b3f80
+--- /dev/null
++++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
+@@ -0,0 +1,53 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++import { getDefaultSettings } from '../../../../shared/orca-profiles/constants'
++
++const { confirmPluginAction } = vi.hoisted(() => ({
++  confirmPluginAction: vi.fn(async () => ({ answer: 'allowed' as const, remember: true }))
++}))
++vi.mock('../../consent/plugin-action-confirmation', () => ({ confirmPluginAction }))
++vi.mock('../../../i18n/main-i18n', () => ({ translateMain: (_key: string, text: string) => text }))
++
++const { confirmPluginAttachmentOpen } = await import('./plugin-attachment-open-consent')
++
++let settings: ReturnType<typeof getDefaultSettings>
++const store = {
++  getSettings: () => settings,
++  updateSettings: (next: Partial<typeof settings>) => {
++    settings = { ...settings, ...next }
++    return settings
++  }
++}
++const ask = (assertActive: () => void = () => {}) =>
++  confirmPluginAttachmentOpen({
++    // The window only reaches the mocked dialog.
++    window: Object.create(null),
++    store,
++    pluginId: 'acme.files',
++    pluginName: 'Acme',
++    fileName: 'report.pdf',
++    hostName: 'build-box',
++    assertActive
++  })
++
++beforeEach(() => {
++  settings = getDefaultSettings('/home/test')
++  confirmPluginAction.mockClear()
++})
++
++describe('attachment.open consent', () => {
++  it('remembers "Always allow" for the plugin and then asks no more', async () => {
++    await expect(ask()).resolves.toBe('allowed')
++    expect(settings.pluginAttachmentOpenGrants).toEqual(['acme.files'])
++    await expect(ask()).resolves.toBe('allowed')
++    expect(confirmPluginAction).toHaveBeenCalledTimes(1)
++  })
++
++  it('keeps no grant for a plugin removed while the person read the question', async () => {
++    await expect(
++      ask(() => {
++        throw new Error('plugin is no longer approved')
++      })
++    ).rejects.toThrow('plugin is no longer approved')
++    expect(settings.pluginAttachmentOpenGrants).toBeUndefined()
++  })
++})
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
 new file mode 100644
-index 00000000000..588e79c035d
+index 00000000000..35bc66bbf0b
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,62 @@
 +// @protected-copy: a plugin language pack must not reword what the person is asked to allow.
 +import type { BrowserWindow } from 'electron'
 +import type { Store } from '../../../persistence/loading-store/store'
@@ -295,6 +356,8 @@ index 00000000000..588e79c035d
 +  fileName: string
 +  hostName: string | null
 +  signal?: AbortSignal
++  /** Throws once the plugin lost its approval, as when it was removed while the person read. */
++  assertActive: () => void
 +}): Promise<PluginActionConfirmation> {
 +  if (granted(input.store, input.pluginId)) {
 +    return 'allowed'
@@ -318,7 +381,12 @@ index 00000000000..588e79c035d
 +    },
 +    input.signal
 +  )
-+  if (answer === 'allowed' && remember && !granted(input.store, input.pluginId)) {
++  if (answer !== 'allowed') {
++    return answer
++  }
++  // Why: a grant written after removal would carry over to a later install of the same id.
++  input.assertActive()
++  if (remember && !granted(input.store, input.pluginId)) {
 +    const grants = input.store.getSettings().pluginAttachmentOpenGrants ?? []
 +    input.store.updateSettings({ pluginAttachmentOpenGrants: [...grants, input.pluginId] })
 +  }
@@ -753,7 +821,7 @@ index 00000000000..17a0ed2a260
 +  return { read: (request) => call('agentSessionAttachment.readTextChunk', request), hostName }
 +}
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts b/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
-index 45b118dccfd..5a5df462a01 100644
+index 45b118dccfd..4940861c307 100644
 --- a/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
 +++ b/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
 @@ -1,5 +1,5 @@
@@ -784,7 +852,7 @@ index 45b118dccfd..5a5df462a01 100644
    services = {
      async confirm(pluginId, subject, scope) {
        const [{ canConfirmInWindow, confirmPluginAction }, { pluginConfirmationCopy }, askOnce] =
-@@ -195,6 +202,56 @@ export function installPluginDesktopFrameServices(
+@@ -195,6 +202,57 @@ export function installPluginDesktopFrameServices(
        await shell.openExternal(url)
        return { opened: true }
      },
@@ -831,7 +899,8 @@ index 45b118dccfd..5a5df462a01 100644
 +            store,
 +            pluginId,
 +            pluginName: scope.pluginName ?? pluginId,
-+            signal: scope.signal
++            signal: scope.signal,
++            assertActive: () => scope.assertActive()
 +          }),
 +        assertActive: () => scope.assertActive(),
 +        open: (path) => openPathWithSystemDefault(path),
@@ -1056,7 +1125,7 @@ index 1b60a881f1d..c3b5b4939a7 100644
        "open": "Abrir",
        "cancel": "Cancelar",
 diff --git a/src/renderer/src/i18n/locales/ru.json b/src/renderer/src/i18n/locales/ru.json
-index 70425108632..eb8026ab330 100644
+index 70425108632..93dbe28aea4 100644
 --- a/src/renderer/src/i18n/locales/ru.json
 +++ b/src/renderer/src/i18n/locales/ru.json
 @@ -36223,6 +36223,13 @@
@@ -1067,7 +1136,7 @@ index 70425108632..eb8026ab330 100644
 +      "open": "Открыть",
 +      "cancel": "Отмена",
 +      "message": "{{plugin}} хочет открыть {{file}} с {{host}}",
-+      "alwaysAllow": "Всегда разрешать этому плагину файлы чатов",
++      "alwaysAllow": "Всегда разрешать этому плагину открывать файлы чатов",
 +      "thisComputer": "этого компьютера"
 +    },
      "frameOpenExternal": {
