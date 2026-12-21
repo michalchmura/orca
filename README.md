@@ -31,7 +31,6 @@ Upstream states are as of 2026-12-20.
 | Links in a chat, in item text and comments to GitHub and GitLab issues, pull and merge requests, and to Orca agents, bots, items and workspaces show as one-line pills with their state in GitHub's and GitLab's own icons and colors, kept fresh while in view. Hover or focus shows more, a click opens the same thing as before ([details](#links-in-a-chat)). | Mac app; a paired server adds the pipeline of merge requests and the review state of pull requests | [0018](patches/0018-feat-native-chat-show-chat-links-to-issues-agents-bo.patch) | [#39](https://github.com/michalchmura/orca/pull/39) | Issues [#47036](https://github.com/stablyai/orca/issues/47036) and [#41211](https://github.com/stablyai/orca/issues/41211), open; PR [#75344](https://github.com/stablyai/orca/pull/75344), open, without links to comments and messages; PRs by others, open: [#41212](https://github.com/stablyai/orca/pull/41212) covers GitHub and GitLab, [#72557](https://github.com/stablyai/orca/pull/72557) chat links |
 | An agent's permission prompt, plan or question in a chat is answered from a person's window: Orca's own, a paired desktop or phone, or the browser page. Calls from programs get a message, and the prompt stays open. A paired app without this patch answers as before ([details](#who-answers-a-prompt)). | Both | [0019](patches/0019-feat-native-chat-answering-a-prompt-requires-a-perso.patch) | [#41](https://github.com/michalchmura/orca/pull/41) | None |
 | `orca agent read --json` shows what an open prompt in a chat asks: its message, the command or plan, the questions and the choices ([details](#what-an-open-prompt-asks)). It cannot answer. | Both | [0020](patches/0020-feat-agent-show-an-open-prompt-s-text-and-choices-in.patch) | [#42](https://github.com/michalchmura/orca/pull/42) | None |
-| A plugin's key on a shortcut Orca's main process takes first, such as Cmd+N (Create worktree), runs the plugin's command, from the window, a browser tab or a plugin's page. Orca's action keeps its other keys, and Settings > Shortcuts still changes the plugin's ([details](#a-plugins-own-keys)). | Mac app | [0021](patches/0021-feat-plugins-let-a-plugin-s-key-win-over-one-Orca-s-.patch) | [#45](https://github.com/michalchmura/orca/pull/45) | PR [#75418](https://github.com/stablyai/orca/pull/75418), merged into upstream main after v1.4.316; main skips this patch ([patches/upstream-merged](patches/upstream-merged)). Drop it once an upstream release includes #75418 |
 | `orca plugin open <key> --panel <id> --focus` gives the panel or page the keyboard, so a plugin's shortcut can open it ready to type. The window stays where it is ([details](#a-plugins-own-keys)). | Mac app | [0022](patches/0022-feat-plugins-open-a-plugin-panel-with-the-keyboard-i.patch) | [#45](https://github.com/michalchmura/orca/pull/45) | PR [#75422](https://github.com/stablyai/orca/pull/75422), open |
 | When a plugin updates, its running worker first finishes the requests, hooks and events it already took, for at most five minutes. Before, an update cut them off. A plugin that is turned off or loses its approval still stops at once. | Both | [0023](patches/0023-fix-plugins-let-a-worker-finish-its-requests-before-.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | Issue [#75403](https://github.com/stablyai/orca/issues/75403); PR [#75404](https://github.com/stablyai/orca/pull/75404), open |
 | Only a person's window gives agents more access: a chat's permission mode, a new chat's mode, the new-chat and terminal defaults, terminal arguments, command and environment, and a bot's mode. Programs, plugins and the CLI can still lower it. With **Let coordinators approve worker permissions** on, an agent's approval counts only from that worker's coordinator, proven by its own launch secret ([details](#who-gives-agents-more-access)). | Both | [0024](patches/0024-feat-permissions-only-a-person-widens-agent-permissi.patch) | [#50](https://github.com/michalchmura/orca/pull/50) | None |
@@ -449,7 +448,7 @@ A plugin can only set its own number. Only its worker can: pages, panels and edi
 
 ## A plugin's own keys
 
-Patches 0021 and 0022. A plugin binds a key to one of its commands as before, in `contributes.keybindings`.
+Patch 0022; the first row below is upstream Orca since v1.4.317 ([#75418](https://github.com/stablyai/orca/pull/75418)), which replaced patch 0021. A plugin binds a key to one of its commands as before, in `contributes.keybindings`.
 
 | | |
 | --- | --- |
@@ -988,8 +987,12 @@ the release tag still gets it. Once an upstream release includes the change, del
 When a patch must change an upstream file that only main has, put that change in
 `patches/main-only/`: `pr-check` and the sync's main check apply it after the series, the release
 tag never gets it. Once an upstream release has the file, fold the change into its patch and delete
-it from `main-only/`. Now: `0001` adds `claudeAccountId` (patch 0013) to
-`bot-wake-connection.test.ts` from stablyai/orca#75991.
+it from `main-only/`. Now: none (its `claudeAccountId` line went into 0013 with v1.4.317).
+
+A hunk with one line of context can land in the wrong function when upstream adds lines above it,
+and `git am` reports no error: on v1.4.317 a line of 0008 moved from `openPluginsPage` into
+`openMobilePage`. After a rebase, compare each touched file of the new tree with a `git merge-file`
+of the old patched file, the old tag's file and the new tag's file.
 
 Keep the series rebaseable: one commit per concern, as few desktop files as possible. Upstream
 authorship stays on the ported commit.

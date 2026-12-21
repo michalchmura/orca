@@ -1,4 +1,4 @@
-From 6b9026ad583e3138d78c02e2e1c76ab4454b246f Mon Sep 17 00:00:00 2001
+From 1f4688139dc31d8936baf800a6b09c5b4c12071a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 22:24:56 +0000
 Subject: [PATCH] feat(permissions): only a person widens agent permissions or
@@ -21,7 +21,7 @@ folder can still pose as the coordinator.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../orchestration-compatibility-envelope.ts   | 39 +++++++--
- .../bots/bot-home-permission-sync.test.ts     |  4 +-
+ .../bots/bot-home-permission-sync.test.ts     |  6 +-
  .../orchestration-caller-identity.ts          |  2 +
  .../remote-owned-approval.test.ts             | 43 ++++++++++
  .../worker-approval-close-wake.test.ts        | 54 +++++-------
@@ -39,7 +39,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../callers/orchestration-session-caller.ts   | 15 +++-
  ...orchestration-session-launch-proof.test.ts | 23 ++++++
  .../orchestration-compatibility-evidence.ts   |  3 +
- 19 files changed, 434 insertions(+), 56 deletions(-)
+ 19 files changed, 435 insertions(+), 57 deletions(-)
  create mode 100644 src/main/runtime/rpc/callers/permission-widening-gate.ts
  create mode 100644 src/main/runtime/rpc/methods/client-state/client-agent-launch-settings-method.ts
  create mode 100644 src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts
@@ -132,7 +132,7 @@ index 802bac15f58..f1e8cc6a011 100644
      // An item read names its chat, or its worker's terminal, so it reaches only what that caller may.
      if (BOT_ITEM_READS.has(method) && !request.remote) {
 diff --git a/src/main/bots/bot-home-permission-sync.test.ts b/src/main/bots/bot-home-permission-sync.test.ts
-index d183a6089e5..e5078750fab 100644
+index 7b4b369d38d..baa776e1b55 100644
 --- a/src/main/bots/bot-home-permission-sync.test.ts
 +++ b/src/main/bots/bot-home-permission-sync.test.ts
 @@ -103,7 +103,7 @@ describe("a bot's Permissions pick applies to its existing Home chat", () => {
@@ -153,6 +153,15 @@ index d183a6089e5..e5078750fab 100644
  
        await updateBot({ botId: 'bot-1', updates: { permissionMode: 'full-access' } }, owner)
        expect(cur.store.getRecord('home-chat')?.permissionMode).toBe('full-access')
+@@ -507,7 +507,7 @@ describe("a bot's Permissions pick applies to its existing Home chat", () => {
+       expect(records.get(unseenTight)?.permissionMode).toBe('ask')
+ 
+       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow RpcContext subset exercised by updateBot.
+-      const owner = { runtime } as unknown as RpcContext
++      const owner = { runtime, caller: { kind: 'desktop' } } as unknown as RpcContext
+       await updateBot({ botId: saved.id, updates: { permissionMode: 'full-access' } }, owner)
+       expect([...records.values()].map((record) => record.permissionMode)).toEqual([
+         'full-access',
 diff --git a/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts b/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts
 index c39e4b87682..9b18473d043 100644
 --- a/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts
@@ -778,7 +787,7 @@ index b5180adc7dc..5db179c4ad1 100644
    defineMethod({
      name: 'agentSession.setTargetSelection',
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts b/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts
-index 0e2c6355727..79da263e621 100644
+index 5760dee724c..caf441f9174 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts
 +++ b/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts
 @@ -16,6 +16,7 @@ import { agentSessionFingerprintConflict } from '../../../../../../shared/agent-
