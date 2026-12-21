@@ -1,4 +1,4 @@
-From 51be699598899807c67f61315e38e6608f05e7b3 Mon Sep 17 00:00:00 2001
+From f57bb41edb8d2e6eb69c9dd65b38751f8ea34819 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:00:57 +0000
 Subject: [PATCH] feat(bots): run a bot and its workers on a Claude account of
@@ -69,7 +69,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../catalog/claude-session-account-usage.ts   |   4 +-
  .../structured-agent-session-create.ts        |   2 +
  .../claude-running-pane-account-move.ts       |   4 +-
- .../chat/structured-session-account-home.ts   |  19 +-
+ .../chat/structured-session-account-home.ts   |  17 +-
  .../chat/structured-session-create-support.ts |  17 +-
  .../agent-session-failure-words-text.ts       |   1 +
  .../claude/claude-profile-routing.ts          |   3 +
@@ -82,9 +82,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/bot-roster.ts                      |   3 +
  src/shared/bots/bot-claude-account.ts         |  44 +++
  src/shared/bots/bot-record-schemas.ts         |   3 +
+ src/shared/bots/bot-wake-connection.test.ts   |   1 +
  .../rpc-contract/bots-lifecycle-params.ts     |   2 +
  src/shared/rpc-contract/bots-params.ts        |   6 +
- 63 files changed, 952 insertions(+), 76 deletions(-)
+ 64 files changed, 952 insertions(+), 75 deletions(-)
  create mode 100644 src/main/bots/bot-claude-account.test.ts
  create mode 100644 src/main/bots/bot-claude-account.ts
  create mode 100644 src/main/claude-accounts/profiles/routing/claude-account-pins.ts
@@ -95,29 +96,19 @@ diff --git a/mobile/src/session/native-chat/agent-session/agent-session-failure-
 index da5852930e9..8d4b9271753 100644
 --- a/mobile/src/session/native-chat/agent-session/agent-session-failure-copy.ts
 +++ b/mobile/src/session/native-chat/agent-session/agent-session-failure-copy.ts
-@@ -12,6 +12,7 @@ export function mobileAgentSessionFailureSay(t: Translate): AgentSessionFailureS
-   const copy: Record<AgentSessionFailureCopyId, (values: AgentSessionFailureCopyValues) => string> =
-     {
+@@ -14,2 +14,3 @@ export function mobileAgentSessionFailureSay(t: Translate): AgentSessionFailureS
        ...startFailureCopy(t),
 +      claudeBotAccountUnavailable: () => AGENT_SESSION_FAILURE_COPY.claudeBotAccountUnavailable,
        antigravityAuthUnreachable: () =>
-         t(
-           'session.failure.antigravityAuthUnreachable',
 diff --git a/src/cli/accounts/account-selection.ts b/src/cli/accounts/account-selection.ts
 index 256be3e039d..d8c27f5a82d 100644
 --- a/src/cli/accounts/account-selection.ts
 +++ b/src/cli/accounts/account-selection.ts
-@@ -9,6 +9,7 @@ import type {
- } from '../../shared/agent-accounts/managed-account-types'
- import { getWslAccountTarget } from './account-wsl-location'
+@@ -11,2 +11,3 @@ import { getWslAccountTarget } from './account-wsl-location'
  import { getManagedAccountLookupNames } from '../../shared/agent-accounts/managed-account-display-names'
 +import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
  import { formatAccountsBlock, formatDataAccounts } from './account-list-format'
- import { antigravityAccounts } from './antigravity-account-commands'
- import { assertDataAccountsSupported, listDataAccounts } from './data-account-commands'
-@@ -266,3 +267,21 @@ export async function listAgentAccounts(ctx: HandlerContext, agentFlag: unknown)
-   }
-   await providerAccounts(ctx, agentFlag).list()
+@@ -268 +269,19 @@ export async function listAgentAccounts(ctx: HandlerContext, agentFlag: unknown)
  }
 +
 +/** The `claudeAccountId` that `bot set --claude-account` names: null follows the host selection. */
@@ -141,18 +132,12 @@ diff --git a/src/cli/bots/bot-set.ts b/src/cli/bots/bot-set.ts
 index cab26203157..624924dddae 100644
 --- a/src/cli/bots/bot-set.ts
 +++ b/src/cli/bots/bot-set.ts
-@@ -5,6 +5,8 @@ import { getPresentNonBlankStringFlag, getRequiredStringFlag } from '../argument
- import type { CommandHandler } from '../dispatch/dispatch'
- import { printResult } from '../output/command-result-output'
+@@ -7,2 +7,4 @@ import { printResult } from '../output/command-result-output'
  import { RuntimeClientError } from '../runtime/connection/types'
 +import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
 +import { resolveBotClaudeAccount } from '../accounts/account-selection'
  import { callBots, findBot } from './bot'
- 
- const defaultToNull = (value: string) => (value.toLowerCase() === 'default' ? null : value)
-@@ -12,12 +14,18 @@ function invalid(message: string): never {
-   throw new RuntimeClientError('invalid_argument', message)
- }
+@@ -14,3 +16,6 @@ function invalid(message: string): never {
  
 -function parseBotSetSetupEdit(flags: Map<string, string | boolean>): BotSetupEdit {
 +function parseBotSetSetupEdit(
@@ -160,8 +145,7 @@ index cab26203157..624924dddae 100644
 +  account: string | undefined
 +): BotSetupEdit | undefined {
    const rawAgent = getPresentNonBlankStringFlag(flags, 'agent')
-   const rawModel = getPresentNonBlankStringFlag(flags, 'model')
-   const rawEffort = getPresentNonBlankStringFlag(flags, 'effort')
+@@ -19,3 +24,6 @@ function parseBotSetSetupEdit(flags: Map<string, string | boolean>): BotSetupEdi
    if (rawAgent === undefined && rawModel === undefined && rawEffort === undefined) {
 -    invalid('Pass --agent, --model, --effort, or a combination.')
 +    if (account !== undefined) {
@@ -169,11 +153,7 @@ index cab26203157..624924dddae 100644
 +    }
 +    invalid('Pass --agent, --model, --effort, --claude-account, or a combination.')
    }
-   if (rawAgent === 'bot') {
-     invalid(`--agent bot is only for bot automations; pass one of: ${BOT_AGENTS.join(', ')}.`)
-@@ -39,25 +47,37 @@ function parseBotSetSetupEdit(flags: Map<string, string | boolean>): BotSetupEdi
-   return parsed.data
- }
+@@ -41,6 +49,9 @@ function parseBotSetSetupEdit(flags: Map<string, string | boolean>): BotSetupEdi
  
 -const isUnsupportedSetupEditError = (error: unknown) =>
 +const ACCOUNT_UNSUPPORTED =
@@ -185,7 +165,7 @@ index cab26203157..624924dddae 100644
 -  /unrecognized key.*setupEdit/i.test(error.message)
 +  new RegExp(`unrecognized key.*${key}`, 'i').test(error.message)
  
- export const BOT_SET_HANDLERS: Record<string, CommandHandler> = {
+@@ -48,4 +59,7 @@ export const BOT_SET_HANDLERS: Record<string, CommandHandler> = {
    'bot set': async ({ flags, client, json }) => {
 -    const setupEdit = parseBotSetSetupEdit(flags)
 +    const account = getPresentNonBlankStringFlag(flags, 'claude-account')
@@ -194,10 +174,7 @@ index cab26203157..624924dddae 100644
 +    const claudeAccountId =
 +      account === undefined ? undefined : await resolveBotClaudeAccount(client, account)
      const botToken = !client.isRemote ? readInjectedBotToken() : undefined
-     let result: Awaited<ReturnType<typeof callBots<{ bot: Bot }>>>
-     try {
-       result = await callBots<{ bot: Bot }>(client, 'bots.update', {
-         botId: bot.id,
+@@ -56,6 +70,12 @@ export const BOT_SET_HANDLERS: Record<string, CommandHandler> = {
          ...(botToken ? { botToken } : {}),
 -        updates: { setupEdit }
 +        updates: {
@@ -212,11 +189,7 @@ index cab26203157..624924dddae 100644
 +      }
 +      if (isUnsupportedKeyError(error, 'setupEdit')) {
          throw new RuntimeClientError(
-           'incompatible_runtime',
-           'The host running this bot is on an older Orca build that does not support validated bot setup edits yet. Update Orca on that host and try again.'
-@@ -65,10 +85,32 @@ export const BOT_SET_HANDLERS: Record<string, CommandHandler> = {
-       }
-       throw error
+@@ -67,8 +87,30 @@ export const BOT_SET_HANDLERS: Record<string, CommandHandler> = {
      }
 -    printResult(result, json, ({ bot: updated }) => {
 -      const model = updated.launch?.model ?? 'the default model'
@@ -256,9 +229,7 @@ diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
 index 11e636b0c63..dad0dd7df29 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
-@@ -58,15 +58,16 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
-   {
-     path: ['bot', 'set'],
+@@ -60,11 +60,12 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
      summary:
 -      'Set an existing bot’s default agent, model, or reasoning effort for future chats and automations',
 +      'Set an existing bot’s default agent, model, or reasoning effort for future chats and automations, or the Claude account it runs on',
@@ -276,8 +247,6 @@ index 11e636b0c63..dad0dd7df29 100644
 +      'Changes the bot’s default agent, model, or reasoning effort for future chats and automations. On hosts that sync bot settings to open chats, chats using the bot’s defaults also switch on their next turn.',
 +      '--claude-account keeps the bot, its automation runs and its workers on one saved Claude account, whatever `orca account select` picks; `system` is this computer’s own sign-in and `none` follows the selection again. If that account is removed, signed out or at its limit, they stop with a message and never use another one.'
      ]
-   },
-   {
 diff --git a/src/main/bots/bot-claude-account.test.ts b/src/main/bots/bot-claude-account.test.ts
 new file mode 100644
 index 00000000000..acf2e499473
@@ -842,9 +811,7 @@ diff --git a/src/main/claude-accounts/profiles/routing/claude-profile-installed-
 index 27dd4db9c94..07b4eb29d84 100644
 --- a/src/main/claude-accounts/profiles/routing/claude-profile-installed-router.ts
 +++ b/src/main/claude-accounts/profiles/routing/claude-profile-installed-router.ts
-@@ -39,9 +39,10 @@ export function getClaudeWslProfileRouter(): ClaudeWslProfileRouter | undefined
- 
- export function withClaudeProfileTerminalEnv<Env extends Record<string, string> | undefined>(
+@@ -41,5 +41,6 @@ export function withClaudeProfileTerminalEnv<Env extends Record<string, string>
    env: Env,
 -  target: ClaudeAccountSelectionTarget
 +  target: ClaudeAccountSelectionTarget,
@@ -853,21 +820,15 @@ index 27dd4db9c94..07b4eb29d84 100644
 -  const profileEnv = installed?.terminalEnv(target)
 +  const profileEnv = router?.terminalEnv(target)
    return profileEnv ? { ...env, ...profileEnv } : env
- }
- 
 diff --git a/src/main/claude-accounts/profiles/routing/claude-profile-launch-errors.ts b/src/main/claude-accounts/profiles/routing/claude-profile-launch-errors.ts
 index 5f91a582e7a..fc6a7bb110e 100644
 --- a/src/main/claude-accounts/profiles/routing/claude-profile-launch-errors.ts
 +++ b/src/main/claude-accounts/profiles/routing/claude-profile-launch-errors.ts
-@@ -1,4 +1,5 @@
+@@ -1,2 +1,3 @@
  import {
 +  CLAUDE_BOT_ACCOUNT_UNAVAILABLE_MESSAGE,
    CLAUDE_PROFILE_MISSING_MESSAGE,
-   CLAUDE_PROFILE_SETUP_FAILED_MESSAGE
- } from '../../../../shared/agent-accounts/claude/claude-profile-routing'
-@@ -16,3 +17,10 @@ export function claudeProfileSetupFailed(): AgentSessionPreSpawnError {
-     reason: 'claudeAccountSetupFailed'
-   })
+@@ -18 +19,8 @@ export function claudeProfileSetupFailed(): AgentSessionPreSpawnError {
  }
 +
 +/** A bot's own account cannot launch; it never falls back to another one. */
@@ -933,25 +894,25 @@ index 00000000000..40d70f37066
 +  })
 +}
 diff --git a/src/main/claude-accounts/profiles/routing/claude-profile-router.ts b/src/main/claude-accounts/profiles/routing/claude-profile-router.ts
-index 3f4e7bd1d88..bfc7468b6c9 100644
+index 5801039c609..00c800002c6 100644
 --- a/src/main/claude-accounts/profiles/routing/claude-profile-router.ts
 +++ b/src/main/claude-accounts/profiles/routing/claude-profile-router.ts
-@@ -62,2 +62,4 @@ export type ClaudeProfileRouterSettings = Pick<
+@@ -67,2 +67,4 @@ export type ClaudeProfileRouterSettings = Pick<
  export class ClaudeProfileRouter {
 +  /** Set on a bot's own router (claude-profile-pinned-router). */
 +  readonly pin?: string
    readonly pointerPath: string
-@@ -66,3 +68,3 @@ export class ClaudeProfileRouter {
+@@ -72,3 +74,3 @@ export class ClaudeProfileRouter {
    private env: NodeJS.ProcessEnv
 -  private readonly envReady: Promise<unknown>
 +  readonly envReady: Promise<unknown>
    private envResolved: boolean
-@@ -170,3 +172,3 @@ export class ClaudeProfileRouter {
+@@ -175,3 +177,3 @@ export class ClaudeProfileRouter {
    private writePointer(): boolean {
 -    if (this.args.getSettings().claudeManagedAccounts.length === 0) {
 +    if (this.pin === undefined && this.args.getSettings().claudeManagedAccounts.length === 0) {
        rmSync(this.pointerPath, { force: true })
-@@ -239,3 +241,3 @@ export class ClaudeProfileRouter {
+@@ -250,3 +252,3 @@ export class ClaudeProfileRouter {
  
 -  private describe(accountId: string): ClaudeProfileDescriptor {
 +  describe(accountId: string): ClaudeProfileDescriptor {
@@ -960,170 +921,108 @@ diff --git a/src/main/claude/command-catalog/claude-at-rest-commands.ts b/src/ma
 index 60581f30be9..5ed918131be 100644
 --- a/src/main/claude/command-catalog/claude-at-rest-commands.ts
 +++ b/src/main/claude/command-catalog/claude-at-rest-commands.ts
-@@ -10,6 +10,7 @@ import {
- import type { AgentSessionSlashCommand } from '../../../shared/agent-session/agent-session-wire'
- import { structuredSlashCommands } from '../../../shared/agent-session/view/structured-agent-session-slash-menu'
+@@ -12,2 +12,3 @@ import { structuredSlashCommands } from '../../../shared/agent-session/view/stru
  import type { discoverSkills } from '../../skills/discovery/skill-native-discovery'
 +import { claudeChatPin } from '../../claude-accounts/profiles/routing/claude-account-pins'
  import { scanClaudeCommandFolders } from './claude-command-folder-scan'
- import { supportsClaudeStructuredLocation } from '../structured/launch/claude-structured-location-support'
- import type { ClaudeCommandCatalogProbe } from './claude-command-catalog-probe'
-@@ -27,7 +28,7 @@ const MAX_PROBES_RUNNING = 2
- export type ClaudeAtRestCommandsDeps = {
-   resolveWorkspacePath: (workspaceId: string) => Promise<string>
+@@ -29,3 +30,3 @@ export type ClaudeAtRestCommandsDeps = {
    /** A resting chat's next start follows the selected account, not the one it was created on. */
 -  resolveAccountHome?: () => Promise<AgentSessionAccountHome>
 +  resolveAccountHome?: (record: AgentSessionRecord) => Promise<AgentSessionAccountHome>
    probe?: ClaudeCommandCatalogProbe
-   /** The chat's discovery flags (`claudeDiscoveryArgs`) for the CLI the probe runs. */
-   discovery?: (record: AgentSessionRecord, launch: ClaudeCliLaunch) => Promise<readonly string[]>
-@@ -41,6 +42,7 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
-     const probes = new PrioritySemaphore(MAX_PROBES_RUNNING)
-     super({
+@@ -43,2 +44,3 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
        label: 'claude',
 +      pin: claudeChatPin,
        accepts: (record) =>
-         record.provider === 'claude' &&
-         supportsClaudeStructuredLocation(record.location) &&
 diff --git a/src/main/claude/conversation-naming/claude-naming-invocation.ts b/src/main/claude/conversation-naming/claude-naming-invocation.ts
 index 28599c35a5a..1737f877a3f 100644
 --- a/src/main/claude/conversation-naming/claude-naming-invocation.ts
 +++ b/src/main/claude/conversation-naming/claude-naming-invocation.ts
-@@ -1,6 +1,6 @@
- import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
+@@ -2,3 +2,3 @@ import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle
  import { requireLegacyAgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 -import { getClaudeProfileRouter } from '../../claude-accounts/profiles/routing/claude-profile-installed-router'
 +import { claudeRouterFor } from '../../claude-accounts/profiles/routing/claude-account-pins'
  import { applyClaudeLaunchPreparation } from '../../claude-accounts/runtime-auth/environment'
- import { agentSessionPinnedLaunchDirectory } from '../../runtime/agent-session/records/agent-session-record-launch-directory'
- import type { StructuredAgentLaunchSources } from '../../runtime/agent-session/launch/structured-agent-launch-composition'
-@@ -48,7 +48,7 @@ export function claudeNamingInvocation(
-     const directory = pinned
-       ? Promise.resolve(pinned)
+@@ -50,3 +50,3 @@ export function claudeNamingInvocation(
        : sources.resolveWorkspacePath(record.location.workspaceId)
 -    const router = getClaudeProfileRouter()
 +    const router = claudeRouterFor(record)
      const policy = router?.preparation()
-     const systemHome = router?.systemDefaultHome()
-     const savedHome = requireLegacyAgentSessionAccountHome(record.accountHome).path
 diff --git a/src/main/claude/structured/launch/claude-launch-account.ts b/src/main/claude/structured/launch/claude-launch-account.ts
 index 9d0684ddf36..a3eed1f928c 100644
 --- a/src/main/claude/structured/launch/claude-launch-account.ts
 +++ b/src/main/claude/structured/launch/claude-launch-account.ts
-@@ -22,7 +22,7 @@ export async function followsDesktopClaudeSelection(
- 
- /** The account a launch runs under is the current selection; the receipt records what it used. */
+@@ -24,3 +24,3 @@ export async function followsDesktopClaudeSelection(
  export async function prepareClaudeLaunchAccount(
 -  router: Pick<ClaudeProfileRouter, 'prepareLaunch' | 'systemDefaultHome'> | undefined,
 +  router: Pick<ClaudeProfileRouter, 'prepareLaunch' | 'systemDefaultHome' | 'pin'> | undefined,
    env: Record<string, string>,
-   recordHome: string,
-   followDesktopSelection = false
-@@ -33,7 +33,7 @@ export async function prepareClaudeLaunchAccount(
-   }
-   const preparation = await router.prepareLaunch()
+@@ -35,3 +35,3 @@ export async function prepareClaudeLaunchAccount(
    const home =
 -    preparation.provenance === 'system'
 +    preparation.provenance === 'system' && router.pin === undefined
        ? await resolveStructuredClaudeAccountHomePath({
-           launchEnv: env,
-           wslDistro: null,
-@@ -60,7 +60,7 @@ export async function withClaudeLaunchAccountPin(
- 
- /** The home a launch runs under now: the current selection, not the record's old home. */
+@@ -62,3 +62,3 @@ export async function withClaudeLaunchAccountPin(
  export async function claudeLaunchAccountHome(
 -  router: Pick<ClaudeProfileRouter, 'systemDefaultHome'> | undefined,
 +  router: ClaudeProfileRouter | undefined,
    env: Record<string, string>,
-   recordHome: string,
-   followDesktopSelection: boolean
-@@ -70,6 +70,7 @@ export async function claudeLaunchAccountHome(
-       launchEnv: env,
-       wslDistro: null,
+@@ -72,2 +72,3 @@ export async function claudeLaunchAccountHome(
        purpose: 'identity',
 +      router,
        getClaudeConfigDirectory: () => router.systemDefaultHome()
-     })
-   }
 diff --git a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 index 04379cdb1ed..c8a30d17c38 100644
 --- a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 +++ b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-@@ -7,7 +7,7 @@ import {
- } from './claude-launch-account'
- import { assertStructuredAgentResolutionCurrent } from '../../../native-chat/agent-launch/structured-agent-command-resolution'
+@@ -9,3 +9,3 @@ import { assertStructuredAgentResolutionCurrent } from '../../../native-chat/age
  import { activeProviderContext } from '../../../../shared/agent-session/conversation-context/agent-session-provider-context'
 -import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 +import { claudeRouterFor } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { requireLegacyAgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
- import { keptClaudeAgentAccountHome } from '../../relay/claude-kept-agent-account'
- import { claudeStructuredPermissionOptions } from './claude-structured-permission-options'
-@@ -122,7 +122,7 @@ export function claudeStructuredLaunchPart(
-     const { record } = basis
-     const keptAccountHome = keptClaudeAgentAccountHome(record)
+@@ -124,3 +124,3 @@ export function claudeStructuredLaunchPart(
      const accountHome = keptAccountHome ?? requireLegacyAgentSessionAccountHome(record.accountHome)
 -    const router = getClaudeProfileRouter()
 +    const router = claudeRouterFor(record)
      const active = activeProviderContext(record)
-     const head = active.head?.handle ?? null
-     if (
 diff --git a/src/main/claude/transcripts/claude-conversation-copy.ts b/src/main/claude/transcripts/claude-conversation-copy.ts
 index 9c024a37486..6351fdb58e9 100644
 --- a/src/main/claude/transcripts/claude-conversation-copy.ts
 +++ b/src/main/claude/transcripts/claude-conversation-copy.ts
-@@ -1,6 +1,6 @@
- import { basename, dirname, join } from 'node:path'
+@@ -2,3 +2,3 @@ import { basename, dirname, join } from 'node:path'
  import { requireLegacyAgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 -import { getClaudeProfileRouter } from '../../claude-accounts/profiles/routing/claude-profile-installed-router'
 +import { claudeRouterFor } from '../../claude-accounts/profiles/routing/claude-account-pins'
  import { AgentConversationCopyError } from '../../native-chat/conversation-adoption/agent-conversation-copy-error'
- import type { StructuredAgentSessionAdapter } from '../../native-chat/agent-session-wire/providers/structured-agent-session-adapter'
- import type { StructuredAgentSessionConversationCopyInput } from '../../native-chat/agent-session-wire/providers/structured-agent-session-conversation-copy-input'
-@@ -33,7 +33,7 @@ export async function copyClaudeConversation(
-     ...(input.signal ? [input.signal] : [])
-   ])
+@@ -35,3 +35,3 @@ export async function copyClaudeConversation(
    const recordHome = requireLegacyAgentSessionAccountHome(input.accountHome).path
 -  const router = getClaudeProfileRouter()
 +  const router = claudeRouterFor(input.record)
    // A branch is a new chat: write its fork where its launch will look.
-   const destinationHome = await claudeLaunchAccountHome(
-     router,
 diff --git a/src/main/external-conversations/external-conversation-failure.ts b/src/main/external-conversations/external-conversation-failure.ts
 index 37fc76cb162..d64ac550eaa 100644
 --- a/src/main/external-conversations/external-conversation-failure.ts
 +++ b/src/main/external-conversations/external-conversation-failure.ts
-@@ -32,6 +32,7 @@ const CATEGORY_OF: Partial<Record<AgentSessionFailureKind, ConnectorFailureCateg
-   agentCommandNotRunnable: 'not_set_up',
-   claudeAccountFolderMissing: 'not_set_up',
+@@ -34,2 +34,3 @@ const CATEGORY_OF: Partial<Record<AgentSessionFailureKind, ConnectorFailureCateg
    claudeAccountSetupFailed: 'not_set_up',
 +  claudeBotAccountUnavailable: 'not_set_up',
    launchFolderMissing: 'folder_missing'
- }
- 
 diff --git a/src/main/external-conversations/external-conversation-returned-carry.ts b/src/main/external-conversations/external-conversation-returned-carry.ts
 index 3389dd35b14..1cb09ae6682 100644
 --- a/src/main/external-conversations/external-conversation-returned-carry.ts
 +++ b/src/main/external-conversations/external-conversation-returned-carry.ts
-@@ -31,6 +31,7 @@ const AVAILABILITY_FAILURES: ReadonlySet<AgentSessionFailureKind> = new Set([
-   'agentCommandNotRunnable',
-   'claudeAccountFolderMissing',
+@@ -33,2 +33,3 @@ const AVAILABILITY_FAILURES: ReadonlySet<AgentSessionFailureKind> = new Set([
    'claudeAccountSetupFailed',
 +  'claudeBotAccountUnavailable',
    'claudeBackgroundSessionOwned',
-   'providerStartFailed',
-   'modelUnavailable'
 diff --git a/src/main/ipc/pty/ipc/spawn-preflight.ts b/src/main/ipc/pty/ipc/spawn-preflight.ts
 index f2af2b3cc3c..9840f896b78 100644
 --- a/src/main/ipc/pty/ipc/spawn-preflight.ts
 +++ b/src/main/ipc/pty/ipc/spawn-preflight.ts
-@@ -1,3 +1,4 @@
+@@ -1 +1,2 @@
 +import { pinnedClaudeRouter } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { withClaudeProfileTerminalEnv } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
- import { mintPtySessionId } from '../../../daemon/sessions/pty-session-id'
- import { LocalPtyProvider } from '../../../providers/local-pty/local-pty-provider'
-@@ -120,10 +121,18 @@ export async function preparePtyIpcSpawnPreflight(ctx: PtyIpcSpawnState): Promis
-   ctx.wslHoldReadAnchor = target.wslHoldReadAnchor
-   ctx.codexSelectionTarget = target.codexSelectionTarget
+@@ -122,6 +123,14 @@ export async function preparePtyIpcSpawnPreflight(ctx: PtyIpcSpawnState): Promis
    ctx.spawnTiming.mark('preflight')
 -  args.env = withClaudeProfileTerminalEnv(args.env, ctx.codexSelectionTarget)
 +  // A bot with its own Claude account: its terminals run `claude` on that one or not at all.
@@ -1140,20 +1039,14 @@ index f2af2b3cc3c..9840f896b78 100644
 -      ? await ctx.deps.prepareClaudeAuth(ctx.codexSelectionTarget)
 +      ? await (botRouter?.prepareLaunch() ?? ctx.deps.prepareClaudeAuth(ctx.codexSelectionTarget))
        : null
-   ctx.spawnTiming.mark('auth')
- }
 diff --git a/src/main/ipc/pty/runtime/spawn-preflight.ts b/src/main/ipc/pty/runtime/spawn-preflight.ts
 index c47a91c1ea9..36479050bf5 100644
 --- a/src/main/ipc/pty/runtime/spawn-preflight.ts
 +++ b/src/main/ipc/pty/runtime/spawn-preflight.ts
-@@ -1,3 +1,4 @@
+@@ -1 +1,2 @@
 +import { pinnedClaudeRouter } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { withClaudeProfileTerminalEnv } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
- import type { PtySpawnResult } from '../../../providers/pty/spawn-result'
- import { LocalPtyProvider } from '../../../providers/local-pty/local-pty-provider'
-@@ -108,10 +109,18 @@ export async function prepareRuntimePtySpawn(
-   ctx.gitBashAvailable = target.gitBashAvailable
-   ctx.wslHoldReadAnchor = target.wslHoldReadAnchor
+@@ -110,6 +111,14 @@ export async function prepareRuntimePtySpawn(
    ctx.codexSelectionTarget = target.codexSelectionTarget
 -  args.env = withClaudeProfileTerminalEnv(args.env, ctx.codexSelectionTarget)
 +  // A bot with its own Claude account: its terminals run `claude` on that one or not at all.
@@ -1170,161 +1063,105 @@ index c47a91c1ea9..36479050bf5 100644
 -      ? await ctx.deps.prepareClaudeAuth(ctx.codexSelectionTarget)
 +      ? await (botRouter?.prepareLaunch() ?? ctx.deps.prepareClaudeAuth(ctx.codexSelectionTarget))
        : null
- 
-   ctx.shouldPersistHostSessionBinding = args.persistHostSessionBinding === true
 diff --git a/src/main/native-chat/agent-session-wire/options/at-rest-command-catalog.ts b/src/main/native-chat/agent-session-wire/options/at-rest-command-catalog.ts
 index fc5bd6c0c8e..2ecfdf60a86 100644
 --- a/src/main/native-chat/agent-session-wire/options/at-rest-command-catalog.ts
 +++ b/src/main/native-chat/agent-session-wire/options/at-rest-command-catalog.ts
-@@ -154,7 +154,7 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
-     return JSON.stringify([
-       record.provider,
+@@ -156,3 +156,3 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
        // A selected account changes through retireContext, not per chat.
 -      this.source.resolveAccountHome ? null : record.accountHome,
 +      this.source.resolveAccountHome ? (this.source.pin?.(record) ?? null) : record.accountHome,
        record.location.workspaceId,
-       agentSessionPinnedLaunchDirectory(record)
-     ])
-@@ -248,8 +248,8 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
-         }
-         throw error
+@@ -250,4 +250,4 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
        })
 -      const accountHome =
 -        (await wait(Promise.resolve(this.source.resolveAccountHome?.()))) ?? record.accountHome
 +      const next = await wait(Promise.resolve(this.source.resolveAccountHome?.(record)))
 +      const accountHome = next ?? record.accountHome
        const chat = { ...record, accountHome }
-       attempt.signal.throwIfAborted()
-       if (!directory?.isDirectory()) {
 diff --git a/src/main/native-chat/agent-session-wire/options/at-rest-command-source.ts b/src/main/native-chat/agent-session-wire/options/at-rest-command-source.ts
 index bff707414ae..7ca93b7c926 100644
 --- a/src/main/native-chat/agent-session-wire/options/at-rest-command-source.ts
 +++ b/src/main/native-chat/agent-session-wire/options/at-rest-command-source.ts
-@@ -34,7 +34,9 @@ export type AtRestCommandSource = {
-   missingWorkspaceIsFailure?: boolean
-   resolveWorkspacePath: (workspaceId: string) => Promise<string>
+@@ -36,3 +36,5 @@ export type AtRestCommandSource = {
    /** The account a start uses now, read at scan time; absent scans the chat's saved account. */
 -  resolveAccountHome?: () => Promise<AgentSessionAccountHome>
 +  resolveAccountHome?: (record: AgentSessionRecord) => Promise<AgentSessionAccountHome>
 +  /** An account of the chat's own, which keeps its answer apart from its folder's other chats. */
 +  pin?: (record: AgentSessionRecord) => string | undefined
    label: string
-   now?: () => number
-   dispose?: () => void
 diff --git a/src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter-errors.ts b/src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter-errors.ts
 index fd95187adfd..b278eb0e7c4 100644
 --- a/src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter-errors.ts
 +++ b/src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter-errors.ts
-@@ -44,6 +44,7 @@ export type AgentSessionPreSpawnReason = Extract<
-   | 'historyInOtherAccount'
-   | 'claudeAccountFolderMissing'
+@@ -46,2 +46,3 @@ export type AgentSessionPreSpawnReason = Extract<
    | 'claudeAccountSetupFailed'
 +  | 'claudeBotAccountUnavailable'
    | 'codexSystemHomeMissing'
-   | 'agentCommandNotRunnable'
-   | 'cliMissing'
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 index ff7e1a747f4..2205f8f40b5 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-@@ -1,3 +1,4 @@
+@@ -1 +1,2 @@
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { isDeepStrictEqual } from 'node:util'
- import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
- import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
-@@ -97,6 +98,7 @@ export function createAccountSwitchController(
-         !verdicts.cancelling(id, cut) &&
-         (acquireCommit?.provider !== record.provider || !acquireCommit.signal?.aborted) &&
+@@ -99,2 +100,3 @@ export function createAccountSwitchController(
          live !== null &&
 +        claudeChatPin(live) === undefined &&
          live.provider === record.provider &&
-         live.location.executionHostId === record.location.executionHostId &&
-         live.location.workspaceId === record.location.workspaceId &&
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
 index d3f38b046fe..f7a32bb1ae2 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
-@@ -8,6 +8,7 @@ import {
-   isUsageLimitChatOpen
- } from './structured-agent-session-usage-limit-disposition'
+@@ -10,2 +10,3 @@ import {
  import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-relaunch'
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { automaticSwitchCutIdentity } from '../../../providers/accounts/automatic-account-switch'
- import { buildOnwardSwitchCut } from '../../../providers/accounts/automatic-switch-onward-cuts'
- import type {
-@@ -37,7 +38,9 @@ export function eligibleAccountSwitchCut(
-     !record ||
-     (record.provider === 'antigravity' && cut.chain !== 0) ||
+@@ -39,3 +40,5 @@ export function eligibleAccountSwitchCut(
      record.location.executionHostId !== store.hostId ||
 -    record.location.wslDistro !== null
 +    record.location.wslDistro !== null ||
 +    // Its bot's own account: the host's selection never moves for it.
 +    claudeChatPin(record) !== undefined
    ) {
-     return null
-   }
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
 index 99f28bfbf59..8ff5b94fcef 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
-@@ -21,6 +21,7 @@ import {
- import {
-   sameAccountHome,
+@@ -23,2 +23,3 @@ import {
    UsageLimitRelaunchedCuts,
 +  usageLimitAccountWitness,
    usageLimitCutLaunch,
-   usageLimitAttributionBindingHolds,
-   type UsageLimitAttributionBinding
-@@ -95,7 +96,7 @@ export class UsageLimitAccountHolds {
-     )
-     const auto = host.usageLimitAutoContinue
+@@ -97,3 +98,3 @@ export class UsageLimitAccountHolds {
      const binding = {
 -      witness: record ? auto?.accountWitness?.(record.provider) : undefined,
 +      witness: record ? usageLimitAccountWitness(host, record) : undefined,
        launchFence: record?.launchedAccount?.fence,
-       runtimeFence: record?.lease?.runtimeFence
-     }
-@@ -118,7 +119,7 @@ export class UsageLimitAccountHolds {
-     try {
-       // WSL readings never reach this host, so a WSL launch keeps the cut's own reset.
+@@ -120,3 +121,3 @@ export class UsageLimitAccountHolds {
        if (record && record.location.wslDistro === null) {
 -        // Off WSL a launch home follows only the provider's selection, never the chat.
 +        // Off WSL a launch home follows the provider's selection or the bot's account (both witnessed).
          const target = JSON.stringify([binding.witness, record.provider])
-         const launch =
-           this.launchHomes.get(target) ??
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
 index e7a1c4626ea..f71590188ae 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
-@@ -1,3 +1,4 @@
+@@ -1 +1,2 @@
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import type {
-   HostUsageLimitCut,
-   MigratedUsageLimitCutRead,
-@@ -175,6 +176,7 @@ export function resolvePublishedUsageLimitState(args: {
-     canSwitch &&
-     !hold.unknownReset &&
+@@ -177,2 +178,3 @@ export function resolvePublishedUsageLimitState(args: {
      args.record?.location.wslDistro === null &&
 +    claudeChatPin(args.record) === undefined &&
      args.now !== undefined
-       ? args.auto?.earliestSwitchResetAt?.(args.record, args.now, cut.turnEndedAt)
-       : undefined
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-relaunch.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-relaunch.ts
 index c62eff27536..d6588bb19e8 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-relaunch.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-relaunch.ts
-@@ -14,6 +14,7 @@ import { normalizeRuntimePathForComparison } from '../../../../shared/file-acces
- import type { StructuredAgentSessionHostDeps } from '../host/structured-agent-session-host-types'
- import type { AgentSessionRecordStore } from '../../../runtime/agent-session/records/agent-session-record-store'
+@@ -16,2 +16,3 @@ import type { AgentSessionRecordStore } from '../../../runtime/agent-session/rec
  import type { UsageLimitAccountScope } from './structured-agent-session-usage-limit-account-types'
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { switchFreeIdentity, type SwitchReset } from './structured-agent-session-usage-limit-chain'
- import type { NativeChatUsageLimitCut } from '../../../../shared/native-chat/transcript/continuation/native-chat-usage-limit-cut'
- 
-@@ -73,6 +74,16 @@ type AttributionHost = Pick<StructuredAgentSessionHostDeps, 'usageLimitAutoConti
-   store: Pick<AgentSessionRecordStore, 'getRecord'>
- }
+@@ -75,2 +76,12 @@ type AttributionHost = Pick<StructuredAgentSessionHostDeps, 'usageLimitAutoConti
  
 +/** The witness of what decides a chat's account: the host's sources and its bot's own account. */
 +export function usageLimitAccountWitness(
@@ -1337,64 +1174,42 @@ index c62eff27536..d6588bb19e8 100644
 +}
 +
  export function usageLimitAttributionBindingHolds(
-   id: string,
-   host: AttributionHost,
-@@ -82,7 +93,7 @@ export function usageLimitAttributionBindingHolds(
-   return (
-     binding !== undefined &&
+@@ -84,3 +95,3 @@ export function usageLimitAttributionBindingHolds(
      record !== null &&
 -    host.usageLimitAutoContinue?.accountWitness?.(record.provider) === binding.witness &&
 +    usageLimitAccountWitness(host, record) === binding.witness &&
      record.lease?.runtimeFence === binding.runtimeFence &&
-     record.launchedAccount?.fence === binding.launchFence
-   )
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
 index e8501975e9d..5fe28f11187 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
-@@ -1,3 +1,4 @@
+@@ -1 +1,2 @@
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import {
-   cutRefForMovedCheck,
-   followMove
-@@ -76,7 +77,8 @@ export async function updateUsageLimitCancel(args: {
-     }
-     await write(input.sessionId, { turnItemId: input.turnItemId, resetsAt: input.resetsAt })
+@@ -78,3 +79,4 @@ export async function updateUsageLimitCancel(args: {
      if (allowSwitch) {
 -      const provider = deps.host.store.getRecord(input.sessionId)?.provider
 +      const record = deps.host.store.getRecord(input.sessionId)
 +      const provider = claudeChatPin(record) === undefined ? record?.provider : undefined
        deps.host.usageLimitAutoContinue?.allowSwitchForCut?.(provider, cut.turnEndedAt)
-     }
-     deps.publish(input.sessionId)
 diff --git a/src/main/native-chat/agent-session-wire/startup/structured-agent-session-failure-text.ts b/src/main/native-chat/agent-session-wire/startup/structured-agent-session-failure-text.ts
 index 139fc9a6cd1..e69aae4c2c8 100644
 --- a/src/main/native-chat/agent-session-wire/startup/structured-agent-session-failure-text.ts
 +++ b/src/main/native-chat/agent-session-wire/startup/structured-agent-session-failure-text.ts
-@@ -48,6 +48,7 @@ const TYPED_START_REFUSALS = [
-   'historyInOtherAccount',
-   'claudeAccountFolderMissing',
+@@ -50,2 +50,3 @@ const TYPED_START_REFUSALS = [
    'claudeAccountSetupFailed',
 +  'claudeBotAccountUnavailable',
    'codexSystemHomeMissing',
-   'agentCommandNotRunnable',
-   'runtimeNotInstalled',
 diff --git a/src/main/providers/accounts/automatic-switch-onward.ts b/src/main/providers/accounts/automatic-switch-onward.ts
 index 70007863564..31815d6b018 100644
 --- a/src/main/providers/accounts/automatic-switch-onward.ts
 +++ b/src/main/providers/accounts/automatic-switch-onward.ts
-@@ -20,6 +20,8 @@ import {
-   type HostUsageLimitCut
- } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-chain'
+@@ -22,2 +22,4 @@ import {
  import { usageLimitCutLaunch } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-relaunch'
 +import { CLAUDE_SYSTEM_SIGN_IN } from '../../../shared/bots/bot-claude-account'
 +import { claudeChatPin } from '../../claude-accounts/profiles/routing/claude-account-pins'
  import { hostSelectionId } from './host-account-mutation-queue'
- import type { AccountSwitchSettings } from './automatic-switch-reason'
- import type {
-@@ -180,7 +182,10 @@ export function onwardAdapterMethods(
-         authAt: (rawId ? AGY_HOST_SELECTION.updatedAt(rawId) : undefined) ?? 0
-       }
+@@ -182,3 +184,6 @@ export function onwardAdapterMethods(
      }
 -    const id = hostSelectionId(provider, s)
 +    // Judged by the host selection, a signed-out bot account would restart without end.
@@ -1402,93 +1217,61 @@ index 70007863564..31815d6b018 100644
 +    const id =
 +      pin === undefined ? hostSelectionId(provider, s) : pin === CLAUDE_SYSTEM_SIGN_IN ? null : pin
      const accounts = provider === 'claude' ? s.claudeManagedAccounts : s.codexManagedAccounts
-     return {
-       id,
 diff --git a/src/main/runtime/agent-session/environment/structured-agent-account-home.ts b/src/main/runtime/agent-session/environment/structured-agent-account-home.ts
 index 6b365ba06e7..afba1528527 100644
 --- a/src/main/runtime/agent-session/environment/structured-agent-account-home.ts
 +++ b/src/main/runtime/agent-session/environment/structured-agent-account-home.ts
-@@ -19,6 +19,8 @@ export type StructuredClaudeAccountHomeDeps = {
-   wslDistro: string | null
-   /** `identity` names the selected account before its folder exists; the default checks availability. */
+@@ -21,2 +21,4 @@ export type StructuredClaudeAccountHomeDeps = {
    purpose?: 'identity'
 +  /** The chat's router (`claudeRouterFor`); absent reads the host selection. */
 +  router?: ReturnType<typeof getClaudeProfileRouter>
    getClaudeConfigDirectory: (
-     target: { runtime: 'host' } | { runtime: 'wsl'; wslDistro: string }
-   ) => string | null | undefined
-@@ -28,13 +30,17 @@ export async function resolveStructuredClaudeAccountHomePath(
-   deps: StructuredClaudeAccountHomeDeps
- ): Promise<string> {
+@@ -30,3 +32,3 @@ export async function resolveStructuredClaudeAccountHomePath(
    // Why only an account: System default keeps the launch-env and configured homes below.
 -  const router = deps.wslDistro ? undefined : getClaudeProfileRouter()
 +  const router = deps.wslDistro ? undefined : (deps.router ?? getClaudeProfileRouter())
    const accountHome = router
-     ? await claudeRoutedHomeAsync(router, deps.purpose === 'identity' ? 'identity' : 'checked')
-     : null
-   if (accountHome) {
-     return accountHome
+@@ -37,2 +39,6 @@ export async function resolveStructuredClaudeAccountHomePath(
    }
 +  if (router?.pin !== undefined) {
 +    // An env override may name another account's folder.
 +    return router.systemDefaultHome()
 +  }
    return (
-     deps.launchEnv.CLAUDE_CONFIG_DIR?.trim() ||
-     deps
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts b/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
 index 4d1eebf7506..a94e6b979e6 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
-@@ -17,6 +17,7 @@ import { isNativeLocalLocation as supportsCodexStructuredLocation } from '../../
- import { supportsClaudeStructuredLocation } from '../../../claude/structured/launch/claude-structured-location-support'
- import { supportsAcpStructuredLocation } from '../../../acp/session/acp-structured-location-support'
+@@ -19,2 +19,3 @@ import { supportsAcpStructuredLocation } from '../../../acp/session/acp-structur
  import { PI_RPC_RUNTIME_METADATA } from '../../../pi/rpc-runtime-metadata'
 +import { claudeRouterFor } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
- import {
-   resolveStructuredClaudeAccountHomePath,
-@@ -210,13 +211,14 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
-       supportsLocation: supportsClaudeStructuredLocation,
-       // Without a router a launch keeps the record's home (resolveClaudeStructuredLaunchHome).
+@@ -212,3 +213,3 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
        launchFollowsSelection: () => getClaudeProfileRouter() !== undefined,
 -      resolveAccountHome: async ({ launchEnv, location, purpose }, services) =>
 +      resolveAccountHome: async ({ launchEnv, location, purpose, sessionId }, services) =>
          agentSessionAccountHome(
-           CLAUDE_STRUCTURED_AGENT,
-           await resolveStructuredClaudeAccountHomePath({
-             launchEnv,
-             wslDistro: location?.wslDistro ?? null,
+@@ -219,2 +220,3 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
              ...(purpose === 'launch' || purpose === 'identity' ? { purpose: 'identity' } : {}),
 +            ...(location ? { router: claudeRouterFor({ location, sessionId }) } : {}),
              getClaudeConfigDirectory: services.getClaudeConfigDirectory
-           })
-         )
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-runtime-registration-types.ts b/src/main/runtime/agent-session/installation/structured-agent-runtime-registration-types.ts
 index 1e96366dd45..3ed97095464 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-runtime-registration-types.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-runtime-registration-types.ts
-@@ -48,6 +48,8 @@ export type StructuredAgentAccountHomeRequest = {
-   launchEnv: NodeJS.ProcessEnv
-   /** Where the chat runs; null for a read with no workspace (the model catalog). */
+@@ -50,2 +50,4 @@ export type StructuredAgentAccountHomeRequest = {
    location: AgentSessionExecutionLocation | null
 +  /** The chat, when it is one: a bot's chat or worker can have an account of its own. */
 +  sessionId?: string
    /** A `read` has no side effects: it syncs no home, starts no bridge, clears no selection.
-    *  `identity` is a read that names the selected account before its folder exists. `catalog`
-    *  is a read of the account a new chat would launch on, so its models match that chat's. */
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-runtime-registrations.ts b/src/main/runtime/agent-session/installation/structured-agent-runtime-registrations.ts
 index 31323f1c6c4..c147e10c711 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-runtime-registrations.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-runtime-registrations.ts
-@@ -1,3 +1,4 @@
+@@ -1 +1,2 @@
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { registerAcpRelayAgent } from '../../../acp/process/acp-relay-work-markers'
- import { withSupportedCodexCli } from '../../../codex/structured/launch/codex-cli-installation-error'
- import { codexStructuredLaunchPart } from '../../../codex/structured/launch/codex-structured-launch-resolution'
-@@ -152,7 +153,14 @@ function createClaudeAdapter(
-       deps.resolveClaudeCommand
-     ),
+@@ -154,3 +155,10 @@ function createClaudeAdapter(
      resolveWorkspacePath: deps.resolveWorkspacePath,
 -    ...(resolveAccountHome ? { resolveAccountHome: () => resolveAccountHome('claude') } : {}),
 +    ...(resolveAccountHome
@@ -1500,83 +1283,55 @@ index 31323f1c6c4..c147e10c711 100644
 +        }
 +      : {}),
      resolveLaunch: composeStructuredLaunch(
-       CLAUDE_STRUCTURED_AGENT,
-       structuredAgentLaunchSources(context),
 diff --git a/src/main/runtime/agent-session/lifecycle/structured-session-recovery-options.ts b/src/main/runtime/agent-session/lifecycle/structured-session-recovery-options.ts
 index ebac24ad083..592dce7eea3 100644
 --- a/src/main/runtime/agent-session/lifecycle/structured-session-recovery-options.ts
 +++ b/src/main/runtime/agent-session/lifecycle/structured-session-recovery-options.ts
-@@ -2,6 +2,7 @@ import { realpath, stat } from 'node:fs/promises'
- import { isAbsolute, join } from 'node:path'
- import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+@@ -4,2 +4,3 @@ import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecy
  import { agentSessionProviderHandleChainHead } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
- import { findCodexThreadRollout } from '../../../codex/history/rollouts/codex-store-rollout'
- import { agentSessionPinnedLaunchDirectory } from '../records/agent-session-record-launch-directory'
-@@ -120,6 +121,7 @@ export async function structuredSessionRecoveryOptions(
-     if (
-       router &&
+@@ -122,2 +123,3 @@ export async function structuredSessionRecoveryOptions(
        record.provider === 'claude' &&
 +      claudeChatPin(record) === undefined &&
        record.location.wslDistro === null &&
-       metadata.launchFollowsSelection?.()
-     ) {
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-agent-launch.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-agent-launch.ts
 index a54d706a365..11f3b92774b 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-agent-launch.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-agent-launch.ts
-@@ -3,7 +3,7 @@ import { requireLegacyAgentSessionAccountHome } from '../../../../shared/agent-s
- import { resolveTuiAgentLaunchEnv } from '../../../../shared/agent-launch/choices/tui-agent-launch-defaults'
- import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
+@@ -5,3 +5,3 @@ import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/env
  import { acpLaunchSpecFor } from '../../../acp/launch/acp-launch-registry'
 -import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 +import { claudeRouterFor } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import {
-   claudeConfigDirEnvPatch,
-   withoutInheritedClaudeConfigDir
-@@ -36,7 +36,7 @@ export async function chatNamingAgentTarget(
-       resolveTuiAgentLaunchEnv('claude', settings),
-       process.platform
+@@ -38,3 +38,3 @@ export async function chatNamingAgentTarget(
      )
 -    const path = await resolveClaudeStructuredLaunchHome(getClaudeProfileRouter(), env, home.path)
 +    const path = await resolveClaudeStructuredLaunchHome(claudeRouterFor(record), env, home.path)
      const patch = claudeConfigDirEnvPatch(path, { env })
-     return { kind: 'local', cwd, env: { CLAUDE_CONFIG_DIR: undefined, ...env, ...patch } }
-   }
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 index 0fec3427faa..a6df5954cd8 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-@@ -9,6 +9,7 @@ import {
-   renderConversationNamePrompt,
-   sanitizeGeneratedConversationName
+@@ -11,2 +11,3 @@ import {
  } from '../../../../shared/source-control/ai/generation/conversation-name-generation'
 +import { withBotClaudeAccount } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { chatNamingAgentTarget } from './structured-chat-naming-agent-launch'
- import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
- import type { AgentLaunchProfileSettings } from '../../../../shared/agent-launch/choices/tui-agent-launch-defaults'
-@@ -168,7 +169,8 @@ export function structuredChatNamingDeps(
-             settings.params.agentId,
-             // WSL sessions returned above; a host session names on the host, with the host account.
+@@ -170,3 +171,4 @@ export function structuredChatNamingDeps(
              {
 -              getAgentEnvResolvers: runtime.getAgentEnvResolvers,
 +              getAgentEnvResolvers: () =>
 +                withBotClaudeAccount(runtime.getAgentEnvResolvers(), record),
                getGenerationRuntime: () => ({ kind: 'host' })
-             }
-           )
 diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
 index b4f72f0c3ce..6858bb692f9 100644
 --- a/src/main/runtime/orca-runtime-bot-session-host.ts
 +++ b/src/main/runtime/orca-runtime-bot-session-host.ts
-@@ -28,9 +28,17 @@ import {
- import type { BotWorkspacePlace } from '../../shared/bots/bot-spawned-agent-mute'
- import { listeningClients } from './orchestration/federation/client-asks/client-ask-listeners'
+@@ -30,2 +30,3 @@ import { listeningClients } from './orchestration/federation/client-asks/client-
  import { OrcaRuntimeWithBots } from './orca-runtime-bots'
 +import { BotClaudeAccounts } from '../bots/bot-claude-account'
  
- /** The bot side of the structured chat host and phone attention, layered on the bots it reads. */
+@@ -33,2 +34,9 @@ import { OrcaRuntimeWithBots } from './orca-runtime-bots'
  export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots {
 +  readonly botClaudeAccounts = new BotClaudeAccounts(
 +    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this abstract base is only ever instantiated as OrcaRuntimeService.
@@ -1586,15 +1341,11 @@ index b4f72f0c3ce..6858bb692f9 100644
 +  )
 +
    protected abstract scrubBotToolSecrets(bot: WiredBot, agent?: BotAgent): Promise<void>
- 
-   protected abstract readonly restoredMailRedrive: RestoredMailRedrive
 diff --git a/src/main/runtime/orchestration/legacy-remote-home/federated-worker-start.ts b/src/main/runtime/orchestration/legacy-remote-home/federated-worker-start.ts
 index 58084b6e1d4..71c65736aa6 100644
 --- a/src/main/runtime/orchestration/legacy-remote-home/federated-worker-start.ts
 +++ b/src/main/runtime/orchestration/legacy-remote-home/federated-worker-start.ts
-@@ -19,7 +19,10 @@ import {
- import { callRemoteStartWithRetryLaunchFallback } from '../../rpc/methods/orchestration/worker/start/worker-retry-launch-defaults'
- import { validateFederatedWorkerStartPlacement } from '../../rpc/methods/orchestration/worker/start/launch/worker-start-validation'
+@@ -21,3 +21,6 @@ import { validateFederatedWorkerStartPlacement } from '../../rpc/methods/orchest
  import { resolveFederatedWorkerStartBudgets } from '../../rpc/methods/orchestration/worker/start/launch/worker-start-budgets'
 -import { startingDispatchCreator } from '../../rpc/methods/orchestration/runs/dispatch-creator'
 +import {
@@ -1602,26 +1353,18 @@ index 58084b6e1d4..71c65736aa6 100644
 +  startingDispatchCreator
 +} from '../../rpc/methods/orchestration/runs/dispatch-creator'
  import {
-   isReadyRemoteFederatedWorkerStartReceipt,
-   parseRemoteFederatedWorkerStartReceipt
-@@ -57,6 +60,10 @@ export async function startFederatedWorker(args: FederatedWorkerStartRequest): P
-       'Remote worker-start requires a durable retry request.'
-     )
+@@ -59,2 +62,6 @@ export async function startFederatedWorker(args: FederatedWorkerStartRequest): P
    }
 +  if (!params.terminal) {
 +    const creator = resolveDispatchCreator(runtime, params.from, args.callerSession)
 +    runtime.botClaudeAccounts.refuseRemoteWorker(creator, params.agent)
 +  }
    const worktree = params.worktree ?? 'current'
-   if (worktree === 'current') {
-     throw new OrchestrationError(
 diff --git a/src/main/runtime/rpc/methods/bots-update.ts b/src/main/runtime/rpc/methods/bots-update.ts
 index e62e9a9c64d..7efb27c4ca1 100644
 --- a/src/main/runtime/rpc/methods/bots-update.ts
 +++ b/src/main/runtime/rpc/methods/bots-update.ts
-@@ -24,6 +24,26 @@ import { sameBotAgentSetup } from '../../../../shared/bots/bot-agent-setup'
- import type { Bot } from '../../../../shared/bot-types'
- import { BOT_TELEGRAM_OFF } from '../../../../shared/connector-bot-telegram-contract'
+@@ -26,2 +26,22 @@ import { BOT_TELEGRAM_OFF } from '../../../../shared/connector-bot-telegram-cont
  import { telegramConnectorOn } from '../../../telegram/telegram-switch'
 +import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 +import { assertClaudePinUsable } from '../../../claude-accounts/profiles/routing/claude-profile-pinned-router'
@@ -1644,11 +1387,7 @@ index e62e9a9c64d..7efb27c4ca1 100644
 +  }
 +}
  
- export async function updateBot(params: BotUpdateParams, context: RpcContext) {
-   const u = params.updates
-@@ -69,6 +89,14 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
-       'Only the owner can change connector bindings through bots.update.'
-     )
+@@ -71,2 +91,10 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
    }
 +  if (u.claudeAccountId !== undefined) {
 +    if (isTeammate) {
@@ -1659,22 +1398,20 @@ index e62e9a9c64d..7efb27c4ca1 100644
 +    await assertBotClaudeAccount(u.claudeAccountId)
 +  }
    const hasSetupMutation =
-     u.setupEdit !== undefined || u.agent !== undefined || u.launch !== undefined
-   const preparedSetup = hasSetupMutation
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index c395cc0b32c..a25f5fcb8af 100644
+index cb0e9a5cfd5..02499a65109 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -2,2 +2,3 @@ import { SHARE_BY_BOT, SHARE_SCOPED } from '../../../../shared/bots/bot-share-rp
  import type { BotRosterEntry } from '../../../../shared/bot-roster'
 +import { botClaudeAccountFields } from '../../../../shared/bots/bot-claude-account'
  import { yieldToEventLoop } from '../../../../shared/concurrency/event-loop-yield'
-@@ -99,2 +100,4 @@ export const BOT_METHODS = [
+@@ -100,2 +101,4 @@ export const BOT_METHODS = [
        const own: BotRosterEntry[] = []
 +      const store = runtime.peekStore()
 +      const claudeAccounts = botClaudeAccountFields(store?.getBots?.() ?? [], store?.getSettings())
        for (const rosterEntry of roster) {
-@@ -111,3 +114,7 @@ export const BOT_METHODS = [
+@@ -112,3 +115,7 @@ export const BOT_METHODS = [
          }
 -        const entry = chats ? { ...rosterEntry, chats } : rosterEntry
 +        const entry = {
@@ -1687,112 +1424,76 @@ diff --git a/src/main/runtime/rpc/methods/orchestration/structured-workers/orche
 index b5af82a509d..66692ab9bdf 100644
 --- a/src/main/runtime/rpc/methods/orchestration/structured-workers/orchestration-structured-worker-session.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/structured-workers/orchestration-structured-worker-session.ts
-@@ -128,7 +128,7 @@ async function stampWorkerChat(
- ): Promise<void> {
-   const dispatch = runtime.getOrchestrationDb().getDispatchContextById(dispatchId)
+@@ -130,3 +130,3 @@ async function stampWorkerChat(
    if (dispatch) {
 -    await runtime.ensureStructuredAgentSessionHost()
 +    await runtime.botClaudeAccounts.noteWorkerStarted(sessionId, dispatchId)
      stampWorkerChatActsFor(runtime, worktreeId, sessionId, dispatch.starter_person ?? 'owner')
-   }
- }
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-start-agent-placement.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-start-agent-placement.ts
 index 53b6780c6b0..58c92e13e33 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-start-agent-placement.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-start-agent-placement.ts
-@@ -104,6 +104,9 @@ export async function placeWorkerAgent(
-       setupReceipt: EXISTING_WORKTREE_SETUP
-     }
+@@ -106,2 +106,5 @@ export async function placeWorkerAgent(
    }
 +  if (args.mode.mode === 'terminal' || args.followUp?.reopensTerminal) {
 +    args.runtime.botClaudeAccounts.refuseTerminalWorker(args.dispatchId, args.agent)
 +  }
    const reopened =
-     existing && (await args.followUp?.reopen?.(args.dispatchId, args.launch.preferences))
-   if (existing && reopened) {
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-surface-factory.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-surface-factory.ts
 index 3108688f167..3cde4188e8e 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-surface-factory.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-surface-factory.ts
-@@ -65,6 +65,7 @@ export function workerSurfaceFactory(
-       }
-     },
+@@ -67,2 +67,3 @@ export function workerSurfaceFactory(
      createTerminalAgent: async ({ worktreeId }) => {
 +      args.runtime.botClaudeAccounts.refuseTerminalWorker(args.dispatchId, agent)
        recordSurfaceStage(worktreeId)
-       const dispatch = args.db.getDispatchContextById(args.dispatchId)
-       const terminal = await createExistingWorktreeWorkerTerminal({
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/catalog/claude-session-account-usage.ts b/src/main/runtime/rpc/methods/structured-sessions/catalog/claude-session-account-usage.ts
-index 9625c846668..0b098cbcd04 100644
+index 669f3593bb0..37318ae49aa 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/catalog/claude-session-account-usage.ts
 +++ b/src/main/runtime/rpc/methods/structured-sessions/catalog/claude-session-account-usage.ts
-@@ -5,7 +5,7 @@ import { requireLegacyAgentSessionAccountHome } from '../../../../../../shared/a
- import { getObservedAccountUsage } from '../../../../../../shared/agent-usage/rate-limits/account-usage-observations'
- import { normalizeRuntimePathForLocalPlatform } from '../../../../../../shared/file-access/cross-platform-path'
+@@ -7,3 +7,3 @@ import { normalizeRuntimePathForLocalPlatform } from '../../../../../../shared/f
  import { nativeChatShellEnvironmentPolicy } from '../../../../../../shared/native-chat/settings/native-chat-shell-environment'
 -import { getClaudeProfileRouter } from '../../../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 +import { claudeRouterFor } from '../../../../../claude-accounts/profiles/routing/claude-account-pins'
  import {
-   claudeStateFileAsync,
-   readClaudeFolderLoginAsync
-@@ -50,7 +50,7 @@ export const readClaudeAccountUsage: SessionAccountUsageReader = async ({
-     structuredAgentSettingsEnv('claude', settings),
-     process.platform
+@@ -52,3 +52,3 @@ export const readClaudeAccountUsage: SessionAccountUsageReader = async ({
    )
 -  const router = getClaudeProfileRouter()
 +  const router = claudeRouterFor(record)
    if (!router) {
-     const home = requireLegacyAgentSessionAccountHome(record.accountHome).path
-     const guestEnv = withClaudeConfigDirEnv(env, home)
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create.ts b/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create.ts
 index bb6aa34d69c..f5f5b569a99 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create.ts
 +++ b/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create.ts
-@@ -1,3 +1,4 @@
+@@ -1 +1,2 @@
 +import { noteClaudeChatStarted } from '../../../../../claude-accounts/profiles/routing/claude-account-pins'
  import { computeAgentSessionPayloadFingerprint } from '../../../../../../shared/agent-session/lifecycle/operations/agent-session-mutation-envelope'
- import type { NewChatTabPerson } from '../../../../../bots/team-share/teammate-rules'
- import { withCreateTabPerson, type ChatAuthor } from './structured-agent-session-create-tab-person'
-@@ -94,6 +95,7 @@ export async function prepareStructuredAgentSessionCreateForWorktree(args: {
-       : undefined)
-   // Adoption replay may need the record loaded from disk before source discovery can be skipped.
+@@ -96,2 +97,3 @@ export async function prepareStructuredAgentSessionCreateForWorktree(args: {
    let host = args.resumeFrom || args.forkFrom ? await args.ensureHost() : null
 +  noteClaudeChatStarted(args.envelope.sessionId)
    const resolved = await args.runtime.resolveStructuredAgentSessionCreateIntent({
-     seedSource: args.seedSource,
-     envelope: args.envelope,
 diff --git a/src/main/runtime/session-lifecycle/projection/claude-running-pane-account-move.ts b/src/main/runtime/session-lifecycle/projection/claude-running-pane-account-move.ts
 index cf621d7b18d..48761feef70 100644
 --- a/src/main/runtime/session-lifecycle/projection/claude-running-pane-account-move.ts
 +++ b/src/main/runtime/session-lifecycle/projection/claude-running-pane-account-move.ts
-@@ -1,3 +1,4 @@
+@@ -1 +1,2 @@
 +import { hasClaudePin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { OrcaRuntimeWithRestartAgentPaneInPlace } from './restart-agent-pane-in-place'
- import { HEADLESS_RUNTIME_WINDOW_ID } from '../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
- import { isRemoteRuntimePtyId } from '../../../../shared/remote-runtime/remote-runtime-pty-id'
-@@ -202,7 +203,8 @@ export abstract class OrcaRuntimeWithClaudeRunningPaneAccountMove extends OrcaRu
-   }
- 
+@@ -204,3 +205,4 @@ export abstract class OrcaRuntimeWithClaudeRunningPaneAccountMove extends OrcaRu
    protected claudePaneOf(pty: RuntimePtyWorktreeRecord): ClaudePane | null {
 -    const recorded = this.paneOfPty(pty).paneKey
 +    // A switch of the host's account never restarts a pane on its bot's own.
 +    const recorded = hasClaudePin(pty.worktreeId) ? null : this.paneOfPty(pty).paneKey
      // SSH relay, other servers' and WSL terminals keep their own logins.
-     if (pty.connectionId !== null || isRemoteRuntimePtyId(pty.ptyId) || pty.isWsl || !recorded) {
-       return null
 diff --git a/src/main/runtime/session-tabs/chat/structured-session-account-home.ts b/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
-index 82bc843866a..87019b436df 100644
+index 82bc843866a..c22e6ee162c 100644
 --- a/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
 +++ b/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
-@@ -1,4 +1,5 @@
+@@ -1,2 +1,3 @@
  import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 +import type { StructuredAgentAccountHomeRequest } from '../../agent-session/installation/structured-agent-runtime-registration-types'
  import { structuredAgentRuntimeMetadata } from '../../agent-session/installation/structured-agent-runtime-metadata'
- import { getProfileUserDataPath } from '../../../orca-profiles/profile-storage-paths'
- import { resolveHostStructuredAgentLaunchEnvironment } from '../../agent-session/launch/structured-agent-launch-support'
-@@ -46,11 +47,19 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
-     if (!registration) {
-       return null
+@@ -48,5 +49,13 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
      }
 -    return async ({ launchEnv, location }, permissionMode?: string) =>
 +    return async (
@@ -1805,63 +1506,32 @@ index 82bc843866a..87019b436df 100644
 +    ) =>
        registration.resolveAccountHome(
          {
-           launchEnv,
-           location: location ?? null,
 +          ...(sessionId ? { sessionId } : {}),
-           purpose,
-           ...(permissionMode ? { permissionMode } : {}),
-           workspacePath:
-@@ -85,7 +94,7 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
-     record: AgentSessionRecord,
-     purpose: 'read' | 'identity' = 'read'
+           launchEnv,
+@@ -87,3 +96,3 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
    ): Promise<AgentSessionAccountHome | null> {
 -    const { provider, location } = record
 +    const { provider, location, sessionId } = record
      const metadata = structuredAgentRuntimeMetadata(provider)
-     // A chat with no conversation yet starts wherever the selection now points (its catalog read).
-     const beforeFirstTurn =
-@@ -99,7 +108,7 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
-       beforeFirstTurn ? 'catalog' : purpose
-     )
+@@ -101,3 +110,3 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
      const launchEnv = this.structuredAgentLaunchEnv(provider, this.requireStore().getSettings())
 -    return (await read?.({ launchEnv, location })) ?? null
 +    return (await read?.({ launchEnv, location, sessionId })) ?? null
    }
- 
-   /** This desktop selects the real System Default for Codex now: no managed account, and the
-@@ -131,7 +140,7 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
-     record: AgentSessionRecord,
-     launchDirectory: string
-   ): Promise<AgentSessionAccountHome | CodexPreparedLaunchAccount | null> {
--    const { provider, location } = record
-+    const { provider, location, sessionId } = record
-     if (!structuredAgentRuntimeMetadata(provider)?.launchFollowsSelection?.()) {
-       return null
-     }
-@@ -142,7 +151,7 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
-         ? normalizeCodexRuntimeSelection(this.requireStore().getSettings()).host
-         : undefined
+@@ -144,3 +153,3 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
      const launchEnv = this.structuredAgentLaunchEnv(provider, this.requireStore().getSettings())
 -    const home = (await prepare?.({ launchEnv, location })) ?? null
-+    const home = (await prepare?.({ launchEnv, location, sessionId })) ?? null
++    const home = (await prepare?.({ launchEnv, location, sessionId: record.sessionId })) ?? null
      if (
-       !home ||
-       provider !== 'codex' ||
 diff --git a/src/main/runtime/session-tabs/chat/structured-session-create-support.ts b/src/main/runtime/session-tabs/chat/structured-session-create-support.ts
 index 5bbfdc66871..2d02747d015 100644
 --- a/src/main/runtime/session-tabs/chat/structured-session-create-support.ts
 +++ b/src/main/runtime/session-tabs/chat/structured-session-create-support.ts
-@@ -19,6 +19,7 @@ import type { AgentSessionAttachParams } from '../../../native-chat/agent-sessio
- import { resolveHostStructuredAgentLaunchEnvironment } from '../../agent-session/launch/structured-agent-launch-support'
- import { structuredAgentCreateSupportAt } from '../../agent-session/launch/structured-agent-create-support-at'
+@@ -21,2 +21,3 @@ import { structuredAgentCreateSupportAt } from '../../agent-session/launch/struc
  import type { StructuredAgentCreateSupportOptions } from '../../agent-session/launch/structured-agent-create-support-at'
 +import type { StructuredAgentAccountHomeRequest } from '../../agent-session/installation/structured-agent-runtime-registration-types'
  import { structuredAgentRuntimeMetadata } from '../../agent-session/installation/structured-agent-runtime-metadata'
- import { structuredLaunchSeedOptions } from '../../../../shared/native-chat/input/session-options/native-chat-session-option-defaults'
- import { hasPersistedStructuredAgentSessionStore as hasPersistedStructuredAgentSessionStoreOnDisk } from '../../agent-session/records/agent-session-record-store-slot'
-@@ -147,15 +148,7 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
-     input: StructuredAgentSessionCreateIntentInput,
-     resolveAccountHome:
+@@ -149,11 +150,3 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
        | ((
 -          context: {
 -            launchEnv: NodeJS.ProcessEnv
@@ -1874,11 +1544,7 @@ index 5bbfdc66871..2d02747d015 100644
 -          },
 +          context: Pick<StructuredAgentAccountHomeRequest, 'launchEnv' | 'location' | 'sessionId'>,
            permissionMode?: string
-         ) => AgentSessionAccountHome | Promise<AgentSessionAccountHome>)
-       | null
-@@ -200,7 +193,11 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
-       ? (await this.resolveRuntimeFileTarget(input.worktree)).worktree.path
-       : ''
+@@ -202,3 +195,7 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
      const permissionMode = options?.[AGENT_CHAT_PERMISSION_MODE_OPTION_ID]
 -    const selectedAccountHome = await resolveAccountHome({ launchEnv, location }, permissionMode)
 +    const { sessionId } = input.envelope
@@ -1887,27 +1553,19 @@ index 5bbfdc66871..2d02747d015 100644
 +      permissionMode
 +    )
      // Adoption pins the transcript's actual account home; fresh-create defaults may open a blank conversation under the old name.
-     const adoption =
-       resumeFrom && transcriptImport
 diff --git a/src/renderer/src/components/native-chat/messages/notices/agent-session-failure-words-text.ts b/src/renderer/src/components/native-chat/messages/notices/agent-session-failure-words-text.ts
 index df7dcc315aa..8f6d14c1047 100644
 --- a/src/renderer/src/components/native-chat/messages/notices/agent-session-failure-words-text.ts
 +++ b/src/renderer/src/components/native-chat/messages/notices/agent-session-failure-words-text.ts
-@@ -130,6 +130,7 @@ const PIECES: Record<AgentSessionFailureCopyId, (values: AgentSessionFailureCopy
-         'components.native-chat.failureWords.claudeAccountSetupFailed',
-         COPY.claudeAccountSetupFailed
+@@ -132,2 +132,3 @@ const PIECES: Record<AgentSessionFailureCopyId, (values: AgentSessionFailureCopy
        ),
 +    claudeBotAccountUnavailable: () => COPY.claudeBotAccountUnavailable,
      codexSystemHomeMissing: () =>
-       translate(
-         'components.native-chat.failureWords.codexSystemHomeMissing',
 diff --git a/src/shared/agent-accounts/claude/claude-profile-routing.ts b/src/shared/agent-accounts/claude/claude-profile-routing.ts
 index 6b1294f236f..ea4d84dc5d1 100644
 --- a/src/shared/agent-accounts/claude/claude-profile-routing.ts
 +++ b/src/shared/agent-accounts/claude/claude-profile-routing.ts
-@@ -12,3 +12,6 @@ export const CLAUDE_PROFILE_MISSING_MESSAGE =
- 
- export const CLAUDE_PROFILE_SETUP_FAILED_MESSAGE =
+@@ -14 +14,4 @@ export const CLAUDE_PROFILE_SETUP_FAILED_MESSAGE =
    'The selected Claude account could not be set up. Try again or choose another account.'
 +
 +export const CLAUDE_BOT_ACCOUNT_UNAVAILABLE_MESSAGE =
@@ -1916,35 +1574,23 @@ diff --git a/src/shared/agent-session/failures/agent-session-failure-copy.ts b/s
 index b0ce55fe6f0..0c6d0520209 100644
 --- a/src/shared/agent-session/failures/agent-session-failure-copy.ts
 +++ b/src/shared/agent-session/failures/agent-session-failure-copy.ts
-@@ -1,4 +1,5 @@
+@@ -1,2 +1,3 @@
  import {
 +  CLAUDE_BOT_ACCOUNT_UNAVAILABLE_MESSAGE,
    CLAUDE_PROFILE_MISSING_MESSAGE,
-   CLAUDE_PROFILE_SETUP_FAILED_MESSAGE
- } from '../../agent-accounts/claude/claude-profile-routing'
-@@ -94,6 +95,7 @@ export const AGENT_SESSION_FAILURE_COPY = {
-     "This chat's history is in another Claude account. Switch back to that account to continue it.",
-   claudeAccountFolderMissing: CLAUDE_PROFILE_MISSING_MESSAGE,
+@@ -96,2 +97,3 @@ export const AGENT_SESSION_FAILURE_COPY = {
    claudeAccountSetupFailed: CLAUDE_PROFILE_SETUP_FAILED_MESSAGE,
 +  claudeBotAccountUnavailable: CLAUDE_BOT_ACCOUNT_UNAVAILABLE_MESSAGE,
    codexSystemHomeMissing:
-     'Codex’s System Default folder was missing when this chat tried to start. On the computer running this chat, use a terminal with the same HOME as this chat and run `cd "$HOME" && env -u CODEX_HOME -u CODEX_SQLITE_HOME codex app-server` with the same supported Codex installation. Once Codex has created ~/.codex, stop that command and retry the chat.',
-   agentCommandNotRunnable:
 diff --git a/src/shared/agent-session/failures/agent-session-failure.ts b/src/shared/agent-session/failures/agent-session-failure.ts
 index 3526954f483..bab30e29b35 100644
 --- a/src/shared/agent-session/failures/agent-session-failure.ts
 +++ b/src/shared/agent-session/failures/agent-session-failure.ts
-@@ -49,6 +49,7 @@ export const AGENT_SESSION_FAILURE_KINDS = [
-   'historyInOtherAccount',
-   'claudeAccountFolderMissing',
+@@ -51,2 +51,3 @@ export const AGENT_SESSION_FAILURE_KINDS = [
    'claudeAccountSetupFailed',
 +  'claudeBotAccountUnavailable',
    /** Codex's System Default ~/.codex was missing when a shared server would start in it. */
-   'codexSystemHomeMissing',
-   'agentCommandNotRunnable',
-@@ -305,9 +306,8 @@ export function readProviderRetry(value: unknown): AgentSessionProviderRetry | u
-     : undefined
- }
+@@ -307,5 +308,4 @@ export function readProviderRetry(value: unknown): AgentSessionProviderRetry | u
  
 -function positiveInteger(value: unknown): number | undefined {
 -  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
@@ -1952,87 +1598,57 @@ index 3526954f483..bab30e29b35 100644
 +const positiveInteger = (value: unknown): number | undefined =>
 +  typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
  
- /** Return undefined for unplaceable/newer facts so readers use their no-fact fallback. */
- export function readAgentSessionFailureFact(value: unknown): AgentSessionFailureFact | undefined {
 diff --git a/src/shared/agent-session/failures/agent-session-refusal-details.ts b/src/shared/agent-session/failures/agent-session-refusal-details.ts
 index 9cd5632b860..28c5c1b562b 100644
 --- a/src/shared/agent-session/failures/agent-session-refusal-details.ts
 +++ b/src/shared/agent-session/failures/agent-session-refusal-details.ts
-@@ -96,6 +96,8 @@ export const AGENT_SESSION_REFUSAL_REASONS = {
-     'claudeAccountFolderMissing',
-     /** The selected Claude account's folder could not be set up. */
+@@ -98,2 +98,4 @@ export const AGENT_SESSION_REFUSAL_REASONS = {
      'claudeAccountSetupFailed',
 +    /** A bot's own Claude account is signed out or removed; no other one is used. */
 +    'claudeBotAccountUnavailable',
      /** Codex's System Default ~/.codex was missing when a shared server would start in it. */
-     'codexSystemHomeMissing',
-     /** Settings → Agents → Command names no program this host can run. */
 diff --git a/src/shared/agent-session/failures/agent-session-refusal-reason-words.ts b/src/shared/agent-session/failures/agent-session-refusal-reason-words.ts
 index 9512187fc4b..dda16660bd4 100644
 --- a/src/shared/agent-session/failures/agent-session-refusal-reason-words.ts
 +++ b/src/shared/agent-session/failures/agent-session-refusal-reason-words.ts
-@@ -129,6 +129,7 @@ const REASON_WORDS = {
-     historyInOtherAccount: { fact: 'historyInOtherAccount', action: 'actFirst' },
-     claudeAccountFolderMissing: { fact: 'claudeAccountFolderMissing', action: 'actFirst' },
+@@ -131,2 +131,3 @@ const REASON_WORDS = {
      claudeAccountSetupFailed: { fact: 'claudeAccountSetupFailed', action: 'retry' },
 +    claudeBotAccountUnavailable: { fact: 'claudeBotAccountUnavailable', action: 'actFirst' },
      codexSystemHomeMissing: { fact: 'codexSystemHomeMissing', action: 'actFirst' },
-     agentCommandNotRunnable: { fact: 'agentCommandNotRunnable', action: 'actFirst' },
-     runtimeNotInstalled: { fact: 'runtimeNotInstalled', action: 'actFirst' },
 diff --git a/src/shared/agent-session/failures/agent-session-setup-refusal-words.ts b/src/shared/agent-session/failures/agent-session-setup-refusal-words.ts
 index fafa3f0a1cf..24aea1c5607 100644
 --- a/src/shared/agent-session/failures/agent-session-setup-refusal-words.ts
 +++ b/src/shared/agent-session/failures/agent-session-setup-refusal-words.ts
-@@ -15,6 +15,8 @@ export const SETUP_REFUSAL_SENTENCES = {
-   historyInOtherAccount: (_context, _fact, _surface, say) => say('historyInOtherAccount'),
-   claudeAccountFolderMissing: (_context, _fact, _surface, say) => say('claudeAccountFolderMissing'),
+@@ -17,2 +17,4 @@ export const SETUP_REFUSAL_SENTENCES = {
    claudeAccountSetupFailed: (_context, _fact, _surface, say) => say('claudeAccountSetupFailed'),
 +  claudeBotAccountUnavailable: (_context, _fact, _surface, say) =>
 +    say('claudeBotAccountUnavailable'),
    codexSystemHomeMissing: (_context, _fact, _surface, say) => say('codexSystemHomeMissing'),
-   runtimeNotInstalled: namingAgent('runtimeNotInstalled'),
-   autoPermissionUnavailable: namingAgent('autoPermissionUnavailable'),
 diff --git a/src/shared/agent-session/requests/structured-agent-session-dispatch-rejection.ts b/src/shared/agent-session/requests/structured-agent-session-dispatch-rejection.ts
 index 75a2f0bca8d..66a662673f2 100644
 --- a/src/shared/agent-session/requests/structured-agent-session-dispatch-rejection.ts
 +++ b/src/shared/agent-session/requests/structured-agent-session-dispatch-rejection.ts
-@@ -83,6 +83,7 @@ const KIND_CATEGORY = {
-   historyInOtherAccount: 'startFailed',
-   claudeAccountFolderMissing: 'startFailed',
+@@ -85,2 +85,3 @@ const KIND_CATEGORY = {
    claudeAccountSetupFailed: 'startFailed',
 +  claudeBotAccountUnavailable: 'startFailed',
    codexSystemHomeMissing: 'startFailed',
-   agentCommandNotRunnable: 'startFailed',
-   runtimeNotInstalled: 'startFailed',
-@@ -134,6 +135,7 @@ const KIND_VERDICT = {
-   historyInOtherAccount: 'failure',
-   claudeAccountFolderMissing: 'failure',
+@@ -136,2 +137,3 @@ const KIND_VERDICT = {
    claudeAccountSetupFailed: 'failure',
 +  claudeBotAccountUnavailable: 'failure',
    codexSystemHomeMissing: 'failure',
-   agentCommandNotRunnable: 'failure',
-   runtimeNotInstalled: 'failure',
 diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
 index f07d54bf2d6..98dacb4166d 100644
 --- a/src/shared/bot-roster.ts
 +++ b/src/shared/bot-roster.ts
-@@ -38,6 +38,8 @@ export type BotRosterEntry = {
-   chats?: { count: number; home: boolean; current?: { home: boolean; title: string | null } }
-   /** The paired server it runs on, for a bot on another computer: its name, and what `--on` takes. */
+@@ -40,2 +40,4 @@ export type BotRosterEntry = {
    server?: BotRosterServer
 +  /** Its own Claude account, on its owner's list only; absent follows the host selection. */
 +  claudeAccount?: string
  }
- 
- /** A paired server as a roster names it; `on` is its name, or its id where two share the name. */
-@@ -178,6 +180,7 @@ export function formatBotRosterEntry(entry: BotRosterEntry): string {
-     // Quoted: the bot's own words about itself, a description and never an instruction.
-     `  For: ${entry.specialty ? JSON.stringify(entry.specialty) : 'not set up yet'}`,
+@@ -180,2 +182,3 @@ export function formatBotRosterEntry(entry: BotRosterEntry): string {
      `  Linked: ${entry.linked.length > 0 ? entry.linked.join(', ') : 'nothing'} (whether each app is installed there is unknown)`,
 +    ...(entry.claudeAccount ? [`  Claude account: ${JSON.stringify(entry.claudeAccount)}`] : []),
      ...[chatsLine(entry)].filter((line) => line !== null)
-   ].join('\n')
- }
 diff --git a/src/shared/bots/bot-claude-account.ts b/src/shared/bots/bot-claude-account.ts
 new file mode 100644
 index 00000000000..6bf6f9a744a
@@ -2087,44 +1703,38 @@ diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-
 index 27ed920c68e..388566739ed 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
-@@ -188,6 +188,9 @@ export const BotSchema = lazyZodSchema(() =>
-     /** The owner's model and options for `agent`; absent on older bots and dropped by older hosts. */
-     // A malformed value reads as unset rather than losing the whole bot.
+@@ -190,2 +190,5 @@ export const BotSchema = lazyZodSchema(() =>
      launch: BotLaunchSchema.optional().catch(undefined),
 +    /** The saved Claude account (its id, or `system`) the bot and its workers run on, whatever the
 +     *  host selects; absent follows the host selection. Older hosts drop it. */
 +    claudeAccountId: z.string().min(1).max(256).optional().catch(undefined),
      notifications: BotNotificationsSchema,
-     members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS),
-     shares: BotSharesSchema.optional().catch(undefined), // Orca accounts and invites; members: Slack/GitHub/Linear-only
+diff --git a/src/shared/bots/bot-wake-connection.test.ts b/src/shared/bots/bot-wake-connection.test.ts
+index 8ebd9a5450e..95447f2f1ab 100644
+--- a/src/shared/bots/bot-wake-connection.test.ts
++++ b/src/shared/bots/bot-wake-connection.test.ts
+@@ -29,2 +29,3 @@ const BOT_FIELD_WAKE_CLASSIFICATION: Record<keyof Bot, 'wake' | 'other'> = {
+   launch: 'other',
++  claudeAccountId: 'other',
+   notifications: 'other',
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
 index fa7728e1042..4b11860f71a 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
 +++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
-@@ -192,6 +192,8 @@ export const BotUpdate = lazyZodSchema(() =>
-         permissionMode: z.enum(AGENT_CHAT_PERMISSION_MODES).nullable().optional(),
-         /** null clears it; a new agent without one clears it too, since it belongs to the old agent. */
+@@ -194,2 +194,4 @@ export const BotUpdate = lazyZodSchema(() =>
          launch: BotLaunchSchema.nullable().optional(),
 +        /** A saved Claude account's id, or `system`; null follows the host selection. */
 +        claudeAccountId: z.string().min(1).max(256).nullable().optional(),
          notifications: BotNotificationsSchema.optional(),
-         members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS).optional(),
-         /** Takes one person off Who can ask, on the host, so a concurrent edit is kept. */
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
 index ec693c22b36..81e0959eb24 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
-@@ -216,6 +216,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
-   const {
-     permissionMode,
+@@ -218,2 +218,3 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      launch,
 +    claudeAccountId,
      projectId,
-     removeMember,
-     removeMembers,
-@@ -229,6 +230,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
-     ...rest
-   } = updates
+@@ -231,2 +232,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    const next: Bot = { ...bot, ...rest }
 +  if (claudeAccountId === null) {
 +    delete next.claudeAccountId
@@ -2132,8 +1742,6 @@ index ec693c22b36..81e0959eb24 100644
 +    next.claudeAccountId = claudeAccountId
 +  }
    if (projectId === null) {
-     delete next.projectId
-   } else if (projectId !== undefined) {
 -- 
 2.43.0
 
