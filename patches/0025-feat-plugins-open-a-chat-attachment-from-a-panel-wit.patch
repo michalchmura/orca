@@ -1,6 +1,6 @@
-From eb745ca9755d24278ff4ebeab13866cfd18c4d9e Mon Sep 17 00:00:00 2001
+From 7f6bca2a664552044edf38c6af776a8b48502c59 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
-Date: Sun, 20 Dec 2026 23:25:19 +0000
+Date: Mon, 21 Dec 2026 00:16:54 +0000
 Subject: [PATCH] feat(plugins): open a chat attachment from a panel with
  attachment.open
 
@@ -17,10 +17,14 @@ sits in the attachment store of a paired server.
 - At most 50 MB. A server's ranges are pinned to its runtime id, as chat
   previews' are.
 - Needs `workspace:read` and a gesture in the frame; desktop app only, and
-  audit-logged. Orca opens a private copy (folder 0700, file 0600, marked as
+  audit-logged with the host and the file. Before a plugin's first file Orca
+  asks "<plugin> wants to open <file> from <computer>", with "Always allow
+  chat files for this plugin", kept in settings and dropped with the plugin;
+  nothing is read before the person agrees. Orca opens a private copy (folder 0700, file 0600, marked as
   downloaded) under its data folder, which it empties when it starts. A
   copy is written and marked under a private name, then renamed into place,
-  and none is kept for a plugin that lost its approval meanwhile.
+  and none is kept for a plugin that lost its approval meanwhile. Copies are
+  kept per plugin.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
@@ -30,19 +34,36 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/cli/skills/bundled-skill-guides.ts        |   8 +-
  .../references/host-api.md                    |   8 +-
  ...ent-session-attachment-environment-call.ts |   7 +-
- .../plugin-attachment-open.test.ts            | 187 ++++++++++++++++++
- .../desktop-actions/plugin-attachment-open.ts | 124 ++++++++++++
- .../plugin-attachment-remote-read.ts          |  35 ++++
- .../plugin-frame-desktop-services.ts          |  46 ++++-
- .../plugin-host-attachment-method-bindings.ts |  25 +++
+ .../ipc/settings/renderer-settings-update.ts  |   1 +
+ .../installation/plugin-removal-settings.ts   |   6 +-
+ .../plugin-attachment-open-consent.ts         |  55 +++++
+ .../plugin-attachment-open.test.ts            | 229 ++++++++++++++++++
+ .../desktop-actions/plugin-attachment-open.ts | 141 +++++++++++
+ .../plugin-attachment-remote-read.ts          |  40 +++
+ .../plugin-frame-desktop-services.ts          |  59 ++++-
+ .../plugin-host-attachment-method-bindings.ts |  25 ++
  .../host-api/plugin-host-method-bindings.ts   |   2 +
- .../workers/host-api/plugin-host-methods.ts   |   2 +
+ .../workers/host-api/plugin-host-methods.ts   |   6 +
  .../plugin-host-panel-method-bindings.ts      |   2 +
+ src/renderer/src/i18n/locales/de.json         |   7 +
+ src/renderer/src/i18n/locales/en.json         |   7 +
+ src/renderer/src/i18n/locales/es.json         |   7 +
+ src/renderer/src/i18n/locales/fr.json         |   7 +
+ src/renderer/src/i18n/locales/ja.json         |   7 +
+ src/renderer/src/i18n/locales/ko.json         |   7 +
+ src/renderer/src/i18n/locales/pt.json         |   7 +
+ src/renderer/src/i18n/locales/ru.json         |   7 +
+ src/renderer/src/i18n/locales/tr.json         |   7 +
+ src/renderer/src/i18n/locales/zh-Hant.json    |   7 +
+ src/renderer/src/i18n/locales/zh.json         |   7 +
+ .../languages/protected-copy-keys.json        |   5 +
+ src/shared/plugins/plugin-system-settings.ts  |   2 +
  .../plugins/workers/plugin-host-api-1-14.ts   |   2 +
- .../workers/plugin-host-api-attachment.ts     |  37 ++++
+ .../workers/plugin-host-api-attachment.ts     |  41 ++++
  .../workers/plugin-host-api-panel-methods.ts  |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
- 18 files changed, 502 insertions(+), 11 deletions(-)
+ 34 files changed, 732 insertions(+), 12 deletions(-)
+ create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
  create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts
@@ -51,7 +72,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/plugins/workers/plugin-host-api-attachment.ts
 
 diff --git a/docs/reference/plugin-host-api.md b/docs/reference/plugin-host-api.md
-index ac75533549c..242a7a2f6a3 100644
+index ac75533549c..3b315fed25e 100644
 --- a/docs/reference/plugin-host-api.md
 +++ b/docs/reference/plugin-host-api.md
 @@ -2,7 +2,7 @@
@@ -67,7 +88,7 @@ index ac75533549c..242a7a2f6a3 100644
  | [`settings.set`](#settingsset) | `settings:own` | worker, panel, editor | yes | 1.0 | Writes one setting the plugin owns. |
  | [`shell.openExternal`](#shellopenexternal) | none | panel, editor | no | 1.1 | Opens an http:, https: or mailto: URL in the default browser. Needs a click or key press in the frame; desktop app only. Orca asks the person before an http(s) host the plugin was not allowed; `opened` is false if they cancel. |
  | [`files.saveAs`](#filessaveas) | none | panel, editor | yes | 1.1 | Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only. |
-+| [`attachment.open`](#attachmentopen) | `workspace:read` | panel, editor | yes | 1.14 | Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca reads it through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. |
++| [`attachment.open`](#attachmentopen) | `workspace:read` | panel, editor | yes | 1.14 | Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. |
  | [`history.push`](#historypush) | none | panel | no | 1.13 | Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. |
  | [`history.replace`](#historyreplace) | none | panel | no | 1.13 | Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. |
  | [`history.read`](#historyread) | none | panel | no | 1.13 | The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page. |
@@ -77,10 +98,10 @@ index ac75533549c..242a7a2f6a3 100644
  
 +### `attachment.open`
 +
-+Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca reads it through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.
++Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.
 +
 +```ts
-+(params: { hostId: string; path: string }) => { opened: boolean; reason?: string }
++(params: { hostId: string; path: string }) => { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" }
 +```
 +
  ### `history.push`
@@ -92,20 +113,20 @@ index ac75533549c..242a7a2f6a3 100644
  | 1.13 | 1.4.317 |
 +| 1.14 | 1.4.317 |
 diff --git a/resources/plugins/declarative/orca.d.ts b/resources/plugins/declarative/orca.d.ts
-index 417a4646420..9fcf268d317 100644
+index 417a4646420..51c598476e3 100644
 --- a/resources/plugins/declarative/orca.d.ts
 +++ b/resources/plugins/declarative/orca.d.ts
 @@ -107,6 +107,8 @@ declare module 'orca' {
      "shell.openExternal": { params: { url: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" } }
      /** Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only. */
      "files.saveAs": { params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }; result: { status: "saved" | "cancelled" } }
-+    /** Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca reads it through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. */
-+    "attachment.open": { params: { hostId: string; path: string }; result: { opened: boolean; reason?: string } }
++    /** Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. */
++    "attachment.open": { params: { hostId: string; path: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" } }
      /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. */
      "history.push": { params: { state: JsonValue; title: string }; result: { ok: true } }
      /** Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. */
 diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
-index 5db90c18f6c..f14a5aefeea 100644
+index 5db90c18f6c..13f04b4aeef 100644
 --- a/resources/plugins/types/orca-host.d.ts
 +++ b/resources/plugins/types/orca-host.d.ts
 @@ -1,5 +1,5 @@
@@ -119,17 +140,17 @@ index 5db90c18f6c..f14a5aefeea 100644
        result: { status: "saved" | "cancelled" }
        surfaces: "panel" | "editor"
      }
-+    /** Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca reads it through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. Since host API 1.14. */
++    /** Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. Since host API 1.14. */
 +    "attachment.open": {
 +      params: { hostId: string; path: string }
-+      result: { opened: boolean; reason?: string }
++      result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" }
 +      surfaces: "panel" | "editor"
 +    }
      /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. Since host API 1.13. */
      "history.push": {
        params: { state: JsonValue; title: string }
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 08ed1b186a6..e7b41ea51cf 100644
+index 08ed1b186a6..43358e7b763 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -3917,13 +3917,13 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
@@ -153,13 +174,13 @@ index 08ed1b186a6..e7b41ea51cf 100644
    "  `(params: { url: string }) => { opened: boolean; reason?: \"cancelled\" | \"consent-unavailable\" }`",
    "- `files.saveAs` (no capability; panel, editor; since 1.1; needs a user gesture): Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only.",
    "  `(params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: \"saved\" | \"cancelled\" }`",
-+  "- `attachment.open` (capability `workspace:read`; panel, editor; since 1.14; needs a user gesture): Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca reads it through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.",
-+  "  `(params: { hostId: string; path: string }) => { opened: boolean; reason?: string }`",
++  "- `attachment.open` (capability `workspace:read`; panel, editor; since 1.14; needs a user gesture): Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.",
++  "  `(params: { hostId: string; path: string }) => { opened: boolean; reason?: \"cancelled\" | \"consent-unavailable\" | \"not-confirmed\" }`",
    "- `history.push` (no capability; panel; since 1.13): Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.",
    "  `(params: { state: JSON; title: string }) => { ok: true }`",
    "- `history.replace` (no capability; panel; since 1.13): Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden.",
 diff --git a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
-index c09f66293df..22f327daebe 100644
+index c09f66293df..8e38918f7d5 100644
 --- a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 +++ b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 @@ -2,13 +2,13 @@
@@ -183,8 +204,8 @@ index c09f66293df..22f327daebe 100644
    `(params: { url: string }) => { opened: boolean; reason?: "cancelled" | "consent-unavailable" }`
  - `files.saveAs` (no capability; panel, editor; since 1.1; needs a user gesture): Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only.
    `(params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: "saved" | "cancelled" }`
-+- `attachment.open` (capability `workspace:read`; panel, editor; since 1.14; needs a user gesture): Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca reads it through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.
-+  `(params: { hostId: string; path: string }) => { opened: boolean; reason?: string }`
++- `attachment.open` (capability `workspace:read`; panel, editor; since 1.14; needs a user gesture): Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.
++  `(params: { hostId: string; path: string }) => { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" }`
  - `history.push` (no capability; panel; since 1.13): Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.
    `(params: { state: JSON; title: string }) => { ok: true }`
  - `history.replace` (no capability; panel; since 1.13): Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden.
@@ -206,12 +227,109 @@ index efe3d45b121..d455ee0aa26 100644
    userDataPath: string
    signal?: AbortSignal
  }
+diff --git a/src/main/ipc/settings/renderer-settings-update.ts b/src/main/ipc/settings/renderer-settings-update.ts
+index 2ac945ed94b..c9f58ea535d 100644
+--- a/src/main/ipc/settings/renderer-settings-update.ts
++++ b/src/main/ipc/settings/renderer-settings-update.ts
+@@ -21,6 +21,7 @@ export function sanitizeRendererSettingsUpdate(
+   delete sanitizedArgs.pluginConsents
+   delete sanitizedArgs.disabledPlugins
+   delete sanitizedArgs.pluginExternalHostGrants
++  delete sanitizedArgs.pluginAttachmentOpenGrants
+   // Main-owned: frozen rollout cohorts and one-shot stamps are written only on load.
+   delete sanitizedArgs.floatingWorkspaceInSettings
+   delete sanitizedArgs.floatingTerminalDefaultedForAllUsers
+diff --git a/src/main/plugins/installation/plugin-removal-settings.ts b/src/main/plugins/installation/plugin-removal-settings.ts
+index 470f77792c6..f24babd2cbb 100644
+--- a/src/main/plugins/installation/plugin-removal-settings.ts
++++ b/src/main/plugins/installation/plugin-removal-settings.ts
+@@ -4,7 +4,8 @@ import { normalizePluginIdList } from '../../../shared/plugins/approval/plugin-c
+ import type { Store } from '../../persistence/loading-store/store'
+ 
+ /**
+- * Forgets a removed plugin's consent, disabled flag, allowed external hosts, theme and font choices.
++ * Forgets a removed plugin's consent, disabled flag, allowed external hosts and chat files, theme
++ * and font choices.
+  * `keepDisabled`: Orca republishes a copy it ships on the next launch; that copy comes back off.
+  */
+ export function clearRemovedPluginSettings(
+@@ -26,6 +27,9 @@ export function clearRemovedPluginSettings(
+       pluginConsents: consents,
+       disabledPlugins,
+       pluginExternalHostGrants,
++      pluginAttachmentOpenGrants: settings.pluginAttachmentOpenGrants?.filter(
++        (key) => key !== pluginKey
++      ),
+       ...pluginThemeSettingsAfterRemoval(settings, pluginKey),
+       ...pluginFontSettingsAfterRemoval(settings, pluginKey)
+     },
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
+new file mode 100644
+index 00000000000..588e79c035d
+--- /dev/null
++++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
+@@ -0,0 +1,55 @@
++// @protected-copy: a plugin language pack must not reword what the person is asked to allow.
++import type { BrowserWindow } from 'electron'
++import type { Store } from '../../../persistence/loading-store/store'
++import { translateMain } from '../../../i18n/main-i18n'
++import {
++  confirmPluginAction,
++  type PluginActionConfirmation
++} from '../../consent/plugin-action-confirmation'
++
++type GrantStore = Pick<Store, 'getSettings' | 'updateSettings'>
++
++const granted = (store: GrantStore, pluginId: string): boolean =>
++  store.getSettings().pluginAttachmentOpenGrants?.includes(pluginId) === true
++
++/**
++ * A plugin's approval says nothing about chat files, so the person confirms the first one it opens,
++ * named with its computer, unless they always allowed that plugin before.
++ */
++export async function confirmPluginAttachmentOpen(input: {
++  window: BrowserWindow
++  store: GrantStore
++  pluginId: string
++  pluginName: string
++  fileName: string
++  hostName: string | null
++  signal?: AbortSignal
++}): Promise<PluginActionConfirmation> {
++  if (granted(input.store, input.pluginId)) {
++    return 'allowed'
++  }
++  const host =
++    input.hostName ?? translateMain('plugins.frameAttachmentOpen.thisComputer', 'this computer')
++  const { answer, remember } = await confirmPluginAction(
++    input.window,
++    {
++      confirmLabel: translateMain('plugins.frameAttachmentOpen.open', 'Open'),
++      cancelLabel: translateMain('plugins.frameAttachmentOpen.cancel', 'Cancel'),
++      message: translateMain(
++        'plugins.frameAttachmentOpen.message',
++        '{{plugin}} wants to open {{file}} from {{host}}',
++        { plugin: input.pluginName, file: input.fileName, host }
++      ),
++      checkboxLabel: translateMain(
++        'plugins.frameAttachmentOpen.alwaysAllow',
++        'Always allow chat files for this plugin'
++      )
++    },
++    input.signal
++  )
++  if (answer === 'allowed' && remember && !granted(input.store, input.pluginId)) {
++    const grants = input.store.getSettings().pluginAttachmentOpenGrants ?? []
++    input.store.updateSettings({ pluginAttachmentOpenGrants: [...grants, input.pluginId] })
++  }
++  return answer
++}
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
 new file mode 100644
-index 00000000000..abc000d1bc0
+index 00000000000..82610733893
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,229 @@
 +import {
 +  mkdir,
 +  mkdtemp,
@@ -238,17 +356,27 @@ index 00000000000..abc000d1bc0
 +let opened: string[]
 +let reads: string[]
 +let revoked: boolean
++let asked: { fileName: string; hostName: string | null }[]
++let answer: 'allowed' | 'cancelled' | 'unavailable'
 +
-+function deps(): PluginAttachmentOpenDeps {
++function deps(pluginId = 'acme.files'): PluginAttachmentOpenDeps {
 +  return {
++    pluginId,
 +    copiesDir: join(base, 'userData', 'plugin-attachment-open'),
 +    // Each host reads its own store, as the desktop's and the server's stores do.
 +    readerFor: async (host) => {
 +      const root = host.kind === 'local' ? stores.local : stores.server
-+      return (request) => {
-+        reads.push(request.path)
-+        return readAttachmentTextChunk(root, request)
++      return {
++        read: (request) => {
++          reads.push(request.path)
++          return readAttachmentTextChunk(root, request)
++        },
++        hostName: host.kind === 'local' ? null : 'build-box'
 +      }
++    },
++    confirm: async (file) => {
++      asked.push(file)
++      return answer
 +    },
 +    assertActive: () => {
 +      if (revoked) {
@@ -284,6 +412,8 @@ index 00000000000..abc000d1bc0
 +  opened = []
 +  reads = []
 +  revoked = false
++  asked = []
++  answer = 'allowed'
 +})
 +
 +afterEach(async () => {
@@ -305,6 +435,26 @@ index 00000000000..abc000d1bc0
 +    }
 +  })
 +
++  it('asks the person, naming the file and its computer, and reads nothing unless allowed', async () => {
++    const path = await stored(stores.server, 'scan.png')
++    answer = 'cancelled'
++    await expect(openPluginAttachment({ hostId: 'runtime:box', path }, deps())).resolves.toEqual({
++      opened: false,
++      reason: 'cancelled'
++    })
++    answer = 'unavailable'
++    await expect(openPluginAttachment({ hostId: 'runtime:box', path }, deps())).resolves.toEqual({
++      opened: false,
++      reason: 'consent-unavailable'
++    })
++    expect(asked).toEqual([
++      { fileName: 'scan.png', hostName: 'build-box' },
++      { fileName: 'scan.png', hostName: 'build-box' }
++    ])
++    expect(reads).toEqual([])
++    expect(opened).toEqual([])
++  })
++
 +  it('leaves only the finished copy, and none for a plugin that lost its approval', async () => {
 +    const path = await stored(stores.local, 'report.pdf')
 +    await openPluginAttachment({ hostId: 'local', path }, deps())
@@ -317,6 +467,16 @@ index 00000000000..abc000d1bc0
 +    )
 +    expect(opened).toHaveLength(1)
 +    expect(await readdir(dir).catch(() => [])).toEqual([])
++  })
++
++  it("never removes another plugin's copy when one plugin is refused", async () => {
++    const path = await stored(stores.local, 'report.pdf')
++    await openPluginAttachment({ hostId: 'local', path }, deps('acme.files'))
++    revoked = true
++    await expect(
++      openPluginAttachment({ hostId: 'local', path }, deps('other.plugin'))
++    ).rejects.toThrow('plugin is no longer approved')
++    expectBytes(await readFile(opened[0]!), PDF)
 +  })
 +
 +  it("reads a paired server's file through that server's store, in ranges", async () => {
@@ -401,10 +561,10 @@ index 00000000000..abc000d1bc0
 +})
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
 new file mode 100644
-index 00000000000..3b8842190dd
+index 00000000000..4d386987364
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,141 @@
 +// `attachment.open`: a chat attachment store file, on this computer or a paired server, opened from a
 +// private copy. The store's own read checks the path, so this never reads anything else.
 +import { createHash, randomUUID } from 'node:crypto'
@@ -422,6 +582,8 @@ index 00000000000..3b8842190dd
 +  type ParsedExecutionHost
 +} from '../../../../shared/execution-host/execution-host'
 +import { PLUGIN_ATTACHMENT_OPEN_EXTENSIONS } from '../../../../shared/plugins/workers/plugin-host-api-attachment'
++import type { PluginHostResult } from '../../../../shared/plugins/workers/plugin-host-api'
++import type { PluginActionConfirmation } from '../../consent/plugin-confirmation-subject'
 +import {
 +  isAgentSessionAttachmentPartFile,
 +  isAgentSessionAttachmentUploadId
@@ -430,12 +592,19 @@ index 00000000000..3b8842190dd
 +export type AttachmentRangeRead = (request: AttachmentTextRequest) => Promise<unknown>
 +
 +export type PluginAttachmentOpenDeps = {
++  /** The calling plugin: each keeps copies of its own. */
++  pluginId: string
 +  /** Where the copies go; Orca empties it when it starts. */
 +  copiesDir: string
 +  /** The store read of the host that holds the file; it refuses paths outside its store. */
 +  readerFor: (
 +    host: Extract<ParsedExecutionHost, { kind: 'local' | 'runtime' }>
-+  ) => Promise<AttachmentRangeRead>
++  ) => Promise<{ read: AttachmentRangeRead; hostName: string | null }>
++  /** Asks the person, unless they always allowed this plugin; `hostName` null is this computer. */
++  confirm: (file: {
++    fileName: string
++    hostName: string | null
++  }) => Promise<PluginActionConfirmation>
 +  /** Throws once the plugin lost its approval. */
 +  assertActive: () => void
 +  /** '' once opened, else why not. */
@@ -467,7 +636,7 @@ index 00000000000..3b8842190dd
 +export async function openPluginAttachment(
 +  params: { hostId: string; path: string },
 +  deps: PluginAttachmentOpenDeps
-+): Promise<{ opened: boolean; reason?: string }> {
++): Promise<PluginHostResult<'attachment.open'>> {
 +  const host = parseExecutionHostId(params.hostId)
 +  if (host?.kind !== 'local' && host?.kind !== 'runtime') {
 +    throw new Error('hostId must be local or runtime:<environment>')
@@ -480,7 +649,11 @@ index 00000000000..3b8842190dd
 +  if (!PLUGIN_ATTACHMENT_OPEN_EXTENSIONS.includes(extension)) {
 +    throw new Error(`plugins cannot open ${extension ? `.${extension}` : 'these'} files`)
 +  }
-+  const read = await deps.readerFor(host)
++  const { read, hostName } = await deps.readerFor(host)
++  const answer = await deps.confirm({ fileName: file.name, hostName })
++  if (answer !== 'allowed') {
++    return { opened: false, reason: answer === 'cancelled' ? 'cancelled' : 'consent-unavailable' }
++  }
 +  const content = await readAttachmentBase64InRanges(
 +    read,
 +    params.path,
@@ -493,24 +666,28 @@ index 00000000000..3b8842190dd
 +  const bytes = Buffer.from(content, 'base64')
 +  // The read may have taken a while: nothing is kept for a plugin that lost its approval.
 +  deps.assertActive()
-+  // Why per host and upload: two files of one name, or one id on two hosts, never share a copy.
-+  const hostDir = createHash('sha256').update(host.id).digest('hex').slice(0, 16)
-+  const dir = join(deps.copiesDir, hostDir, file.uploadId)
++  // Why per plugin, host and upload: two files of one name, one id on two hosts, or one file
++  // opened by two plugins never share a copy, so one plugin's refusal never removes another's.
++  const owner = createHash('sha256').update(`${deps.pluginId}\0${host.id}`).digest('hex')
++  const dir = join(deps.copiesDir, owner.slice(0, 16), file.uploadId)
 +  const target = join(dir, file.name)
 +  await mkdir(dir, { recursive: true, mode: 0o700 })
 +  // An app may still hold the earlier copy open; the same bytes need no new write.
 +  const earlier = await readFile(target).catch(() => null)
-+  if (!earlier?.equals(bytes)) {
++  const wrote = !earlier?.equals(bytes)
++  if (wrote) {
 +    await publish(target, bytes, deps.markDownloaded)
 +  }
 +  try {
 +    deps.assertActive()
 +  } catch (error) {
-+    await rm(target, { force: true })
++    if (wrote) {
++      await rm(target, { force: true })
++    }
 +    throw error
 +  }
 +  const failure = await deps.open(target)
-+  return failure ? { opened: false, reason: failure.slice(0, 500) } : { opened: true }
++  return failure ? { opened: false, reason: 'not-confirmed' } : { opened: true }
 +}
 +
 +/** Written and marked under a private name, then renamed: an opener never sees a partial or
@@ -531,10 +708,10 @@ index 00000000000..3b8842190dd
 +}
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts
 new file mode 100644
-index 00000000000..90427fdd1dd
+index 00000000000..17a0ed2a260
 --- /dev/null
 +++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,40 @@
 +// The store read of a paired server, as chat previews read it: every range pinned to the server's
 +// runtime, so a re-pair cannot move later ranges to another host.
 +import { z } from 'zod'
@@ -544,6 +721,7 @@ index 00000000000..90427fdd1dd
 +  environmentCall,
 +  resolveAttachmentEnvironmentId
 +} from '../../../ipc/agent-attachments/agent-session-attachment-environment-call'
++import { resolveEnvironment } from '../../../../shared/remote-runtime/host-store/runtime-environment-store'
 +import type { AttachmentRangeRead } from './plugin-attachment-open'
 +
 +const hostStatusSchema = lazyZodSchema(() =>
@@ -554,8 +732,12 @@ index 00000000000..90427fdd1dd
 +  userDataPath: string,
 +  selector: string,
 +  signal?: AbortSignal
-+): Promise<AttachmentRangeRead> {
++): Promise<{ read: AttachmentRangeRead; hostName: string }> {
 +  const environmentId = await resolveAttachmentEnvironmentId(userDataPath, selector)
++  const hostName = await resolveEnvironment(userDataPath, environmentId).then(
++    ({ name }) => name,
++    () => selector
++  )
 +  const status = hostStatusSchema.parse(
 +    await environmentCall({ userDataPath, environmentId, signal })('status.get', undefined)
 +  )
@@ -568,10 +750,10 @@ index 00000000000..90427fdd1dd
 +    signal,
 +    expectedEnvironmentRuntimeId: status.runtimeId
 +  })
-+  return (request) => call('agentSessionAttachment.readTextChunk', request)
++  return { read: (request) => call('agentSessionAttachment.readTextChunk', request), hostName }
 +}
 diff --git a/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts b/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
-index 45b118dccfd..2038ff4a981 100644
+index 45b118dccfd..5a5df462a01 100644
 --- a/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
 +++ b/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
 @@ -1,5 +1,5 @@
@@ -602,7 +784,7 @@ index 45b118dccfd..2038ff4a981 100644
    services = {
      async confirm(pluginId, subject, scope) {
        const [{ canConfirmInWindow, confirmPluginAction }, { pluginConfirmationCopy }, askOnce] =
-@@ -195,6 +202,43 @@ export function installPluginDesktopFrameServices(
+@@ -195,6 +202,56 @@ export function installPluginDesktopFrameServices(
        await shell.openExternal(url)
        return { opened: true }
      },
@@ -612,17 +794,21 @@ index 45b118dccfd..2038ff4a981 100644
 +        { pairedServerAttachmentReader },
 +        { getAgentSessionAttachmentStore },
 +        { openPathWithSystemDefault },
-+        { markPluginSavedFileAsDownloaded }
++        { markPluginSavedFileAsDownloaded },
++        { confirmPluginAttachmentOpen }
 +      ] = await Promise.all([
 +        import('./plugin-attachment-open'),
 +        import('./plugin-attachment-remote-read'),
 +        import('../../../native-chat/agent-session-attachments/agent-session-attachment-store-registry'),
 +        import('../../../system-default-open-path'),
-+        import('./plugin-save-as-download-mark')
++        import('./plugin-save-as-download-mark'),
++        import('./plugin-attachment-open-consent')
 +      ])
-+      await admit(callingWindow(scope), pluginId)
++      const window = callingWindow(scope)
++      await admit(window, pluginId)
 +      await copiesCleared
 +      return openPluginAttachment(file, {
++        pluginId,
 +        copiesDir: attachmentCopiesDir(),
 +        readerFor: async (host) => {
 +          if (host.kind === 'runtime') {
@@ -632,12 +818,21 @@ index 45b118dccfd..2038ff4a981 100644
 +              scope.signal
 +            )
 +          }
-+          const store = getAgentSessionAttachmentStore()
-+          if (!store) {
++          const attachments = getAgentSessionAttachmentStore()
++          if (!attachments) {
 +            throw new Error('chat attachments are not available here')
 +          }
-+          return (request) => store.readTextChunk(request)
++          return { read: (request) => attachments.readTextChunk(request), hostName: null }
 +        },
++        confirm: (named) =>
++          confirmPluginAttachmentOpen({
++            ...named,
++            window,
++            store,
++            pluginId,
++            pluginName: scope.pluginName ?? pluginId,
++            signal: scope.signal
++          }),
 +        assertActive: () => scope.assertActive(),
 +        open: (path) => openPathWithSystemDefault(path),
 +        markDownloaded: markPluginSavedFileAsDownloaded
@@ -698,15 +893,19 @@ index 180ebb0f5b3..1de5d27a34c 100644
    saveFile(
      pluginId: string,
 diff --git a/src/main/plugins/workers/host-api/plugin-host-methods.ts b/src/main/plugins/workers/host-api/plugin-host-methods.ts
-index c5d69b83319..5b62b716e80 100644
+index c5d69b83319..ddafabdf9d0 100644
 --- a/src/main/plugins/workers/host-api/plugin-host-methods.ts
 +++ b/src/main/plugins/workers/host-api/plugin-host-methods.ts
-@@ -196,6 +196,8 @@ function summarizeParams(method: string, params: unknown): string {
+@@ -196,6 +196,12 @@ function summarizeParams(method: string, params: unknown): string {
          .join(',')}`
      case 'automation.delete':
        return `automation=${String(record.automationId)}`
 +    case 'attachment.open':
-+      return `host=${String(record.hostId)} pathChars=${textLength(record.path)}`
++      return `host=${String(record.hostId)} file=${String(record.path)
++        .split(/[\\/]/)
++        .pop()
++        ?.slice(0, 255)
++        .replace(/\p{Cc}/gu, '_')}`
      case 'notifications.show': {
        const title = typeof record.title === 'string' ? record.title : ''
        return `titleChars=${title.length}`
@@ -730,6 +929,233 @@ index e80ea2c61d8..d46132bb0af 100644
    'plugin.request': bind(
      api['plugin.request'],
      async ({ name, input, timeoutMs }, { pluginId, services, scope }) => {
+diff --git a/src/renderer/src/i18n/locales/de.json b/src/renderer/src/i18n/locales/de.json
+index ca49d08b0f8..f9102bd1cb1 100644
+--- a/src/renderer/src/i18n/locales/de.json
++++ b/src/renderer/src/i18n/locales/de.json
+@@ -34996,6 +34996,13 @@
+       "title": "Datei speichern",
+       "allFiles": "Alle Dateien"
+     },
++    "frameAttachmentOpen": {
++      "open": "Öffnen",
++      "cancel": "Abbrechen",
++      "message": "{{plugin}} möchte {{file}} von {{host}} öffnen",
++      "alwaysAllow": "Chat-Dateien für dieses Plugin immer erlauben",
++      "thisComputer": "diesem Computer"
++    },
+     "frameOpenExternal": {
+       "open": "Öffnen",
+       "cancel": "Abbrechen",
+diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
+index 0dcf6a72a2a..ba216b2a228 100644
+--- a/src/renderer/src/i18n/locales/en.json
++++ b/src/renderer/src/i18n/locales/en.json
+@@ -35054,6 +35054,13 @@
+       "title": "Save File",
+       "allFiles": "All Files"
+     },
++    "frameAttachmentOpen": {
++      "open": "Open",
++      "cancel": "Cancel",
++      "message": "{{plugin}} wants to open {{file}} from {{host}}",
++      "alwaysAllow": "Always allow chat files for this plugin",
++      "thisComputer": "this computer"
++    },
+     "frameOpenExternal": {
+       "open": "Open",
+       "cancel": "Cancel",
+diff --git a/src/renderer/src/i18n/locales/es.json b/src/renderer/src/i18n/locales/es.json
+index 2ef76316728..c6784c1c14c 100644
+--- a/src/renderer/src/i18n/locales/es.json
++++ b/src/renderer/src/i18n/locales/es.json
+@@ -35770,6 +35770,13 @@
+       "title": "Guardar archivo",
+       "allFiles": "Todos los archivos"
+     },
++    "frameAttachmentOpen": {
++      "open": "Abrir",
++      "cancel": "Cancelar",
++      "message": "{{plugin}} quiere abrir {{file}} de {{host}}",
++      "alwaysAllow": "Permitir siempre los archivos de chat para este plugin",
++      "thisComputer": "este ordenador"
++    },
+     "frameOpenExternal": {
+       "open": "Abrir",
+       "cancel": "Cancelar",
+diff --git a/src/renderer/src/i18n/locales/fr.json b/src/renderer/src/i18n/locales/fr.json
+index acdf06762bd..5c391c9eef8 100644
+--- a/src/renderer/src/i18n/locales/fr.json
++++ b/src/renderer/src/i18n/locales/fr.json
+@@ -35735,6 +35735,13 @@
+       "title": "Enregistrer le fichier",
+       "allFiles": "Tous les fichiers"
+     },
++    "frameAttachmentOpen": {
++      "open": "Ouvrir",
++      "cancel": "Annuler",
++      "message": "{{plugin}} veut ouvrir {{file}} depuis {{host}}",
++      "alwaysAllow": "Toujours autoriser les fichiers de chat pour ce plugin",
++      "thisComputer": "cet ordinateur"
++    },
+     "frameOpenExternal": {
+       "open": "Ouvrir",
+       "cancel": "Annuler",
+diff --git a/src/renderer/src/i18n/locales/ja.json b/src/renderer/src/i18n/locales/ja.json
+index 06e0ce93ded..1c2d58fa1fa 100644
+--- a/src/renderer/src/i18n/locales/ja.json
++++ b/src/renderer/src/i18n/locales/ja.json
+@@ -30928,6 +30928,13 @@
+       "title": "ファイルを保存",
+       "allFiles": "すべてのファイル"
+     },
++    "frameAttachmentOpen": {
++      "open": "開く",
++      "cancel": "キャンセル",
++      "message": "{{plugin}} が {{host}} の {{file}} を開こうとしています",
++      "alwaysAllow": "このプラグインにはチャットのファイルを常に許可",
++      "thisComputer": "このコンピューター"
++    },
+     "frameOpenExternal": {
+       "open": "開く",
+       "cancel": "キャンセル",
+diff --git a/src/renderer/src/i18n/locales/ko.json b/src/renderer/src/i18n/locales/ko.json
+index 51bcf5c085c..67f781fe5d4 100644
+--- a/src/renderer/src/i18n/locales/ko.json
++++ b/src/renderer/src/i18n/locales/ko.json
+@@ -35088,6 +35088,13 @@
+       "title": "파일 저장",
+       "allFiles": "모든 파일"
+     },
++    "frameAttachmentOpen": {
++      "open": "열기",
++      "cancel": "취소",
++      "message": "{{plugin}}이(가) {{host}}의 {{file}}을(를) 열려고 합니다",
++      "alwaysAllow": "이 플러그인에 채팅 파일을 항상 허용",
++      "thisComputer": "이 컴퓨터"
++    },
+     "frameOpenExternal": {
+       "open": "열기",
+       "cancel": "취소",
+diff --git a/src/renderer/src/i18n/locales/pt.json b/src/renderer/src/i18n/locales/pt.json
+index 1b60a881f1d..c3b5b4939a7 100644
+--- a/src/renderer/src/i18n/locales/pt.json
++++ b/src/renderer/src/i18n/locales/pt.json
+@@ -35773,6 +35773,13 @@
+       "title": "Salvar arquivo",
+       "allFiles": "Todos os arquivos"
+     },
++    "frameAttachmentOpen": {
++      "open": "Abrir",
++      "cancel": "Cancelar",
++      "message": "{{plugin}} quer abrir {{file}} de {{host}}",
++      "alwaysAllow": "Sempre permitir arquivos de chat para este plugin",
++      "thisComputer": "este computador"
++    },
+     "frameOpenExternal": {
+       "open": "Abrir",
+       "cancel": "Cancelar",
+diff --git a/src/renderer/src/i18n/locales/ru.json b/src/renderer/src/i18n/locales/ru.json
+index 70425108632..eb8026ab330 100644
+--- a/src/renderer/src/i18n/locales/ru.json
++++ b/src/renderer/src/i18n/locales/ru.json
+@@ -36223,6 +36223,13 @@
+       "title": "Сохранить файл",
+       "allFiles": "Все файлы"
+     },
++    "frameAttachmentOpen": {
++      "open": "Открыть",
++      "cancel": "Отмена",
++      "message": "{{plugin}} хочет открыть {{file}} с {{host}}",
++      "alwaysAllow": "Всегда разрешать этому плагину файлы чатов",
++      "thisComputer": "этого компьютера"
++    },
+     "frameOpenExternal": {
+       "open": "Открыть",
+       "cancel": "Отмена",
+diff --git a/src/renderer/src/i18n/locales/tr.json b/src/renderer/src/i18n/locales/tr.json
+index efbf000f2ce..4dac21b8da4 100644
+--- a/src/renderer/src/i18n/locales/tr.json
++++ b/src/renderer/src/i18n/locales/tr.json
+@@ -34871,6 +34871,13 @@
+       "title": "Dosyayı Kaydet",
+       "allFiles": "Tüm Dosyalar"
+     },
++    "frameAttachmentOpen": {
++      "open": "Aç",
++      "cancel": "İptal",
++      "message": "{{plugin}}, {{host}} üzerindeki {{file}} dosyasını açmak istiyor",
++      "alwaysAllow": "Bu eklenti için sohbet dosyalarına her zaman izin ver",
++      "thisComputer": "bu bilgisayar"
++    },
+     "frameOpenExternal": {
+       "open": "Aç",
+       "cancel": "İptal",
+diff --git a/src/renderer/src/i18n/locales/zh-Hant.json b/src/renderer/src/i18n/locales/zh-Hant.json
+index 2448d0ab9f2..51f0fab4d84 100644
+--- a/src/renderer/src/i18n/locales/zh-Hant.json
++++ b/src/renderer/src/i18n/locales/zh-Hant.json
+@@ -34955,6 +34955,13 @@
+       "title": "儲存檔案",
+       "allFiles": "所有檔案"
+     },
++    "frameAttachmentOpen": {
++      "open": "開啟",
++      "cancel": "取消",
++      "message": "{{plugin}} 想要開啟 {{host}} 上的 {{file}}",
++      "alwaysAllow": "一律允許此外掛程式開啟聊天檔案",
++      "thisComputer": "這台電腦"
++    },
+     "frameOpenExternal": {
+       "open": "開啟",
+       "cancel": "取消",
+diff --git a/src/renderer/src/i18n/locales/zh.json b/src/renderer/src/i18n/locales/zh.json
+index 844fb3de6c4..461128eef27 100644
+--- a/src/renderer/src/i18n/locales/zh.json
++++ b/src/renderer/src/i18n/locales/zh.json
+@@ -35123,6 +35123,13 @@
+       "title": "保存文件",
+       "allFiles": "所有文件"
+     },
++    "frameAttachmentOpen": {
++      "open": "打开",
++      "cancel": "取消",
++      "message": "{{plugin}} 想要打开 {{host}} 上的 {{file}}",
++      "alwaysAllow": "始终允许此插件打开聊天文件",
++      "thisComputer": "此电脑"
++    },
+     "frameOpenExternal": {
+       "open": "打开",
+       "cancel": "取消",
+diff --git a/src/shared/plugins/languages/protected-copy-keys.json b/src/shared/plugins/languages/protected-copy-keys.json
+index ddadd998e29..5db676209af 100644
+--- a/src/shared/plugins/languages/protected-copy-keys.json
++++ b/src/shared/plugins/languages/protected-copy-keys.json
+@@ -2149,6 +2149,11 @@
+     "plugins.catalog.managedByNamedTeams",
+     "plugins.catalog.managedByTeam",
+     "plugins.catalog.teamPublisher",
++    "plugins.frameAttachmentOpen.alwaysAllow",
++    "plugins.frameAttachmentOpen.cancel",
++    "plugins.frameAttachmentOpen.message",
++    "plugins.frameAttachmentOpen.open",
++    "plugins.frameAttachmentOpen.thisComputer",
+     "plugins.frameOpenExternal.alwaysAllow",
+     "plugins.frameOpenExternal.cancel",
+     "plugins.frameOpenExternal.message",
+diff --git a/src/shared/plugins/plugin-system-settings.ts b/src/shared/plugins/plugin-system-settings.ts
+index beed68ef544..360fc99726e 100644
+--- a/src/shared/plugins/plugin-system-settings.ts
++++ b/src/shared/plugins/plugin-system-settings.ts
+@@ -20,6 +20,8 @@ export type PluginSystemSettings = {
+   pluginReplacementsOff?: string[]
+   /** Qualified plugin key → hosts the person always allows its frames to open. Main-only. */
+   pluginExternalHostGrants?: Record<string, string[]>
++  /** Qualified plugin keys the person always allows to open chat files. Main-only. */
++  pluginAttachmentOpenGrants?: string[]
+   /** Only toggles the app rail's Plugins page; Plugins stay reachable from Settings. */
+   showPluginsButton?: boolean
+ }
 diff --git a/src/shared/plugins/workers/plugin-host-api-1-14.ts b/src/shared/plugins/workers/plugin-host-api-1-14.ts
 new file mode 100644
 index 00000000000..1da40cdbaf4
@@ -740,10 +1166,10 @@ index 00000000000..1da40cdbaf4
 +export const PLUGIN_HOST_API_1_14_SINCE = '1.4.317'
 diff --git a/src/shared/plugins/workers/plugin-host-api-attachment.ts b/src/shared/plugins/workers/plugin-host-api-attachment.ts
 new file mode 100644
-index 00000000000..45a408e72eb
+index 00000000000..80acc989d95
 --- /dev/null
 +++ b/src/shared/plugins/workers/plugin-host-api-attachment.ts
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,41 @@
 +import { z } from 'zod'
 +import { FRAMES_ONLY, spec } from './plugin-host-method-spec'
 +import { lazyZodSchema } from '../../schema/lazy-zod-schema'
@@ -762,15 +1188,19 @@ index 00000000000..45a408e72eb
 +    path: z.string().min(1).max(4096)
 +  })
 +)
-+/** `reason`: the system opener did not confirm it opened the copy. */
++/** `reason`, when not opened: the person said no, nobody could be asked (Orca's window hidden), or
++ *  the system opener did not confirm it opened the copy. */
 +const attachmentOpenResult = lazyZodSchema(() =>
-+  z.object({ opened: z.boolean(), reason: z.string().max(500).optional() })
++  z.object({
++    opened: z.boolean(),
++    reason: z.enum(['cancelled', 'consent-unavailable', 'not-confirmed']).optional()
++  })
 +)
 +
 +export const PLUGIN_ATTACHMENT_API = {
 +  'attachment.open': spec({
 +    summary:
-+      "Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca reads it through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.",
++      "Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.",
 +    since: 14,
 +    scope: 'desktop',
 +    capability: 'workspace:read',
