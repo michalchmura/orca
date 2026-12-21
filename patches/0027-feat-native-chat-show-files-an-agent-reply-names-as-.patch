@@ -1,0 +1,461 @@
+From 085f66513b2095ebed34a3840d12468dd5f4da14 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Mon, 21 Dec 2026 10:03:45 +0000
+Subject: [PATCH] feat(native-chat): show files an agent reply names as cards
+ with a preview
+
+An agent reply that names a file in the chat's attachment store as `@<path>`
+(the form Orca writes for item comment files, user uploads and agent mail)
+now shows it as a file card, as user messages and mail already do. Stored
+images and PDFs draw their picture (a PDF's first page) on the card. The
+picture is read through the chat attachment reader of the chat's host, so a
+paired server's file draws and opens on the desktop. Paths outside the store,
+in code and in a reply still streaming stay text.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../native-chat/files/NativeChatFileCard.tsx  | 21 +++++-
+ .../files/NativeChatAttachmentThumbnail.tsx   | 44 +++++++++++++
+ .../files/native-chat-attachment-thumbnail.ts | 66 +++++++++++++++++++
+ .../media/files/native-chat-pdf-first-page.ts | 24 +++++++
+ .../media/text/NativeChatTextAttachments.tsx  | 45 +++++++++----
+ .../rows/NativeChatAssistantMessageRow.tsx    | 36 ++++++----
+ .../native-chat-reply-file-cards.test.tsx     | 55 ++++++++++++++++
+ 7 files changed, 264 insertions(+), 27 deletions(-)
+ create mode 100644 src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
+ create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
+ create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
+ create mode 100644 src/renderer/src/components/native-chat/messages/rows/native-chat-reply-file-cards.test.tsx
+
+diff --git a/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx b/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
+index 7d7c295b892..89ac5a14607 100644
+--- a/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
++++ b/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
+@@ -31,7 +31,8 @@ export function NativeChatFileCard({
+   detail,
+   meta,
+   uploadState,
+-  action
++  action,
++  preview
+ }: {
+   variant: 'row' | 'card'
+   path: string
+@@ -41,6 +42,8 @@ export function NativeChatFileCard({
+   meta: ReactNode
+   uploadState?: NativeChatStagedUploadState
+   action: NativeChatFileCardAction | null
++  /** A card's picture of the file (an image, a PDF's first page), drawn above its name. */
++  preview?: ReactNode
+ }): React.JSX.Element {
+   const row = variant === 'row'
+   const uploadCtx = useContext(NativeChatComposerHostOfflineContext)
+@@ -49,7 +52,7 @@ export function NativeChatFileCard({
+     uploadState.retryable !== false &&
+     !(uploadState.unreachable && uploadCtx?.hostOffline)
+   const uploadActive = uploadState?.status === 'uploading'
+-  const content = (
++  const body = (
+     <>
+       {row ? (
+         <FileTypeIcon filePath={path} className="size-3.5 shrink-0" />
+@@ -83,13 +86,25 @@ export function NativeChatFileCard({
+       )}
+     </>
+   )
++  const content =
++    preview && !row ? (
++      <>
++        <span className="block h-36 w-full overflow-hidden border-b border-chat-code-border bg-chat-code-surface">
++          {preview}
++        </span>
++        <span className="flex min-w-0 items-center gap-2.5 px-2.5 py-2">{body}</span>
++      </>
++    ) : (
++      body
++    )
+   const className = cn(
+     'flex min-w-0 items-center text-left text-xs text-chat-foreground-faint',
+     row
+       ? 'h-6 flex-1 gap-2 rounded-md pl-1.5 pr-2'
+       : // Never wider than its column, so a long name truncates instead of overflowing a narrow chat.
+         cn(
+-          'max-w-[min(18rem,100%)] gap-2.5 rounded-lg border px-2.5 py-2',
++          'max-w-[min(18rem,100%)] rounded-lg border',
++          preview ? 'w-72 flex-col items-stretch overflow-hidden' : 'gap-2.5 px-2.5 py-2',
+           uploadFailed ? 'border-destructive/70' : 'border-chat-code-border'
+         )
+   )
+diff --git a/src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx b/src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
+new file mode 100644
+index 00000000000..1cefa3a24e1
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
+@@ -0,0 +1,44 @@
++import { useEffect, useState } from 'react'
++import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
++import {
++  loadNativeChatAttachmentThumbnail,
++  nativeChatThumbnailKind
++} from './native-chat-attachment-thumbnail'
++import { cn } from '@/lib/class-names'
++
++/** Fills its card's picture area; stays empty while loading or when the file can't be drawn. */
++export function NativeChatAttachmentThumbnail({
++  path,
++  target
++}: {
++  path: string
++  target: RuntimeClientTarget | null
++}): React.JSX.Element | null {
++  const key = JSON.stringify([path, target])
++  const [picture, setPicture] = useState<{ key: string; url: string } | null>(null)
++  useEffect(() => {
++    let live = true
++    // A new but equal target re-runs this as a cache hit, and the same picture sets no state.
++    loadNativeChatAttachmentThumbnail(path, target).then(
++      (url) =>
++        live &&
++        setPicture((shown) => (shown?.key === key && shown.url === url ? shown : { key, url })),
++      () => {}
++    )
++    return () => {
++      live = false
++    }
++  }, [key, path, target])
++  return picture?.key === key ? (
++    <img
++      src={picture.url}
++      alt=""
++      draggable={false}
++      // A PDF page is white paper; a picture keeps its own background.
++      className={cn(
++        'size-full object-cover',
++        nativeChatThumbnailKind(path) === 'pdf' && 'bg-white object-top'
++      )}
++    />
++  ) : null
++}
+diff --git a/src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts b/src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
+new file mode 100644
+index 00000000000..dcb57c3f505
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
+@@ -0,0 +1,66 @@
++import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
++import { attachmentBase64Ranges } from '../../../../../../shared/agent-session/agent-session-attachment-paged-read'
++import { attachmentTextBytes } from '../../../../../../shared/attachment-text/attachment-text-source'
++import { filePreviewForPath } from '../../../../../../shared/file-preview/file-preview-kind'
++import { createChatAttachmentReader } from '../text/native-chat-text-attachment-read'
++
++/** Larger files keep a plain card: a thumbnail is not worth reading that much from a paired host. */
++export const NATIVE_CHAT_THUMBNAIL_MAX_BYTES = 10 * 1024 * 1024
++const THUMBNAIL_WIDTH = 288
++const CACHE_LIMIT = 24
++
++// Cards remount as the transcript virtualizes; keep recent pictures so scrolling back costs no read.
++const cache = new Map<string, Promise<string>>()
++
++export function nativeChatThumbnailKind(path: string): 'image' | 'pdf' | null {
++  const kind = filePreviewForPath(path)?.kind
++  return kind === 'image' || kind === 'pdf' ? kind : null
++}
++
++async function load(path: string, target: RuntimeClientTarget | null): Promise<string> {
++  const kind = nativeChatThumbnailKind(path)
++  const preview = filePreviewForPath(path)
++  if (!kind || !preview) {
++    throw new Error('No thumbnail for this file')
++  }
++  const read = createChatAttachmentReader(target)
++  const parts: Uint8Array<ArrayBuffer>[] = []
++  for await (const range of attachmentBase64Ranges(
++    (request) => read(request),
++    path,
++    NATIVE_CHAT_THUMBNAIL_MAX_BYTES
++  )) {
++    parts.push(attachmentTextBytes(range.base64))
++  }
++  if (kind === 'image') {
++    return URL.createObjectURL(new Blob(parts, { type: preview.mimeType }))
++  }
++  const bytes = new Uint8Array(await new Blob(parts).arrayBuffer())
++  const { renderPdfFirstPage } = await import('./native-chat-pdf-first-page')
++  return renderPdfFirstPage(bytes, THUMBNAIL_WIDTH)
++}
++
++/** A picture of a stored chat attachment: the image itself, or a PDF's first page. */
++export function loadNativeChatAttachmentThumbnail(
++  path: string,
++  target: RuntimeClientTarget | null
++): Promise<string> {
++  const key = JSON.stringify([path, target])
++  const cached = cache.get(key)
++  if (cached) {
++    cache.delete(key)
++    cache.set(key, cached)
++    return cached
++  }
++  const loading = load(path, target)
++  cache.set(key, loading)
++  loading.catch(() => cache.delete(key))
++  for (const [oldest, picture] of cache) {
++    if (cache.size <= CACHE_LIMIT) {
++      break
++    }
++    cache.delete(oldest)
++    void picture.then((url) => url.startsWith('blob:') && URL.revokeObjectURL(url)).catch(() => {})
++  }
++  return loading
++}
+diff --git a/src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts b/src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
+new file mode 100644
+index 00000000000..8670ed69de0
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
+@@ -0,0 +1,24 @@
++import * as pdfjsLib from 'pdfjs-dist'
++import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
++import { buildPdfJsDocumentOptions } from '@/components/editor/pdf/pdf-js-document-options'
++
++if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
++  pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
++}
++
++/** The first page as a PNG data URL, `width` CSS pixels wide at the screen's density. */
++export async function renderPdfFirstPage(bytes: Uint8Array, width: number): Promise<string> {
++  const task = pdfjsLib.getDocument(buildPdfJsDocumentOptions({ data: bytes }, document.baseURI))
++  try {
++    const page = await (await task.promise).getPage(1)
++    const scale = (width * window.devicePixelRatio) / page.getViewport({ scale: 1 }).width
++    const viewport = page.getViewport({ scale })
++    const canvas = document.createElement('canvas')
++    canvas.width = Math.ceil(viewport.width)
++    canvas.height = Math.ceil(viewport.height)
++    await page.render({ canvas, viewport }).promise
++    return canvas.toDataURL('image/png')
++  } finally {
++    await task.destroy()
++  }
++}
+diff --git a/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx b/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
+index 4886a8f1e3f..762111104a0 100644
+--- a/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
++++ b/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
+@@ -26,6 +26,8 @@ import {
+ } from '../../links/actions/native-chat-link-click-context'
+ import type { NativeChatFileOpener } from '../../links/actions/use-native-chat-file-link-click'
+ import { NativeChatAttachmentPreview } from '../files/NativeChatAttachmentPreview'
++import { NativeChatAttachmentThumbnail } from '../files/NativeChatAttachmentThumbnail'
++import { nativeChatThumbnailKind } from '../files/native-chat-attachment-thumbnail'
+ import { NativeChatMarkdownImageOwnerContext } from '../images/native-chat-markdown-image-owner'
+ import { useNativeChatVisualOwner } from '../visuals/native-chat-visual-owner'
+ import { handleChatAttachmentClick, isChatAttachmentHtmlPage } from './native-chat-attachment-click'
+@@ -143,11 +145,13 @@ function StructuredAttachmentScope({
+ function AttachmentButton({
+   path,
+   runtimeContext,
+-  stagedScope
++  stagedScope,
++  withPreview
+ }: {
+   path: string
+   runtimeContext?: RuntimeFileOperationArgs | null
+   stagedScope?: string | null
++  withPreview?: boolean
+ }) {
+   const t = useTranslate()
+   useUiLanguageRevision()
+@@ -211,6 +215,11 @@ function AttachmentButton({
+             : nativeChatFileType(path)
+         }
+         uploadState={uploadState}
++        preview={
++          withPreview && !staged && stored && nativeChatThumbnailKind(path) ? (
++            <NativeChatAttachmentThumbnail path={path} target={effectiveTarget} />
++          ) : undefined
++        }
+         action={
+           canOpen
+             ? {
+@@ -256,6 +265,8 @@ export function NativeChatTextAttachments({
+   hideTokens = true,
+   runtimeContext,
+   stagedScope,
++  acceptPath = isAttachmentCardPath,
++  withPreviews = false,
+   renderText
+ }: {
+   content: string
+@@ -263,6 +274,10 @@ export function NativeChatTextAttachments({
+   hideTokens?: boolean
+   runtimeContext?: RuntimeFileOperationArgs | null
+   stagedScope?: string | null
++  /** Which `@` paths become cards; staged paths of this scope always do. */
++  acceptPath?: (path: string) => boolean
++  /** Draw stored images and PDFs on their cards. */
++  withPreviews?: boolean
+   renderText: (text: string) => ReactNode
+ }) {
+   const stagedPaths = useNativeChatStagedScopePaths(stagedScope)
+@@ -275,24 +290,30 @@ export function NativeChatTextAttachments({
+             content,
+             stagedScope
+               ? (path) =>
+-                  isAttachmentCardPath(path) ||
++                  acceptPath(path) ||
+                   (isPairedStagedAttachmentTarget(effectiveTarget, path) && stagedPaths.has(path))
+-              : isAttachmentCardPath
++              : acceptPath
+           )
+         : { paths: [], text: content },
+-    [content, effectiveTarget, stagedPaths, stagedScope, structured]
++    [acceptPath, content, effectiveTarget, stagedPaths, stagedScope, structured]
+   )
++  const cards = paths.map((path) => (
++    <AttachmentButton
++      key={JSON.stringify([path, runtimeContext])}
++      path={path}
++      runtimeContext={runtimeContext}
++      stagedScope={stagedScope}
++      withPreview={withPreviews}
++    />
++  ))
+   return (
+     <>
+       {!hideTokens || text || paths.length === 0 ? renderText(hideTokens ? text : content) : null}
+-      {paths.map((path) => (
+-        <AttachmentButton
+-          key={JSON.stringify([path, runtimeContext])}
+-          path={path}
+-          runtimeContext={runtimeContext}
+-          stagedScope={stagedScope}
+-        />
+-      ))}
++      {withPreviews && paths.length > 0 ? (
++        <div className="mt-2 flex flex-wrap gap-2">{cards}</div>
++      ) : (
++        cards
++      )}
+     </>
+   )
+ }
+diff --git a/src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx b/src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx
+index 9a0a0a458bc..dcc3d275ec0 100644
+--- a/src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx
++++ b/src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx
+@@ -19,6 +19,8 @@ import {
+ import { NATIVE_CHAT_ROW_LANDING_RING } from './native-chat-row-landing-ring'
+ import { NativeChatAgentControls } from '../actions/NativeChatAgentControls'
+ import { NativeChatImageAttachments } from '../../media/images/NativeChatImageAttachments'
++import { NativeChatTextAttachments } from '../../media/text/NativeChatTextAttachments'
++import { isChatAttachmentStorePath } from '../../../../../../shared/native-chat/attachments/native-chat-text-attachment-references'
+ import { NativeChatForkAction } from '../actions/NativeChatForkAction'
+ import type { useNativeChatWorkRun } from '../../tools/runs/use-native-chat-work-run'
+ import { useTranslate } from '@/i18n/use-translate'
+@@ -106,19 +108,29 @@ export function NativeChatAssistantMessageRow({
+         enablePreview={runtimeContext !== undefined}
+       />
+       {shownWords ? (
+-        <NativeChatPacedMarkdown
+-          rowKey={message.id}
+-          data-native-chat-find-entry={isSystem ? undefined : message.id}
+-          savedRevision={message.journalRevision}
++        <NativeChatTextAttachments
+           content={shownWords}
+-          variant="document"
+-          className="text-sm"
+-          renderCodeBlock={isSystem ? NativeChatPlainCodeBlock : NativeChatCodeBlock}
+-          linkifyFilePaths
+-          {...(isSystem ? {} : NATIVE_CHAT_QUOTE_SOURCE_PROPS)}
+-          visualMessageId={message.role === 'assistant' ? message.id : undefined}
+-          // Only the live turn’s prose frontier can be mid-sentence; structured rows have no per-row streaming flag.
+-          streaming={streaming}
++          // Only files in the chat's attachment store: agents also write `@/alias` imports in prose.
++          structured={!isSystem && !streaming}
++          acceptPath={isChatAttachmentStorePath}
++          withPreviews
++          runtimeContext={runtimeContext}
++          renderText={(text) => (
++            <NativeChatPacedMarkdown
++              rowKey={message.id}
++              data-native-chat-find-entry={isSystem ? undefined : message.id}
++              savedRevision={message.journalRevision}
++              content={text}
++              variant="document"
++              className="text-sm"
++              renderCodeBlock={isSystem ? NativeChatPlainCodeBlock : NativeChatCodeBlock}
++              linkifyFilePaths
++              {...(isSystem ? {} : NATIVE_CHAT_QUOTE_SOURCE_PROPS)}
++              visualMessageId={message.role === 'assistant' ? message.id : undefined}
++              // Only the live turn’s prose frontier can be mid-sentence; structured rows have no per-row streaming flag.
++              streaming={streaming}
++            />
++          )}
+         />
+       ) : null}
+       {quiet.nothingToReport ? (
+diff --git a/src/renderer/src/components/native-chat/messages/rows/native-chat-reply-file-cards.test.tsx b/src/renderer/src/components/native-chat/messages/rows/native-chat-reply-file-cards.test.tsx
+new file mode 100644
+index 00000000000..793f1698c49
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/messages/rows/native-chat-reply-file-cards.test.tsx
+@@ -0,0 +1,55 @@
++// @vitest-environment happy-dom
++import { cleanup, render, screen } from '@testing-library/react'
++import { createRef } from 'react'
++import { afterEach, expect, it } from 'vitest'
++import { TooltipProvider } from '@/components/ui/tooltip'
++import type { NativeChatMessage } from '../../../../../../shared/native-chat/native-chat-types'
++import { deriveNativeChatRowContent } from '../../../../../../shared/native-chat/transcript/row-content/native-chat-row-content'
++import { NativeChatAssistantMessageRow } from './NativeChatAssistantMessageRow'
++
++afterEach(() => cleanup())
++
++const STORED =
++  '/home/bot/.config/orca/agent-session-attachments/f36a7726-a8ef-4a43-be04-dc00aed42659/report.pdf'
++
++function renderReply(text: string, working = false) {
++  const message: NativeChatMessage = {
++    id: 'assistant-1',
++    role: 'assistant',
++    blocks: [{ type: 'text', text }],
++    timestamp: 1_800_000_005_000,
++    source: 'transcript'
++  }
++  return render(
++    <NativeChatAssistantMessageRow
++      props={{
++        message,
++        expandSignal: false,
++        endsResponse: true,
++        activeTurnIsWorking: working,
++        trailingRun: working,
++        onScrollMessageToTop: () => {}
++      }}
++      content={deriveNativeChatRowContent(message.blocks)}
++      run={undefined}
++      rowRef={createRef()}
++      scrollToTop={() => {}}
++    />,
++    { wrapper: TooltipProvider }
++  )
++}
++
++it('shows a stored file an agent reply names as a file card instead of its path', () => {
++  const { container } = renderReply(`I made the report.\n\n@${STORED}\n\nOpen it from the card.`)
++  expect(screen.getByRole('button', { name: /report\.pdf/ })).toBeTruthy()
++  expect(container.textContent).not.toContain('agent-session-attachments')
++  expect(container.textContent).toContain('Open it from the card.')
++})
++
++it('leaves paths outside the chat attachment store and in code as text', () => {
++  const { container } = renderReply(
++    `Imports read @/components/ui/button.tsx, and \`@${STORED}\` stays code.`
++  )
++  expect(screen.queryByRole('button', { name: /report\.pdf|button\.tsx/ })).toBeNull()
++  expect(container.textContent).toContain('@/components/ui/button.tsx')
++})
+-- 
+2.43.0
+
