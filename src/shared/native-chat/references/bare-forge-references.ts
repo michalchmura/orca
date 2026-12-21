@@ -16,6 +16,30 @@ export type BareForgeTargets = {
   mentioned: ReadonlyMap<string, string>
   /** The chat's own gitlab.com project. */
   gitlabProjectPath: string | null
+  /** In a chat with no project, as a bot's: the forge of each `owner/repo` its owner can reach. */
+  accessible?: ReadonlyMap<string, 'github' | 'gitlab'>
+}
+
+/** The github.com and gitlab.com projects the owner's accounts can reach, as `owner/repo`. */
+export type AccessibleRepos = { github: readonly string[]; gitlab: readonly string[] }
+
+/** By lowercase path; a path on both forges is left out, as it could mean either. */
+export function accessibleRepoForges({
+  github,
+  gitlab
+}: AccessibleRepos): Map<string, 'github' | 'gitlab'> {
+  const onGitLab = new Set(gitlab.map((path) => path.toLowerCase()))
+  const forges = new Map<string, 'github' | 'gitlab'>()
+  for (const path of github) {
+    const key = path.toLowerCase()
+    if (!onGitLab.delete(key)) {
+      forges.set(key, 'github')
+    }
+  }
+  for (const key of onGitLab) {
+    forges.set(key, 'gitlab')
+  }
+  return forges
 }
 
 const ADDRESS = /https?:\/\/[^\s<>()[\]"'`|]+/g
@@ -83,14 +107,18 @@ function gitLabAddress(path: string, sign: string, number: string): string {
 
 function addressOf(
   [, path, sign, number]: RegExpMatchArray,
-  { mentioned, gitlabProjectPath }: BareForgeTargets
+  { mentioned, gitlabProjectPath, accessible }: BareForgeTargets
 ): string | null {
   if (!sign || !number) {
     return null
   }
   if (path) {
     // Beside a GitLab project, a full project path means GitLab too.
-    return gitlabProjectPath ? gitLabAddress(path, sign, number) : null
+    const forge = gitlabProjectPath ? 'gitlab' : accessible?.get(path.toLowerCase())
+    if (forge === 'gitlab') {
+      return gitLabAddress(path, sign, number)
+    }
+    return forge === 'github' && sign === '#' ? `https://github.com/${path}/issues/${number}` : null
   }
   return (
     mentioned.get(`${sign}${number}`) ??
