@@ -36,9 +36,18 @@ export function useBareForgeReferences(
   variant: 'compact' | 'document' | undefined,
   isGrowing: boolean
 ): CommentMarkdownExtension {
-  const { gitlabProjectPath = null, isFolderChat = false } = useContext(NativeChatLinkPeekContext)
+  const {
+    gitlabProjectPath = null,
+    isFolderChat = false,
+    botGitlabProjectPath = null
+  } = useContext(NativeChatLinkPeekContext)
   const isDocument = variant === 'document'
   const accessible = useAccessibleRepoForges(isDocument && isFolderChat)
+  // Only a project the owner's glab account reaches.
+  const mergeRequestProjectPath =
+    botGitlabProjectPath && accessible.get(botGitlabProjectPath.toLowerCase()) === 'gitlab'
+      ? botGitlabProjectPath
+      : null
   const mentions = useMemo(
     () => (isDocument && !isGrowing ? JSON.stringify([...mentionedForgeAddresses(content)]) : '[]'),
     [content, isDocument, isGrowing]
@@ -48,7 +57,12 @@ export function useBareForgeReferences(
       return extension
     }
     const entries: [string, string][] = JSON.parse(mentions)
-    const targets = { mentioned: new Map(entries), gitlabProjectPath, accessible }
+    const targets = {
+      mentioned: new Map(entries),
+      gitlabProjectPath,
+      accessible,
+      mergeRequestProjectPath
+    }
     const isCertain = entries.length > 0 || gitlabProjectPath !== null || accessible.size > 0
     return {
       ...extension,
@@ -62,5 +76,5 @@ export function useBareForgeReferences(
         ...(isCertain ? [() => (tree: MarkdownNode) => linkBareForgeReferences(tree, targets)] : [])
       ]
     }
-  }, [accessible, extension, gitlabProjectPath, isDocument, mentions])
+  }, [accessible, extension, gitlabProjectPath, isDocument, mentions, mergeRequestProjectPath])
 }
