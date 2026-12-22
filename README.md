@@ -38,7 +38,7 @@ Upstream states are as of 2026-12-20.
 | In a chat that runs in a folder, such as a bot's, `owner/repo#123` (and `group/project!12`) becomes a pill when it names a project your `gh` or `glab` account owns, collaborates on or reaches through an organization or group: on github.com or gitlab.com, whichever has it. Any other reference, and a bare `#123`, stays text, since its host or project would be a guess ([details](#links-in-a-chat)). | Mac app | [0026](patches/0026-feat-native-chat-link-owner-repo-n-in-folder-chats-s.patch) | [#67](https://github.com/michalchmura/orca/pull/67), [#76](https://github.com/michalchmura/orca/pull/76) | Issue [#76096](https://github.com/stablyai/orca/issues/76096), open; PR [#76106](https://github.com/stablyai/orca/pull/76106), closed: it linked every `owner/repo#123` to github.com; the account list was offered there |
 | A file an agent names in its chat reply as `@<path>` of the chat's attachment store, such as one it attached to an item with `orca bot item comment --file`, shows as a file card under the reply instead of the path. Pictures and PDFs show on the card (a PDF's first page), also for a chat on a paired server; a click opens the file as other chat files open ([details](#files-in-an-agents-reply)). | Mac app | [0027](patches/0027-feat-native-chat-show-files-an-agent-reply-names-as-.patch) | [#70](https://github.com/michalchmura/orca/pull/70) | Issue [#76122](https://github.com/stablyai/orca/issues/76122), open; PR [#76126](https://github.com/stablyai/orca/pull/76126), open; part of issue [#74868](https://github.com/stablyai/orca/issues/74868), open |
 | In a bot's chat, a bare `!72` becomes a merge request pill when every live workspace the bot made is a checkout of one gitlab.com project that your `glab` account can reach. A bare `#12` there still stays text, since it names the bot's own items, and a bot that works on several projects links none ([details](#links-in-a-chat)). | Mac app | [0028](patches/0028-feat-native-chat-link-n-in-a-bot-s-chat-to-the-GitLa.patch) | [#82](https://github.com/michalchmura/orca/pull/82) | Not offered: it builds on 0026's account list, which upstream did not take ([#76106](https://github.com/stablyai/orca/pull/76106)) |
-| Settings → Updates orders servers by their fork build too: one on `1.4.316+nq.21` reads "Older than this app" next to an app on `1.4.316+nq.24`, not "Up to date". An SSH host the app manages is offered the app's newer build ([details](#how-the-hourly-job-works)). | Mac app | [0030](patches/0030-fix-updates-order-servers-by-their-nq-build-in-the-v.patch) | [#87](https://github.com/michalchmura/orca/pull/87) | None, fork only |
+| Settings → Updates orders servers by their fork build too: one on `1.4.316+nq.21` reads "Older than this app" next to an app on `1.4.316+nq.24`, not "Up to date". An SSH host the app manages is offered the app's newer build, and one on a newer build keeps it instead of being replaced on connect ([details](#hosts-the-mac-manages-over-ssh-settings--ssh-hosts)). | Mac app | [0030](patches/0030-fix-updates-order-servers-by-their-nq-build-in-the-v.patch) | [#87](https://github.com/michalchmura/orca/pull/87), [#92](https://github.com/michalchmura/orca/pull/92) | None, fork only |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | When the [updater](#install-update-go-back) has downloaded a new version, Orca offers to restart for it: **Restart when safe** (chosen by itself after a 10-second countdown), **Restart now** or **Dismiss**. It also asks about plugin updates that want more access ([details](#updates-reach-every-computer)). | Mac app | [mac/0003](patches/mac/0003-nq-offer-to-restart-for-a-downloaded-nq-build-and-as.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | None, fork only |
@@ -140,12 +140,14 @@ desktop would mark the server older than itself (a manual update, or an offered 
 wherever the server's self-updater runs), and `engines.orca: ">=1.4.314"` plugins would refuse to
 load.
 
-Only the check that compares a server with the app counts the build, from patch 0030 on:
+Only the checks that compare a server with the app count the build, from patch 0030 on:
 `1.4.316 < 1.4.316+nq.1 < 1.4.316+nq.10 < 1.4.317` (`remote-server-version-skew.ts`). A server
 behind only by its build reads "Older than this app" and gets no **Update** button, because its own
 updater can fetch official releases only; [its fork updater](#servers-follow-new-releases-by-themselves)
 brings it forward. An SSH host the Mac app manages does get **Update**, which installs the app's own
-build. An official desktop app still shows both as up to date.
+build, and never replaces a newer build there without Force
+([details](#hosts-the-mac-manages-over-ssh-settings--ssh-hosts)). An official desktop app still
+shows both as up to date.
 
 Releases cut before this stamp (`v1.4.314-nq.1`) report plain `1.4.314`. The plan step only
 counts a release as done for a patch series when its notes carry `nq-app-version:`.
@@ -1117,7 +1119,14 @@ Here the desktop app owns orcad, and no setting or environment variable points i
 - The Mac installs its orcad under the SSH login's `~/.orca-remote` with data in `~/.orca`, never
   in `~/.local/share/orca-server`, so this path cannot overwrite a paired fork server. On every
   connect it activates its own bundled build when that differs from the active one
-  (`planManagedOrcadAutoUpdate`), whatever the Update behavior setting says.
+  (`planManagedOrcadAutoUpdate`), whatever the Update behavior setting says, unless the host last ran
+  a newer version.
+- "Newer" counts the fork build from patch 0030 on. So after you go back a build on the Mac
+  (`orca-nq install <older tag>`), or connect from a second Mac on an older build, the host keeps its
+  newer server: an app on `1.4.316+nq.24` no longer replaces `1.4.316+nq.25`. If that server was
+  stopped, the older app does not start it. Update the app, or put its older server on the host on
+  purpose with `orca environment update --environment <server> --force`. The official app and fork
+  builds before 0030 do not have this check within one release: they still replace it.
 - On connect, the Mac uploads the orcad bundled inside its own app. The readiness probe accepts
   only a server whose launcher build hash matches the bundle that client holds
   (`probeManagedOrcadReadiness`). If you replace files on the host by hand, the Mac rejects the
