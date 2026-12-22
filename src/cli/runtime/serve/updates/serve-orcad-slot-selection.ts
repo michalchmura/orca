@@ -1,9 +1,6 @@
 /** Chooses what a supervised standalone server boots. A committed slot never falls through to the base tarball unproven. */
 import { join } from 'node:path'
-import {
-  compareAppVersions,
-  isValidAppVersion
-} from '../../../../shared/app-lifecycle/identity/app-version'
+import { isValidAppVersion } from '../../../../shared/app-lifecycle/identity/app-version'
 import {
   ORCAD_STANDALONE_TARBALL_CORE_ARTIFACTS,
   ORCAD_TARBALL_CORE_ARTIFACTS
@@ -16,6 +13,7 @@ import {
   rollBackUnchangedOrcadActivation
 } from '../../../../main/managed-server/orcad-serve-update-runtime'
 import { errorMessage } from '../../../../shared/errors/error-message'
+import { compareServerSkew } from '#shared/remote-runtime/host-updates/remote-server-version-skew'
 import { isFile, resolveOrcadSlotRuntime } from './serve-orcad-pinned-runtime'
 import { chooseSupervisedOrcadRuntime } from './serve-orcad-runtime-choice'
 import {
@@ -62,7 +60,8 @@ function compareActiveToBase(
   if (!base || !activeApp || !isValidAppVersion(activeApp) || !isValidAppVersion(base.appVersion)) {
     return null
   }
-  return compareAppVersions(activeApp, base.appVersion)
+  // A fork build beats the official slot of its version, which would update itself.
+  return compareServerSkew(activeApp, base.appVersion)
 }
 
 /** True when a strictly newer manual base tarball outranks the committed active slot. */

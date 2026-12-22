@@ -10,6 +10,7 @@ import {
   type RemoteServerUpdaterSnapshot,
   type RemoteServerUpdateSupport
 } from '#shared/remote-runtime/host-catalog/remote-server-update'
+import { forkBuildNumber } from '../../../shared/remote-runtime/host-updates/remote-server-version-skew'
 import { orcadUpdateNoticePath } from '#shared/remote-runtime/serve-supervisor/orcad-supervised-update-handoff'
 import { normalizeTagToVersion } from '#shared/updater/release-channel'
 import type { UpdateStatus } from '#shared/updater/update-status-types'
@@ -68,6 +69,9 @@ const SUPPORT: RemoteServerUpdateSupport = {
   reason: 'available'
 }
 
+const FORK_BUILD_MESSAGE =
+  'This server runs an nq build of Orca, which the official update would replace. Nothing was changed. It gets its updates from github.com/michalchmura/orca.'
+
 type Operation = { kind: 'checking' | 'downloading' | 'installing'; settled: Promise<void> }
 
 export async function createOrcadRemoteUpdaterController(
@@ -109,13 +113,18 @@ export async function createOrcadRemoteUpdaterController(
     return {
       appVersion,
       runtimeId,
-      support: orcadRemoteUpdateSupport(appVersion, support),
+      support: forkBuildNumber(appVersion)
+        ? { ...support, automatic: false, reason: 'disabled-by-host-policy' }
+        : orcadRemoteUpdateSupport(appVersion, support),
       status,
       ...(ADVERTISES_CAPABILITY ? { pinnedVersionSupported: true as const } : {})
     }
   }
 
-  const assertIdle = (): void => {
+  const assertCanUpdate = (): void => {
+    if (forkBuildNumber(getAppVersion())) {
+      throw new Error(FORK_BUILD_MESSAGE)
+    }
     if (signal.aborted) {
       throw new Error('This server is stopping. Try again once it is back.')
     }
@@ -214,6 +223,9 @@ export async function createOrcadRemoteUpdaterController(
   ): Promise<void> => {
     let admission: { release: () => void } | null = null
     try {
+      if (forkBuildNumber(fromVersion)) {
+        throw new Error(FORK_BUILD_MESSAGE)
+      }
       await assertOrcadInstallAllowed(fromVersion, candidate.appVersion, options.fetch, signal)
       await assertStoreWritable()
       if (!(await isSlotComplete(candidate.remoteDir))) {
@@ -307,7 +319,7 @@ export async function createOrcadRemoteUpdaterController(
     check: (runtimeId, checkOptions) => {
       // A phone names no version: it asks for the newest one.
       const targetTag = checkOptions?.targetTag?.trim() || undefined
-      assertIdle()
+      assertCanUpdate()
       if (targetTag) {
         assertOrcadPinnedVersionAllowed(getAppVersion(), targetTag)
       }
@@ -319,7 +331,7 @@ export async function createOrcadRemoteUpdaterController(
       }
     },
     download: (runtimeId) => {
-      assertIdle()
+      assertCanUpdate()
       if (status.state === 'downloaded' && stagedCandidate) {
         return getSnapshot(runtimeId)
       }
@@ -332,7 +344,7 @@ export async function createOrcadRemoteUpdaterController(
     },
     install: async (runtimeId, installOptions) => {
       const expectedVersion = requireOrcadUpdatePin(installOptions?.expectedVersion)
-      assertIdle()
+      assertCanUpdate()
       const candidate = stagedCandidate
       if (
         !candidate ||
@@ -348,6 +360,10 @@ export async function createOrcadRemoteUpdaterController(
       return { accepted: true, fromVersion, targetVersion: candidate.appVersion, runtimeId }
     },
     startSchedule: (scheduleHost) => {
+      if (forkBuildNumber(getAppVersion())) {
+        // Its own search finds only official releases.
+        return
+      }
       schedule ??= runOrcadUpdateSchedule({
         ...createOrcadSelfUpdate(scheduleHost, selfUpdatePorts, failedVersions),
         checksEnabled: scheduleHost.checksEnabled,

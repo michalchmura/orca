@@ -14,7 +14,8 @@ export function managedUpdateLine(
         text: t(
           'auto.components.settings.sshHostServer.hostNewer',
           'Runs a newer version of Orca’s server than this app; it keeps that version.'
-        )
+        ),
+        ...withDetail(update.detail)
       }
     case 'deferred':
       return {

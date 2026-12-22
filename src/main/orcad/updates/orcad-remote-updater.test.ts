@@ -118,6 +118,42 @@ async function makeServer(overrides: Partial<OrcadRemoteUpdaterSetupOptions> = {
   }
 }
 
+describe('a fork build', () => {
+  it('refuses the official release at every step, whoever asks, and stops nothing', async () => {
+    let version = '1.4.300'
+    const server = await makeServer({ getAppVersion: () => version })
+    await server.download()
+    version = '1.4.300+nq.1'
+
+    expect(server.updater.getSnapshot('runtime').support).toMatchObject({ automatic: false })
+    expect(() => server.updater.check('runtime', CHECK_PIN)).toThrow(/nq build/)
+    // As a phone asks: for the newest one.
+    expect(() => server.updater.check('runtime')).toThrow(/nq build/)
+    expect(() => server.updater.download('runtime')).toThrow(/nq build/)
+    await expect(server.updater.install('runtime', INSTALL_PIN)).rejects.toThrow(/nq build/)
+    expect(existsSync(server.intentPath)).toBe(false)
+    expect(server.host.stops).toEqual([])
+  })
+})
+
+describe('a fork build left alone', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('never looks for the official release by itself', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const server = await makeServer({ getAppVersion: () => '1.4.300+nq.1' })
+    server.updater.startSchedule({
+      checksEnabled: () => true,
+      installsEnabled: () => true,
+      delayDays: () => 0,
+      hasWork: () => false,
+      isQuiet: async () => true
+    })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(server.state()).toBe('idle')
+  })
+})
+
 describe('terminal admission across an install', () => {
   it('a working step holds the restart back until it ends, also after its move was released', async () => {
     const server = await makeServer()

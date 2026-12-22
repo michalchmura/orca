@@ -93,17 +93,27 @@ export async function checkManagedServerUpdate(
             reason: 'update_failed',
             recorded: true
           }
-        : skipped(result.reason, deps.recordedUpdateFailure(target))
+        : skipped(result.reason, deps.recordedUpdateFailure(target), environmentId)
   }
 }
 
 function skipped(
   reason: ManagedOrcadAutoUpdateSkip,
-  failure: string | null
+  failure: string | null,
+  environmentId: string
 ): HostServerUpdateOnConnect {
   switch (reason) {
     case 'host-newer':
-      return { note: { state: 'host-newer' }, reason: 'update_host_newer', recorded: false }
+      return {
+        note: {
+          state: 'host-newer',
+          detail:
+            'Update this app to match the server. To put this app’s older server on the host ' +
+            `anyway, run: orca environment update --environment ${environmentId} --force`
+        },
+        reason: 'update_host_newer',
+        recorded: false
+      }
     // Re-offering a just-rolled-back build would make the host flap.
     case 'rolled-back':
       return { note: { state: 'rolled-back' }, reason: 'update_rolled_back', recorded: false }
