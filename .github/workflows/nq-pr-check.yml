@@ -81,7 +81,10 @@ jobs:
             fi
             git checkout -q --detach FETCH_HEAD
             if [ "$ref" = main ]; then patches=("${main_patches[@]}"); else patches=("${release_patches[@]}"); fi
-            if git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${patches[@]}"; then
+            rc=0
+            ../.nq/scripts/nq-apply-patches.sh "${patches[@]}" > ../report.txt || rc=$?
+            cat ../report.txt
+            if [ "$rc" = 0 ]; then
               echo "${#patches[@]} patches apply on upstream ${ref#refs/tags/} ($(git rev-parse --short FETCH_HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
               if ! git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${mac_patches[@]}"; then
                 git am --abort || true
@@ -94,8 +97,7 @@ jobs:
               fi
             else
               echo "::error::patches/ does not apply on upstream ${ref#refs/tags/}; see README.md#updating-the-patches"
-              git diff --name-only --diff-filter=U | sed "s/^/conflict: /" || true
-              git am --abort
+              { echo "### Patches fail on upstream ${ref#refs/tags/}"; echo '```'; cat ../report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
               failed=1
             fi
             cd ..

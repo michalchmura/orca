@@ -83,7 +83,8 @@ shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, shellcheck on `
 tests in `scripts/*.test.mjs` (the server updater, against a fake GitHub and a stubbed systemd), and
 `git am --3way` of `patches/*.patch`, then `patches/mac/*.patch`, on upstream `main` and on the latest
 upstream release. A patch that does not apply fails the check, except that `patches/mac/` only warns
-on `main`. Branch protection on `nq/automation` requires a PR and a passing `pr-check`.
+on `main`. The check names every patch in `patches/` that fails. It also refuses
+[short blob hashes](#updating-the-patches). Branch protection on `nq/automation` requires a PR and a passing `pr-check`.
 
 Last, it runs upstream's `teammate-rules.test.ts` on the patched release. That test fails when a patch
 adds an RPC method without saying whether teammates of a shared bot may call it. Classify the method
@@ -97,12 +98,17 @@ every hour, with cron as the fallback. It also runs on `workflow_dispatch`, whic
 group makes runs queue instead of overlapping.
 
 1. **plan**: picks the latest stable upstream release (`gh release view -R stablyai/orca`). It
-   hashes `patches/*.patch` and `patches/mac/*.patch` to get the series hash and finds the next free
+   hashes `patches/*.patch` and `patches/mac/*.patch` to get the series hash (blob hashes count with 11
+   digits, so writing them in full makes no release) and finds the next free
    `<tag>-nq.<n>`. It stops if a release for this tag and series hash already exists.
 2. **track-main**: fast-forwards `main` from upstream, then applies `patches/` to upstream `main`
-   and pushes `nq/main`.
+   and pushes `nq/main`. Patches that fail here do not fail the run, because releases follow tags.
+   `nq/main` then stays as it was, and **main-issue** opens or updates one issue labelled
+   `nq-main-conflict` that names every one of them: the next upstream release will break on these. The
+   issue closes once all of them apply.
 3. **build** (x64 and arm64, on GitHub-hosted runners): checks out the upstream tag, runs
-   `git am --3way patches/*.patch`, then `pnpm tc:node` and the tests the patches touch. It builds
+   `git am --3way` on each of `patches/*.patch` (one that fails turns the run red, and the rest are
+   still tried so that the issue names them all), then `pnpm tc:node` and the tests the patches touch. It builds
    the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs three smokes: upstream's
    start/pair/terminal smoke, `scripts/nq-plugin-smoke.mjs` and `scripts/nq-claude-account-smoke.mjs`.
    The last gives one bot an account and checks which account every launched Claude gets, with a stub
@@ -116,8 +122,9 @@ group makes runs queue instead of overlapping.
    `nq-series:`.
 5. **start-mac-app**: starts `nq-mac-app.yml` for the new release. See [Mac app](#mac-app).
 6. **report-failure / close-failure**: any failed job opens one issue labelled `nq-sync-failure`,
-   or updates the open one. The issue lists the failing job and step and quotes the last log lines.
-   A later green run closes it. A failed run never publishes a release.
+   or updates the open one. The issue lists the failing job and step, every patch that does not apply on
+   the release tag, and the last log lines. A later green run closes it. A failed build never publishes
+   a release.
 
 **Why release tags, not every main commit.** Upstream cuts a stable release about once a day
 (v1.4.305 to v1.4.314 took seven days). Each release has a qualified `package.json` version.
@@ -976,7 +983,8 @@ there by itself:
 
 ## Updating the patches
 
-When **Apply patches** fails, the issue names the conflicting patch. To rebase the series:
+The issue names every patch that does not apply. One that shares a file with an earlier failed patch
+may fail only because of that one. To rebase the series:
 
 ```sh
 git clone https://github.com/michalchmura/orca && cd orca
@@ -985,10 +993,18 @@ git checkout -b rebase v1.4.315
 git am --3way ../path/to/nq/automation/patches/*.patch   # resolve, git am --continue
 # for the Mac app, do the same with patches/mac/*.patch on top, and export it separately
 pnpm install && pnpm tc:node                              # plus the patch tests
-git format-patch -o /tmp/p v1.4.315..HEAD
+git format-patch --full-index -o /tmp/p v1.4.315..HEAD
 # on a branch from nq/automation, replace patches/*.patch with /tmp/p/*.patch and open a PR into
 # nq/automation; once it is merged, run the workflow
 ```
+
+`--full-index` writes full blob hashes. The sync fetches upstream main without file contents, and from
+a short hash git cannot fetch the old version of a file that a 3-way merge needs: it stops with
+`could not build fake ancestor`, even when the change would merge. `pr-check` refuses short hashes in
+`patches/` and `patches/main-only/`. It does not check `patches/mac/`, which must apply only on the
+release. That is fetched whole but without history, so an old version is missing there either way.
+A file that an earlier patch also changes can still fail like this on main, because upstream does not
+have the version in between.
 
 When upstream main merges its own version of a patch, list the patch file in
 `patches/upstream-merged` with the upstream PR: `pr-check` and the sync's main check then skip it, while
