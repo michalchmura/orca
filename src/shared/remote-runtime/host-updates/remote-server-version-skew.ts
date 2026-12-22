@@ -1,5 +1,15 @@
 import { compareAppVersions, isValidAppVersion } from '../../app-lifecycle/identity/app-version'
 
+/** The fork's build number in `1.4.316+nq.24`; 0 for an official build. */
+function forkBuildNumber(version: string): number {
+  return Number(version.match(/\+nq\.(\d+)$/)?.[1] ?? 0)
+}
+
+/** Semver order, then the fork's `+nq.N`, which semver and compareAppVersions ignore. */
+export function compareServerSkew(left: string, right: string): number {
+  return compareAppVersions(left, right) || forkBuildNumber(left) - forkBuildNumber(right)
+}
+
 /** Whether the remote host runs an older Orca version than this client. */
 export function isRemoteServerOlderThanClientVersion(
   hostVersion: string | null | undefined,
@@ -12,7 +22,19 @@ export function isRemoteServerOlderThanClientVersion(
     localVersion !== null &&
     isValidAppVersion(currentVersion) &&
     isValidAppVersion(localVersion) &&
-    compareAppVersions(currentVersion, localVersion) < 0
+    compareServerSkew(currentVersion, localVersion) < 0
+  )
+}
+
+/** Behind this app only by fork builds of one release, which no official update can close. */
+export function isRemoteServerOlderForkBuild(
+  hostVersion: string | null,
+  clientVersion: string
+): boolean {
+  return (
+    hostVersion !== null &&
+    isRemoteServerOlderThanClientVersion(hostVersion, clientVersion) &&
+    compareAppVersions(hostVersion, clientVersion) === 0
   )
 }
 
@@ -30,11 +52,15 @@ export function restingRemoteServerVersion(entry: {
   ) {
     return { phase: 'manual', targetVersion: null }
   }
-  const skew = compareAppVersions(currentVersion, clientVersion)
+  if (compareAppVersions(currentVersion, clientVersion) < 0) {
+    return { phase: 'manual', targetVersion: clientVersion }
+  }
   return {
-    phase: skew < 0 ? 'manual' : 'current',
+    phase: 'current',
     // A newer server is not heading to this app's version; offering it would read as a downgrade.
-    targetVersion: skew > 0 ? currentVersion : clientVersion
+    // One behind only by fork builds has no official release to head to.
+    targetVersion:
+      compareServerSkew(currentVersion, clientVersion) === 0 ? clientVersion : currentVersion
   }
 }
 
@@ -48,7 +74,7 @@ export function getRemoteServerNewerThanClientVersion(entry: {
     clientVersion &&
     isValidAppVersion(currentVersion) &&
     isValidAppVersion(clientVersion) &&
-    compareAppVersions(currentVersion, clientVersion) > 0
+    compareServerSkew(currentVersion, clientVersion) > 0
     ? clientVersion
     : null
 }
