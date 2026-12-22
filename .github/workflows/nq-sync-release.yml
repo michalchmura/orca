@@ -230,6 +230,8 @@ jobs:
           repository: ${{ env.UPSTREAM_REPO }}
           ref: ${{ needs.plan.outputs.tag }}
           fetch-depth: 1
+          # Git then fetches the old file versions that a 3-way merge of a patch needs.
+          filter: blob:none
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
@@ -238,9 +240,8 @@ jobs:
       - name: Apply patches
         run: |
           set -euo pipefail
-          patches=(.nq/patches/*.patch)
-          .nq/scripts/nq-apply-patches.sh "${patches[@]}"
-          git log --oneline -n "${#patches[@]}"
+          .nq/scripts/nq-apply-series.sh .nq/patches
+          git log --oneline -n 40 | cat
       - uses: ./.github/actions/install-node-dependencies
       - name: Stamp the fork version
         run: |
@@ -320,9 +321,10 @@ jobs:
         run: |
           set -euo pipefail
           git init -q src && cd src
-          git fetch -q --depth=1 "https://github.com/$UPSTREAM_REPO.git" "refs/tags/$TAG:refs/tags/$TAG"
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          git fetch -q --filter=blob:none --depth=1 upstream "refs/tags/$TAG:refs/tags/$TAG"
           git checkout -q -B nq/release "$TAG"
-          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way ../.nq/patches/*.patch
+          ../.nq/scripts/nq-apply-series.sh ../.nq/patches
           echo "patched=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           target="$GITHUB_SHA"
           if git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/release:refs/heads/nq/release; then

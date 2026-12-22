@@ -108,6 +108,54 @@ test('all patches apply on the tag they were cut from', () => {
   assert.match(stdout, /^4 of 4 patches apply$/m)
 })
 
+/** patches/ for a tag: 0002 and 0003 fit only the old one, and main-only/0001 stands in on newer code. */
+function series(name, { standIn = true } = {}) {
+  const source = upstream(name)
+  const dir = path.dirname(source.patches[0])
+  git(source.dir, 'checkout', '-q', '-b', 'work', 'main')
+  const b = path.join(source.dir, 'b')
+  fs.writeFileSync(b, fs.readFileSync(b, 'utf8').replace('\n20 upstream\n', '\n20 upstream and ours\n'))
+  git(source.dir, 'commit', '-qam', 'stand-in')
+  fs.writeFileSync(path.join(dir, 'upstream-merged'), '0002-conflicts.patch o/r#1\n0003-follows.patch o/r#1\n')
+  if (standIn) { git(source.dir, 'format-patch', '-q', '--full-index', '-1', '-o', path.join(dir, 'main-only')) }
+  return { source, dir }
+}
+
+test('a release gets the release patches, or the ones for main when only those fit', () => {
+  for (const [ref, subjects, note] of [
+    ['v1', ['applies', 'follows', 'conflicts', 'merges'], /release patches/],
+    ['main', ['stand-in', 'applies', 'merges', 'upstream'], /patches for upstream main/]
+  ]) {
+    const { source, dir } = series(`series-${ref}`)
+    const clone = partialClone(source, `series-${ref}`, ref)
+    const { status, stdout } = run('nq-apply-series.sh', [dir], { cwd: clone })
+    assert.equal(status, 0, stdout)
+    assert.match(stdout, note)
+    assert.doesNotMatch(stdout, /patch failed/)
+    assert.deepEqual(git(clone, 'log', '--format=%s', '-4').split('\n'), subjects)
+  }
+})
+
+test('a release that neither set fits names what fails in the closer one', () => {
+  const { source, dir } = series('series-none')
+  const file = path.join(dir, 'main-only', fs.readdirSync(path.join(dir, 'main-only'))[0])
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('20 upstream', '20 other'))
+  const { status, stdout } = run('nq-apply-series.sh', [dir], { cwd: partialClone(source, 'series-none') })
+  assert.equal(status, 3, stdout)
+  const failed = stdout.split('\n').filter((line) => line.startsWith('patch failed: '))
+  assert.equal(failed.length, 1, stdout)
+  assert.match(failed[0], /stand-in/)
+})
+
+test('without patches for main, a release that does not fit fails once', () => {
+  const { source, dir } = series('series-plain', { standIn: false })
+  fs.rmSync(path.join(dir, 'upstream-merged'))
+  const { status, stdout } = run('nq-apply-series.sh', [dir], { cwd: partialClone(source, 'series-plain') })
+  assert.equal(status, 3, stdout)
+  assert.equal(stdout.match(/^patch failed: /gm).length, 2, stdout)
+  assert.equal(run('nq-apply-series.sh', ['/nowhere'], { cwd: source.dir }).status, 2)
+})
+
 test('a broken call is an error, not a list of failed patches', () => {
   const source = upstream('broken')
   assert.equal(run('nq-apply-patches.sh', [], { cwd: source.dir }).status, 2)

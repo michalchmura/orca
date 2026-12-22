@@ -1,0 +1,83 @@
+From 75dbd58c5670035a137111e5a421db49c449681b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Tue, 22 Dec 2026 22:00:22 +0000
+Subject: [PATCH] fix(bots): keep a bot's own account when a manual switch
+ continues limited chats
+
+Upstream main continues usage-limited chats after a manual switch of the host's account
+(stablyai/orca#74405). A chat on its bot's own account stays on that account, so continuing it
+only repeats the limit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ...-session-usage-limit-selected-pins.test.ts | 35 +++++++++++++++++++
+ ...ured-agent-session-usage-limit-selected.ts |  7 +++-
+ 2 files changed, 41 insertions(+), 1 deletion(-)
+ create mode 100644 src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-selected-pins.test.ts
+
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-selected-pins.test.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-selected-pins.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0c1ae3395d23eddd426c3ed55059ea6643aa425
+--- /dev/null
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-selected-pins.test.ts
+@@ -0,0 +1,35 @@
++import { afterEach, expect, it } from 'vitest'
++import { installClaudeAccountPins } from '../../../claude-accounts/profiles/routing/claude-account-pins'
++import { hostTestRestingOptionsRecord } from '../host/testing/structured-agent-session-host-test-data.test-fixture'
++import { SelectedAccountChats } from './structured-agent-session-usage-limit-selected'
++
++afterEach(() => installClaudeAccountPins(undefined))
++
++it("a switch of the host's account never continues a chat on its bot's own account", async () => {
++  installClaudeAccountPins({
++    pinOf: ({ sessionId }) => (sessionId === 'pinned' ? 'bot-account' : undefined),
++    noteStarted: () => {}
++  })
++  const store = {
++    getRecord: (id: string) => ({
++      ...hostTestRestingOptionsRecord(id),
++      sessionId: id,
++      provider: 'claude'
++    }),
++    listVisibleSessionIds: () => ['pinned', 'free'],
++    listBackgroundSessionIds: () => []
++  }
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: enqueue reads only the store and ticks.
++  const context = {
++    deps: { host: { store } },
++    tick: async () => {}
++  } as unknown as ConstructorParameters<typeof SelectedAccountChats>[0]
++  const selected = new SelectedAccountChats(context)
++  await selected.enqueue({
++    provider: 'claude',
++    switchedAt: 1,
++    usable: () => true,
++    current: () => true
++  })
++  expect([...selected['pending'].keys()]).toEqual(['free'])
++})
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-selected.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-selected.ts
+index 93a3066f3bd6d274aea15cb327d7cd4b50aebbc1..6d5d97cfdeeb0e6e4cee9c9cce4d66b39ea4b2f7 100644
+--- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-selected.ts
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-selected.ts
+@@ -1,3 +1,4 @@
++import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
+ import { isOwnerFiled } from '../../../runtime/terminal/records/pty-audience'
+ import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-relaunch'
+ import * as cuts from './structured-agent-session-usage-limit-disposition'
+@@ -25,7 +26,11 @@ export class SelectedAccountChats {
+   private open(provider: string) {
+     const { store } = this.context.deps.host
+     const ids = cuts.openUsageLimitChats(store)
+-    return ids.filter((id) => store.getRecord(id)?.provider === provider)
++    // A chat on its bot's own account keeps it, whatever the host selects.
++    return ids.filter((id) => {
++      const record = store.getRecord(id)
++      return record?.provider === provider && claudeChatPin(record) === undefined
++    })
+   }
+ 
+   retain(shown: ReadonlySet<string>) {
+-- 
+2.43.0
+

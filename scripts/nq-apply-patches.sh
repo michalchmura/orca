@@ -22,11 +22,11 @@ for patch in "$@"; do
     applied=$((applied + 1))
     continue
   fi
-  conflicts="$(git diff --name-only --diff-filter=U | paste -sd ' ')"
+  conflicts="$(git diff --name-only --diff-filter=U | paste -sd ' ' -)"
   if [ -n "$conflicts" ]; then
     reason="conflict in $conflicts"
   else
-    reason="$(grep -E '^(error|fatal):' "$log" | awk '!seen[$0]++' | head -n 3 | sed -E 's/^(error|fatal): //' | paste -sd ' ' || true)"
+    reason="$(grep -E '^(error|fatal):' "$log" | awk '!seen[$0]++' | head -n 3 | sed -E 's/^(error|fatal): //' | paste -sd ' ' - || true)"
   fi
   am --abort >/dev/null 2>&1 || true
   # Without the earlier patch, a later one on the same file can fail for no reason of its own.

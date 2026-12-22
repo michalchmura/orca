@@ -1,4 +1,4 @@
-From c72c8e8a6dacbb014c46f5fa73b394c61eacb934 Mon Sep 17 00:00:00 2001
+From 9492a0f0c05eff895767abb3eb02fcce9a03b465 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:00:57 +0000
 Subject: [PATCH] feat(bots): run a bot and its workers on a Claude account of
@@ -69,7 +69,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../catalog/claude-session-account-usage.ts   |   4 +-
  .../structured-agent-session-create.ts        |   2 +
  .../claude-running-pane-account-move.ts       |   4 +-
- .../chat/structured-session-account-home.ts   |  17 +-
+ .../chat/structured-session-account-home.ts   |  15 +-
  .../chat/structured-session-create-support.ts |  17 +-
  .../agent-session-failure-words-text.ts       |   1 +
  .../claude/claude-profile-routing.ts          |   3 +
@@ -85,7 +85,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/bots/bot-wake-connection.test.ts   |   1 +
  .../rpc-contract/bots-lifecycle-params.ts     |   2 +
  src/shared/rpc-contract/bots-params.ts        |   6 +
- 64 files changed, 952 insertions(+), 75 deletions(-)
+ 64 files changed, 951 insertions(+), 74 deletions(-)
  create mode 100644 src/main/bots/bot-claude-account.test.ts
  create mode 100644 src/main/bots/bot-claude-account.ts
  create mode 100644 src/main/claude-accounts/profiles/routing/claude-account-pins.ts
@@ -1180,7 +1180,7 @@ index c62eff275361e63933fc555e7640c04824303bc7..d6588bb19e8fe77cb3a915a506bc97e8
 +    usageLimitAccountWitness(host, record) === binding.witness &&
      record.lease?.runtimeFence === binding.runtimeFence &&
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
-index a5b0cc820967070ff31d816d6651fe9637e1ba96..ec659263353963a12769e16a4469859429793110 100644
+index a5b0cc820967070ff31d816d6651fe9637e1ba96..a2d645bc9e54f6e5b4bab72d69e85961b8cc8b43 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
 @@ -6,2 +6,3 @@ import {
@@ -1487,13 +1487,13 @@ index cf621d7b18d22eaf599fa9c6742d7e8245f97135..48761feef70248b437c729dbd4a69d3c
 +    const recorded = hasClaudePin(pty.worktreeId) ? null : this.paneOfPty(pty).paneKey
      // SSH relay, other servers' and WSL terminals keep their own logins.
 diff --git a/src/main/runtime/session-tabs/chat/structured-session-account-home.ts b/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
-index 41710c79a2c3440f95724ccb28309c38c5fc5af3..70c5a0f501e47e899ecad6e3476eb9581e7aa095 100644
+index 41710c79a2c3440f95724ccb28309c38c5fc5af3..6e218a7926c9531b32a9ee4ce1be500ec20c9ae6 100644
 --- a/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
 +++ b/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
-@@ -1,2 +1,3 @@
- import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
-+import type { StructuredAgentAccountHomeRequest } from '../../agent-session/installation/structured-agent-runtime-registration-types'
+@@ -2,2 +2,3 @@ import type { StructuredAgentId } from '../../../../shared/agent-session/lifecyc
  import { structuredAgentRuntimeMetadata } from '../../agent-session/installation/structured-agent-runtime-metadata'
++import type { StructuredAgentAccountHomeRequest } from '../../agent-session/installation/structured-agent-runtime-registration-types'
+ import { getProfileUserDataPath } from '../../../orca-profiles/profile-storage-paths'
 @@ -44,5 +45,13 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
      }
 -    return async ({ launchEnv, location }, permissionMode?: string) =>
@@ -1519,11 +1519,6 @@ index 41710c79a2c3440f95724ccb28309c38c5fc5af3..70c5a0f501e47e899ecad6e3476eb958
 -    return (await read?.({ launchEnv, location })) ?? null
 +    return (await read?.({ launchEnv, location, sessionId })) ?? null
    }
-@@ -148,3 +157,3 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
-     const launchEnv = this.structuredAgentLaunchEnv(provider, this.requireStore().getSettings())
--    const home = (await prepare?.({ launchEnv, location })) ?? null
-+    const home = (await prepare?.({ launchEnv, location, sessionId: record.sessionId })) ?? null
-     if (
 diff --git a/src/main/runtime/session-tabs/chat/structured-session-create-support.ts b/src/main/runtime/session-tabs/chat/structured-session-create-support.ts
 index 5bbfdc668710151de5f57a6512f70ea357b7cc29..2d02747d015042a7e70978504958df2d26b759af 100644
 --- a/src/main/runtime/session-tabs/chat/structured-session-create-support.ts

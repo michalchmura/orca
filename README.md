@@ -23,7 +23,7 @@ Upstream states are as of 2026-12-20.
 | The plugin call `workspace.open` can open one chat at one message, also a closed chat and a chat on a paired server. It says when the message is gone ([details](#reading-and-opening-messages)). | Mac app | [0010](patches/0010-feat-plugins-open-a-chat-at-a-message-with-workspace.patch) | [#28](https://github.com/michalchmura/orca/pull/28) | Issue [#72818](https://github.com/stablyai/orca/issues/72818), open; PR [#75139](https://github.com/stablyai/orca/pull/75139), open |
 | `orca agent read --messages` leaves out tool calls, and `--before` reads older pages, back to the chat's latest `/clear`. `typedInOrca` marks the messages Orca recorded its user typing. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0011](patches/0011-feat-agent-page-agent-read-back-leave-out-tool-calls.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | Issue [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, pages with `--cursor` |
 | `orca orchestration send --file` also works with `--chat new`, so a new chat with a bot starts with your images. `--no-reply` lets a plugin or script mail a bot on a paired server with `--on`, with files. A server without this patch refuses the whole message ([details](#sending-files-to-a-bot)). | Both | [0012](patches/0012-feat-orchestration-send-files-with-a-new-chat-and-to.patch) | [#32](https://github.com/michalchmura/orca/pull/32) | Issues [#60436](https://github.com/stablyai/orca/issues/60436) and [#57079](https://github.com/stablyai/orca/issues/57079), open; PRs [#60557](https://github.com/stablyai/orca/pull/60557) and [#51348](https://github.com/stablyai/orca/pull/51348) by others, open, refuse `--chat new` |
-| `orca bot set --bot <name> --claude-account <account>` keeps one bot and all its workers on one saved Claude account, whatever the server selects. If that account is gone, signed out or at its limit, they stop with a message and use no other ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch) | [#33](https://github.com/michalchmura/orca/pull/33) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
+| `orca bot set --bot <name> --claude-account <account>` keeps one bot and all its workers on one saved Claude account, whatever the server selects. If that account is gone, signed out or at its limit, they stop with a message and use no other ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch), [0031](patches/0031-feat-bots-prepare-a-chat-s-launch-on-its-bot-s-own-C.patch) (one line that upstream main has elsewhere) | [#33](https://github.com/michalchmura/orca/pull/33) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
 | Cmd+\` shows or hides Orca from any app. Cmd+[ and Cmd+] step back and forward through the screens you viewed, each with its tab, splits, sidebars and open bot item, also on paired servers and after a restart. All three can be changed or turned off in **Settings > Shortcuts** ([details](#shortcuts-to-get-back-to-a-screen)). | Mac app | [0014](patches/0014-feat-navigation-show-or-hide-Orca-from-any-app-and-s.patch) | [#35](https://github.com/michalchmura/orca/pull/35) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PRs [#7203](https://github.com/stablyai/orca/pull/7203), [#58599](https://github.com/stablyai/orca/pull/58599) and [#10002](https://github.com/stablyai/orca/pull/10002) by others, open |
 | `orca repo list --icons --json` adds each project's icon, ready for a web page: a picture, an emoji, one of Orca's drawings as SVG with its color, or letters. It also works for paired servers that run official Orca ([details](#project-icons-for-pages)). | Both | [0015](patches/0015-feat-cli-list-each-project-s-icon-ready-to-draw-with.patch) | [#36](https://github.com/michalchmura/orca/pull/36) | None; issue [#49255](https://github.com/stablyai/orca/issues/49255), open, asks to set icons |
 | A plugin can show a number on its own icon in the left app rail, and on the Dock icon, where it is added to Orca's own unread count. It goes away at zero and when the plugin stops ([details](#plugin-badges)). | Mac app; the rail also on Linux and Windows | [0016](patches/0016-feat-plugins-let-a-plugin-show-a-count-on-its-rail-i.patch) | [#37](https://github.com/michalchmura/orca/pull/37) | Issues [#45812](https://github.com/stablyai/orca/issues/45812) (the same call), [#49269](https://github.com/stablyai/orca/issues/49269), [#47354](https://github.com/stablyai/orca/issues/47354) and [#72211](https://github.com/stablyai/orca/issues/72211), open |
@@ -108,7 +108,8 @@ group makes runs queue instead of overlapping.
    issue closes once all of them apply.
 3. **build** (x64 and arm64, on GitHub-hosted runners): checks out the upstream tag, runs
    `git am --3way` on each of `patches/*.patch` (one that fails turns the run red, and the rest are
-   still tried so that the issue names them all), then `pnpm tc:node` and the tests the patches touch. It builds
+   still tried so that the issue names them all; a new tag that only the
+   [set for upstream main](#updating-the-patches) fits gets that set), then `pnpm tc:node` and the tests the patches touch. It builds
    the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs three smokes: upstream's
    start/pair/terminal smoke, `scripts/nq-plugin-smoke.mjs` and `scripts/nq-claude-account-smoke.mjs`.
    The last gives one bot an account and checks which account every launched Claude gets, with a stub
@@ -1001,21 +1002,32 @@ git format-patch --full-index -o /tmp/p v1.4.315..HEAD
 `--full-index` writes full blob hashes. The sync fetches upstream main without file contents, and from
 a short hash git cannot fetch the old version of a file that a 3-way merge needs: it stops with
 `could not build fake ancestor`, even when the change would merge. `pr-check` refuses short hashes in
-`patches/` and `patches/main-only/`. It does not check `patches/mac/`, which must apply only on the
-release. That is fetched whole but without history, so an old version is missing there either way.
+`patches/` and `patches/main-only/`. The sync fetches the release the same way. `pr-check` and the Mac
+app's build fetch it whole but without history, where an old version is missing either way; so
+`pr-check` is the stricter one there, and it does not check the hashes in `patches/mac/`.
 A file that an earlier patch also changes can still fail like this on main, because upstream does not
 have the version in between.
 
 When upstream main merges its own version of a patch, list the patch file in
 `patches/upstream-merged` with the upstream PR: `pr-check` and the sync's main check then skip it, while
-the release tag still gets it. Once an upstream release includes the change, delete the patch and its line.
+the release tag still gets it. Do the same for a hunk of ours in code that upstream rewrote: split it into
+a patch of its own. Once an upstream release includes the change, delete the patch and its line.
+
+The next release is cut from main, so the release patches may not fit it. Then the sync, and
+`pr-check`, try the set for upstream main on it (`scripts/nq-apply-series.sh`), and that release goes
+out without a change here. `nq-mac-app.yml` does not do this yet: its build of such a release fails
+until the set is folded into the series as below. Fold it soon also because a change to `main-only/` or
+`upstream-merged` does not count in the series hash, so it makes no release.
 
 When a patch must change an upstream file that only main has, put that change in
-`patches/main-only/`: `pr-check` and the sync's main check apply it after the series, the release
-tag never gets it. Once an upstream release has the file, fold the change into its patch and delete
+`patches/main-only/`: `pr-check` and the sync's main check apply it after the series, and a release
+gets it only with the whole set for main. Once an upstream release has the file, fold the change into its patch and delete
 it from `main-only/`. Now: `0001` keeps "a program may lower a chat's mode" inside upstream's own check
-(stablyai/orca#76673). In the first release with that check, delete 0019, 0029 and their two lines in
-`upstream-merged`, and move `main-only/0001` into the series as 0029.
+(stablyai/orca#76673), `0002` is 0031 for the code upstream rewrote in stablyai/orca#76678, and `0003`
+keeps a bot's own account when a manual account switch continues limited chats (stablyai/orca#74405).
+In the first release with those three changes, delete 0019, 0029, 0031 and their lines in
+`upstream-merged`, and move `main-only/0001` to `0003` into the series as 0029, 0031 and the next free
+number.
 
 A hunk with one line of context can land in the wrong function when upstream adds lines above it,
 and `git am` reports no error: on v1.4.317 a line of 0008 moved from `openPluginsPage` into
