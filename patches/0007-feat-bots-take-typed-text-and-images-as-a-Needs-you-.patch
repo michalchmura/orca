@@ -1,4 +1,4 @@
-From 212ad1fe117a0597b253e6ccc7a7d67029bde6b2 Mon Sep 17 00:00:00 2001
+From beebdf24cf1539148d2deec59d4265c960168bb8 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:24:20 +0000
 Subject: [PATCH] feat(bots): take typed text and images as a Needs you answer
@@ -17,7 +17,7 @@ Refs #70416
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../bots/items/BotItemCommentBox.tsx          |  24 ++--
+ .../bots/items/BotItemCommentBox.tsx          |  28 ++--
  .../bots/items/bot-item-comment-draft.test.ts |  26 +++-
  .../bots/items/bot-item-comment-draft.ts      |  46 +++++++
  .../components/bots/items/bot-item-gutter.ts  |   3 +
@@ -31,14 +31,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../bot-items/bot-item-live-cache.ts          |  11 +-
  .../bot-items/bot-item-live-read.ts           |  15 +-
  .../native-chat-row-height-estimate.ts        |   4 +-
- 14 files changed, 467 insertions(+), 83 deletions(-)
+ 14 files changed, 472 insertions(+), 82 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
 
 diff --git a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
-index 1a2469d7975..24b9b865240 100644
+index 3104afcbc79..d44c03c1e94 100644
 --- a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
 +++ b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
-@@ -53,7 +53,7 @@ import { BOT_ITEM_LIMITS, type BotItem } from '../../../../../shared/bots/bot-it
+@@ -54,7 +54,7 @@ import { BOT_ITEM_LIMITS, type BotItem } from '../../../../../shared/bots/bot-it
  import { botItemCommentDraftScope } from './bot-item-comment-draft'
  import { useKeepFloatingTerminalTriggerClear } from '../../floating-terminal/trigger/floating-terminal-trigger-keep-clear'
  import { BOT_ITEM_TOOL_ROW_TOUCH_FIT } from './BotItemStepper'
@@ -47,7 +47,7 @@ index 1a2469d7975..24b9b865240 100644
  import {
    BotItemReplyingTo,
    useBotItemReplyMark,
-@@ -92,6 +92,7 @@ function BotItemCommentField({
+@@ -93,6 +93,7 @@ function BotItemCommentField({
    replyMark = NO_REPLY_MARK,
    onShowQuestion,
    onHeld,
@@ -55,7 +55,7 @@ index 1a2469d7975..24b9b865240 100644
    ref
  }: {
    bot: Bot
-@@ -113,10 +114,12 @@ function BotItemCommentField({
+@@ -114,10 +115,12 @@ function BotItemCommentField({
    onHeld?: (askId: string) => void
    /** The item pane's previous / next arrows, between the attach and mic buttons. */
    nav?: React.ReactNode
@@ -69,25 +69,31 @@ index 1a2469d7975..24b9b865240 100644
    const ime = useImeEnterGestureOwnership()
    const { draft, setDraft, flushDraftAppends } = useNativeChatDraft(scopeKey, ime.isComposing)
    const [caret, setCaret] = useState(draft.length)
-@@ -261,7 +264,7 @@ function BotItemCommentField({
-     ).trim()
-     const paths = sent.map((image) => image.path)
-     const skills = commentSkills(text, submitted.document)
--    if (!skills) {
-+    if (!skills || row?.sendBlocked) {
-       return
+@@ -232,8 +235,10 @@ function BotItemCommentField({
+   const images = attachments.imageAttachments
+   const leads = !reply.quote && images.length + mentions.notices.length === 0
+   const layout = useBotItemCommentStacked(draft, field, reply.crowded, leads)
+-  const empty = !draft.trim() && images.length === 0
+-  const holdEscape = reply.selected || !empty || mentions.autocomplete.mode !== 'none'
++  const blank = !draft.trim() && images.length === 0
++  /** Nothing to send: a blank box, or a row that can't send now. */
++  const empty = blank || row?.sendBlocked === true
++  const holdEscape = reply.selected || !blank || mentions.autocomplete.mode !== 'none'
+   const caretToEnd = useBotItemCommentBoxHandle(ref, {
+     scopeKey,
+     box,
+@@ -267,6 +272,10 @@ function BotItemCommentField({
      }
      // Refused, the comment stays in the box, saying why.
-@@ -270,7 +273,7 @@ function BotItemCommentField({
+     const result = onSend(text, paths, reply.quote?.id ?? null, skills)
++    if (row && !result) {
++      setNotice(null)
++      return
++    }
+     if (result && !('heldAskId' in result)) {
        setNotice(botItemHeldAnswersLimitNotice(t, result))
        return
-     }
--    const cleared = clearNativeChatComposerDraftIfUnchanged(scopeKey, submitted)
-+    const cleared = !row && clearNativeChatComposerDraftIfUnchanged(scopeKey, submitted)
-     if (cleared) {
-       attachments.clearImageAttachments()
-     }
-@@ -343,9 +346,8 @@ function BotItemCommentField({
+@@ -345,9 +354,8 @@ function BotItemCommentField({
          data-native-chat-composer-scope={scopeKey}
          onClick={(event) => focusBotItemCommentPaddingClick(event, input.current, caretToEnd)}
          className={cn(
@@ -99,7 +105,7 @@ index 1a2469d7975..24b9b865240 100644
            reply.glowing && 'native-chat-composer-glow'
          )}
        >
-@@ -387,10 +389,10 @@ function BotItemCommentField({
+@@ -389,10 +397,10 @@ function BotItemCommentField({
                  isComposing={ime.isComposing}
                  initialValue={draft}
                  disabled={false}
@@ -112,17 +118,13 @@ index 1a2469d7975..24b9b865240 100644
                  onChange={editorChange}
                  onSelect={editorSelect}
                  onPasteCapture={editorPaste}
-@@ -423,8 +425,8 @@ function BotItemCommentField({
+@@ -425,5 +433,5 @@ function BotItemCommentField({
              />
            </span>
            <NativeChatComposerPrimaryButton
 -            aria-label={t('bots.items.comment.submit', 'Comment')}
--            disabled={sendDisabled}
 +            aria-label={row?.submitLabel ?? t('bots.items.comment.submit', 'Comment')}
-+            disabled={sendDisabled || row?.sendBlocked}
-             onClick={() => send()}
-           >
-             <ArrowUp className="size-4" />
+             disabled={sendDisabled}
 diff --git a/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts b/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
 index 9742078ab4e..dbcef3f78e5 100644
 --- a/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
@@ -168,8 +170,7 @@ diff --git a/src/renderer/src/components/bots/items/bot-item-comment-draft.ts b/
 index ed8ccacd9d6..8142ef4f18b 100644
 --- a/src/renderer/src/components/bots/items/bot-item-comment-draft.ts
 +++ b/src/renderer/src/components/bots/items/bot-item-comment-draft.ts
-@@ -1,6 +1,7 @@
- // An item's comment box draft, kept in chat's draft store so it outlives the box.
+@@ -2,5 +2,6 @@
  import { botRefKey, type BotRef } from '@/lib/bot-hosts'
  import {
 +  clearNativeChatComposerDraftIfUnchanged,
