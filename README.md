@@ -499,8 +499,8 @@ I made the test PDF and attached it to the item.
 
 | | |
 | --- | --- |
-| Which paths | Only files directly in a chat attachment store (`…/agent-session-attachments/<upload id>/<name>`). Other `@/…` paths, tokens in code and a reply still being written stay text. Punctuation right after a path (`@<path>.`) stays text, and Find counts the file once, by its card. |
-| The picture | Images and PDFs (first page) of up to 10 MB, read through the chat's host with the store's own read, as the attachment preview reads; a paired server needs no patch. Other files, larger ones and ones that fail to draw keep the plain card. |
+| Which paths | Only files directly in a chat attachment store (`…/agent-session-attachments/<upload id>/<name>`). Other `@/…` paths, tokens in code (also indented, or fenced inside a quote or list) and a reply still being written stay text. Punctuation right after a path (`@<path>.`) stays text. Find counts the file once, by the name on its card, also in replies not drawn yet. |
+| The picture | Images and PDFs (first page) of up to 10 MB, read through the chat's host with the store's own read, as the attachment preview reads; a paired server needs no patch. Other files, larger ones and ones that fail to load, decode or draw keep the plain card. |
 | A click | The same as any chat file card: Open file in Orca, Open with default app, Open Containing Folder. |
 
 Bots learn the form from the `fleet-reporting` skill of Bot Fleet. A Mac without this patch shows the path as text, as before.
