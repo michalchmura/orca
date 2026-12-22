@@ -34,12 +34,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../release/worker-release.test-fixture.ts    |  1 +
  .../worker-approval-reason-follow-up.test.ts  | 18 +++-
  ...-agent-session-permission-widening.test.ts | 69 ++++++++++++++++
- ...tructured-agent-session-prompt-response.ts | 12 ++-
  ...structured-agent-session-create-handler.ts |  9 ++
  .../callers/orchestration-session-caller.ts   | 15 +++-
  ...orchestration-session-launch-proof.test.ts | 23 ++++++
  .../orchestration-compatibility-evidence.ts   |  3 +
- 19 files changed, 435 insertions(+), 57 deletions(-)
+ 18 files changed, 425 insertions(+), 55 deletions(-)
  create mode 100644 src/main/runtime/rpc/callers/permission-widening-gate.ts
  create mode 100644 src/main/runtime/rpc/methods/client-state/client-agent-launch-settings-method.ts
  create mode 100644 src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts
@@ -753,39 +752,6 @@ index 00000000000..40d9a8d4a98
 +  expect(await pick('full-access', window, 'ask')).toMatchObject({ ok: true })
 +  expect(hostCalls.setOption).toHaveBeenCalledTimes(1)
 +})
-diff --git a/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
-index b5180adc7dc..5db179c4ad1 100644
---- a/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
-+++ b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
-@@ -1,6 +1,8 @@
- import { SHARE_BY_ENVELOPE_SESSION } from '../../../../../../shared/bots/bot-share-rpc-methods'
- import { defineMethod, InvalidArgumentError, type RpcContext } from '../../../core'
- import { isPersonRpcCaller } from '../../../callers/rpc-caller-identity'
-+import { requirePersonToWiden, widensPermission } from '../../../callers/permission-widening-gate'
-+import { AGENT_CHAT_PERMISSION_MODE_OPTION_ID } from '../../../../../../shared/agent-launch/permissions/agent-chat-permission-mode-option-id'
- import { clientReadsOptionsWithoutModel } from '../structured-agent-session-policy'
- import {
-   requireStructuredAgentAudience,
-@@ -61,11 +63,17 @@ export const STRUCTURED_AGENT_SESSION_PROMPT_RESPONSE_METHODS = [
-     permission: 'workspace',
-     share: SHARE_BY_ENVELOPE_SESSION,
-     params: SetOptionParams,
--    handler: async (params, ctx) =>
--      requireSessionHost(ctx, params.envelope.sessionId).setOption(
-+    handler: async (params, ctx) => {
-+      const host = requireSessionHost(ctx, params.envelope.sessionId)
-+      if (params.key === AGENT_CHAT_PERMISSION_MODE_OPTION_ID) {
-+        const current = host.deps.store.getRecord(params.envelope.sessionId)?.permissionMode
-+        requirePersonToWiden(ctx, widensPermission(current, params.value))
-+      }
-+      return host.setOption(
-         { ...callerFor(ctx), readsOptionsWithoutModel: clientReadsOptionsWithoutModel(ctx) },
-         params
-       )
-+    }
-   }),
-   defineMethod({
-     name: 'agentSession.setTargetSelection',
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts b/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts
 index 5760dee724c..caf441f9174 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts

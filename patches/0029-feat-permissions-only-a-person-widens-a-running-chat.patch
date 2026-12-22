@@ -1,0 +1,51 @@
+From f4795132597c80f1587ef186ebcf80d6b76e5f06 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Tue, 22 Dec 2026 03:38:26 +0000
+Subject: [PATCH] feat(permissions): only a person widens a running chat's
+ permission mode
+
+Programs, plugins and the CLI may still lower the mode to Ask or below the current one. Split out
+of the patch that adds the gate, because upstream main has its own check here
+(stablyai/orca#76673); main gets main-only/0001 instead.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../structured-agent-session-prompt-response.ts      | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
+index b5180adc7dc..5db179c4ad1 100644
+--- a/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
++++ b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
+@@ -1,6 +1,8 @@
+ import { SHARE_BY_ENVELOPE_SESSION } from '../../../../../../shared/bots/bot-share-rpc-methods'
+ import { defineMethod, InvalidArgumentError, type RpcContext } from '../../../core'
+ import { isPersonRpcCaller } from '../../../callers/rpc-caller-identity'
++import { requirePersonToWiden, widensPermission } from '../../../callers/permission-widening-gate'
++import { AGENT_CHAT_PERMISSION_MODE_OPTION_ID } from '../../../../../../shared/agent-launch/permissions/agent-chat-permission-mode-option-id'
+ import { clientReadsOptionsWithoutModel } from '../structured-agent-session-policy'
+ import {
+   requireStructuredAgentAudience,
+@@ -61,11 +63,17 @@ export const STRUCTURED_AGENT_SESSION_PROMPT_RESPONSE_METHODS = [
+     permission: 'workspace',
+     share: SHARE_BY_ENVELOPE_SESSION,
+     params: SetOptionParams,
+-    handler: async (params, ctx) =>
+-      requireSessionHost(ctx, params.envelope.sessionId).setOption(
++    handler: async (params, ctx) => {
++      const host = requireSessionHost(ctx, params.envelope.sessionId)
++      if (params.key === AGENT_CHAT_PERMISSION_MODE_OPTION_ID) {
++        const current = host.deps.store.getRecord(params.envelope.sessionId)?.permissionMode
++        requirePersonToWiden(ctx, widensPermission(current, params.value))
++      }
++      return host.setOption(
+         { ...callerFor(ctx), readsOptionsWithoutModel: clientReadsOptionsWithoutModel(ctx) },
+         params
+       )
++    }
+   }),
+   defineMethod({
+     name: 'agentSession.setTargetSelection',
+-- 
+2.43.0
+

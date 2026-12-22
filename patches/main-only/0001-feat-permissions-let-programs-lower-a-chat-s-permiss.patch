@@ -1,0 +1,44 @@
+From aac91096f7064a7a6c0ef29532a4b7b628fecbb6 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Tue, 22 Dec 2026 03:41:16 +0000
+Subject: [PATCH] feat(permissions): let programs lower a chat's permission
+ mode on upstream main
+
+Upstream's own check (stablyai/orca#76673) refuses every mode change from a program. The fork
+refuses only one that gives more access, so 0024's rule goes inside upstream's check.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../structured-agent-session-prompt-response.ts          | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
+index 3c08e83f..2a0efb4b 100644
+--- a/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
++++ b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-prompt-response.ts
+@@ -2,6 +2,8 @@ import { SHARE_BY_ENVELOPE_SESSION } from '../../../../../../shared/bots/bot-sha
+ import { AGENT_CHAT_PERMISSION_MODE_OPTION_ID } from '../../../../../../shared/agent-launch/permissions/agent-chat-permission-mode'
+ import { defineMethod, InvalidArgumentError, type RpcContext } from '../../../core'
+ import { isPersonRpcCaller } from '../../../callers/rpc-caller-identity'
++import { widensPermission } from '../../../callers/permission-widening-gate'
++import { getStructuredAgentSessionHost } from '../../../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
+ import { clientReadsOptionsWithoutModel } from '../structured-agent-session-policy'
+ import {
+   requireStructuredAgentAudience,
+@@ -59,7 +61,12 @@ export const STRUCTURED_AGENT_SESSION_PROMPT_RESPONSE_METHODS = [
+     params: SetOptionParams,
+     handler: async (params, ctx) => {
+       if (params.key === AGENT_CHAT_PERMISSION_MODE_OPTION_ID) {
+-        requirePersonInteractionCaller(ctx, 'change agent session permission mode')
++        const store = getStructuredAgentSessionHost()?.deps.store
++        const current = store?.getRecord(params.envelope.sessionId)?.permissionMode
++        // Programs may still lower a chat's mode.
++        if (widensPermission(current, params.value)) {
++          requirePersonInteractionCaller(ctx, 'change agent session permission mode')
++        }
+       }
+       return requireSessionHost(ctx, params.envelope.sessionId).setOption(
+         { ...callerFor(ctx), readsOptionsWithoutModel: clientReadsOptionsWithoutModel(ctx) },
+-- 
+2.43.0
+
