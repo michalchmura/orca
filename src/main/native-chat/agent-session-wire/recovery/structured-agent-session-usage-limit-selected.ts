@@ -1,3 +1,4 @@
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { isOwnerFiled } from '../../../runtime/terminal/records/pty-audience'
 import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-relaunch'
 import * as cuts from './structured-agent-session-usage-limit-disposition'
@@ -25,7 +26,11 @@ export class SelectedAccountChats {
   private open(provider: string) {
     const { store } = this.context.deps.host
     const ids = cuts.openUsageLimitChats(store)
-    return ids.filter((id) => store.getRecord(id)?.provider === provider)
+    // A chat on its bot's own account keeps it, whatever the host selects.
+    return ids.filter((id) => {
+      const record = store.getRecord(id)
+      return record?.provider === provider && claudeChatPin(record) === undefined
+    })
   }
 
   retain(shown: ReadonlySet<string>) {
