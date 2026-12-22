@@ -161,7 +161,7 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
         ? normalizeCodexRuntimeSelection(this.requireStore().getSettings()).host
         : undefined
     const launchEnv = this.structuredAgentLaunchEnv(provider, this.requireStore().getSettings())
-    const home = (await prepare?.({ launchEnv, location })) ?? null
+    const home = (await prepare?.({ launchEnv, location, sessionId: record.sessionId })) ?? null
     if (named) {
       return named.prepared(home)
     }
