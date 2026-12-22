@@ -1,4 +1,4 @@
-From f57bb41edb8d2e6eb69c9dd65b38751f8ea34819 Mon Sep 17 00:00:00 2001
+From c72c8e8a6dacbb014c46f5fa73b394c61eacb934 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:00:57 +0000
 Subject: [PATCH] feat(bots): run a bot and its workers on a Claude account of
@@ -894,25 +894,25 @@ index 00000000000..40d70f37066
 +  })
 +}
 diff --git a/src/main/claude-accounts/profiles/routing/claude-profile-router.ts b/src/main/claude-accounts/profiles/routing/claude-profile-router.ts
-index 5801039c609..00c800002c6 100644
+index 48dda69f89b..3a488adfeed 100644
 --- a/src/main/claude-accounts/profiles/routing/claude-profile-router.ts
 +++ b/src/main/claude-accounts/profiles/routing/claude-profile-router.ts
-@@ -67,2 +67,4 @@ export type ClaudeProfileRouterSettings = Pick<
+@@ -64,2 +64,4 @@ export type ClaudeProfileRouterSettings = Pick<
  export class ClaudeProfileRouter {
 +  /** Set on a bot's own router (claude-profile-pinned-router). */
 +  readonly pin?: string
    readonly pointerPath: string
-@@ -72,3 +74,3 @@ export class ClaudeProfileRouter {
+@@ -68,3 +70,3 @@ export class ClaudeProfileRouter {
    private env: NodeJS.ProcessEnv
 -  private readonly envReady: Promise<unknown>
 +  readonly envReady: Promise<unknown>
-   private envResolved: boolean
-@@ -175,3 +177,3 @@ export class ClaudeProfileRouter {
+   private readonly checks = new Map<string, Promise<string>>()
+@@ -197,3 +199,3 @@ export class ClaudeProfileRouter {
    private writePointer(): boolean {
 -    if (this.args.getSettings().claudeManagedAccounts.length === 0) {
 +    if (this.pin === undefined && this.args.getSettings().claudeManagedAccounts.length === 0) {
        rmSync(this.pointerPath, { force: true })
-@@ -250,3 +252,3 @@ export class ClaudeProfileRouter {
+@@ -281,3 +283,3 @@ export class ClaudeProfileRouter {
  
 -  private describe(accountId: string): ClaudeProfileDescriptor {
 +  describe(accountId: string): ClaudeProfileDescriptor {
@@ -1099,7 +1099,7 @@ index fd95187adfd..b278eb0e7c4 100644
 +  | 'claudeBotAccountUnavailable'
    | 'codexSystemHomeMissing'
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-index ff7e1a747f4..2205f8f40b5 100644
+index 4420a172916..f3b199ab181 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 @@ -1 +1,2 @@
@@ -1110,7 +1110,7 @@ index ff7e1a747f4..2205f8f40b5 100644
 +        claudeChatPin(live) === undefined &&
          live.provider === record.provider &&
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
-index d3f38b046fe..f7a32bb1ae2 100644
+index a4dc861620c..1ac19954fb6 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
 @@ -10,2 +10,3 @@ import {
@@ -1143,13 +1143,13 @@ index 99f28bfbf59..8ff5b94fcef 100644
 +        // Off WSL a launch home follows the provider's selection or the bot's account (both witnessed).
          const target = JSON.stringify([binding.witness, record.provider])
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
-index e7a1c4626ea..f71590188ae 100644
+index 73411ed4260..d1b688756b4 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
 @@ -1 +1,2 @@
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import type {
-@@ -177,2 +178,3 @@ export function resolvePublishedUsageLimitState(args: {
+@@ -191,2 +192,3 @@ export function resolvePublishedUsageLimitState(args: {
      args.record?.location.wslDistro === null &&
 +    claudeChatPin(args.record) === undefined &&
      args.now !== undefined
@@ -1180,14 +1180,14 @@ index c62eff27536..d6588bb19e8 100644
 +    usageLimitAccountWitness(host, record) === binding.witness &&
      record.lease?.runtimeFence === binding.runtimeFence &&
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
-index e8501975e9d..5fe28f11187 100644
+index a5b0cc82096..ec659263353 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts
-@@ -5,2 +5,3 @@
- import type { AgentSessionStatusSummary } from '../../../../shared/agent-session/agent-session-wire'
+@@ -6,2 +6,3 @@ import {
+ } from './structured-agent-session-usage-limit-disposition'
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
- import {
-@@ -78,3 +79,4 @@ export async function updateUsageLimitCancel(args: {
+ import type { UsageLimitSweepDeps } from './structured-agent-session-host-background'
+@@ -75,3 +76,4 @@ export async function updateUsageLimitCancel(args: {
      if (allowSwitch) {
 -      const provider = deps.host.store.getRecord(input.sessionId)?.provider
 +      const record = deps.host.store.getRecord(input.sessionId)
@@ -1240,24 +1240,24 @@ index 6b365ba06e7..afba1528527 100644
 +  }
    return (
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts b/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
-index 4d1eebf7506..a94e6b979e6 100644
+index ea34ec14e0c..d52e2d4fe27 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
-@@ -19,2 +19,3 @@ import { supportsAcpStructuredLocation } from '../../../acp/session/acp-structur
+@@ -24,2 +24,3 @@ import { supportsAcpStructuredLocation } from '../../../acp/session/acp-structur
  import { PI_RPC_RUNTIME_METADATA } from '../../../pi/rpc-runtime-metadata'
 +import { claudeRouterFor } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
-@@ -212,3 +213,3 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
+@@ -221,3 +222,3 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
        launchFollowsSelection: () => getClaudeProfileRouter() !== undefined,
 -      resolveAccountHome: async ({ launchEnv, location, purpose }, services) =>
 +      resolveAccountHome: async ({ launchEnv, location, purpose, sessionId }, services) =>
          agentSessionAccountHome(
-@@ -219,2 +220,3 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
+@@ -228,2 +229,3 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
              ...(purpose === 'launch' || purpose === 'identity' ? { purpose: 'identity' } : {}),
 +            ...(location ? { router: claudeRouterFor({ location, sessionId }) } : {}),
              getClaudeConfigDirectory: services.getClaudeConfigDirectory
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-runtime-registration-types.ts b/src/main/runtime/agent-session/installation/structured-agent-runtime-registration-types.ts
-index 1e96366dd45..3ed97095464 100644
+index b2c9951498e..664e9d0601b 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-runtime-registration-types.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-runtime-registration-types.ts
 @@ -50,2 +50,4 @@ export type StructuredAgentAccountHomeRequest = {
@@ -1325,7 +1325,7 @@ index 0fec3427faa..a6df5954cd8 100644
 +                withBotClaudeAccount(runtime.getAgentEnvResolvers(), record),
                getGenerationRuntime: () => ({ kind: 'host' })
 diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
-index b4f72f0c3ce..6858bb692f9 100644
+index 8da541de45a..b36538db794 100644
 --- a/src/main/runtime/orca-runtime-bot-session-host.ts
 +++ b/src/main/runtime/orca-runtime-bot-session-host.ts
 @@ -30,2 +30,3 @@ import { listeningClients } from './orchestration/federation/client-asks/client-
@@ -1362,7 +1362,7 @@ index 58084b6e1d4..71c65736aa6 100644
 +  }
    const worktree = params.worktree ?? 'current'
 diff --git a/src/main/runtime/rpc/methods/bots-update.ts b/src/main/runtime/rpc/methods/bots-update.ts
-index e62e9a9c64d..7efb27c4ca1 100644
+index 106e7770546..fdaef00a660 100644
 --- a/src/main/runtime/rpc/methods/bots-update.ts
 +++ b/src/main/runtime/rpc/methods/bots-update.ts
 @@ -26,2 +26,22 @@ import { BOT_TELEGRAM_OFF } from '../../../../shared/connector-bot-telegram-cont
@@ -1400,19 +1400,19 @@ index e62e9a9c64d..7efb27c4ca1 100644
 +  }
    const hasSetupMutation =
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index cb0e9a5cfd5..02499a65109 100644
+index c395cc0b32c..a25f5fcb8af 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -2,2 +2,3 @@ import { SHARE_BY_BOT, SHARE_SCOPED } from '../../../../shared/bots/bot-share-rp
  import type { BotRosterEntry } from '../../../../shared/bot-roster'
 +import { botClaudeAccountFields } from '../../../../shared/bots/bot-claude-account'
  import { yieldToEventLoop } from '../../../../shared/concurrency/event-loop-yield'
-@@ -100,2 +101,4 @@ export const BOT_METHODS = [
+@@ -99,2 +100,4 @@ export const BOT_METHODS = [
        const own: BotRosterEntry[] = []
 +      const store = runtime.peekStore()
 +      const claudeAccounts = botClaudeAccountFields(store?.getBots?.() ?? [], store?.getSettings())
        for (const rosterEntry of roster) {
-@@ -112,3 +115,7 @@ export const BOT_METHODS = [
+@@ -111,3 +114,7 @@ export const BOT_METHODS = [
          }
 -        const entry = chats ? { ...rosterEntry, chats } : rosterEntry
 +        const entry = {
@@ -1449,7 +1449,7 @@ index 3108688f167..3cde4188e8e 100644
 +      args.runtime.botClaudeAccounts.refuseTerminalWorker(args.dispatchId, agent)
        recordSurfaceStage(worktreeId)
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/catalog/claude-session-account-usage.ts b/src/main/runtime/rpc/methods/structured-sessions/catalog/claude-session-account-usage.ts
-index 669f3593bb0..37318ae49aa 100644
+index 9625c846668..0b098cbcd04 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/catalog/claude-session-account-usage.ts
 +++ b/src/main/runtime/rpc/methods/structured-sessions/catalog/claude-session-account-usage.ts
 @@ -7,3 +7,3 @@ import { normalizeRuntimePathForLocalPlatform } from '../../../../../../shared/f
@@ -1487,14 +1487,14 @@ index cf621d7b18d..48761feef70 100644
 +    const recorded = hasClaudePin(pty.worktreeId) ? null : this.paneOfPty(pty).paneKey
      // SSH relay, other servers' and WSL terminals keep their own logins.
 diff --git a/src/main/runtime/session-tabs/chat/structured-session-account-home.ts b/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
-index 82bc843866a..c22e6ee162c 100644
+index 41710c79a2c..70c5a0f501e 100644
 --- a/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
 +++ b/src/main/runtime/session-tabs/chat/structured-session-account-home.ts
 @@ -1,2 +1,3 @@
  import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 +import type { StructuredAgentAccountHomeRequest } from '../../agent-session/installation/structured-agent-runtime-registration-types'
  import { structuredAgentRuntimeMetadata } from '../../agent-session/installation/structured-agent-runtime-metadata'
-@@ -48,5 +49,13 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
+@@ -44,5 +45,13 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
      }
 -    return async ({ launchEnv, location }, permissionMode?: string) =>
 +    return async (
@@ -1519,7 +1519,7 @@ index 82bc843866a..c22e6ee162c 100644
 -    return (await read?.({ launchEnv, location })) ?? null
 +    return (await read?.({ launchEnv, location, sessionId })) ?? null
    }
-@@ -144,3 +153,3 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
+@@ -148,3 +157,3 @@ export abstract class OrcaRuntimeWithStructuredSessionAccountHome extends OrcaRu
      const launchEnv = this.structuredAgentLaunchEnv(provider, this.requireStore().getSettings())
 -    const home = (await prepare?.({ launchEnv, location })) ?? null
 +    const home = (await prepare?.({ launchEnv, location, sessionId: record.sessionId })) ?? null
@@ -1728,14 +1728,14 @@ index fa7728e1042..4b11860f71a 100644
 +        claudeAccountId: z.string().min(1).max(256).nullable().optional(),
          notifications: BotNotificationsSchema.optional(),
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index ec693c22b36..81e0959eb24 100644
+index fea97ba71ac..1eb1731d0f2 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
-@@ -218,2 +218,3 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -220,2 +220,3 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      launch,
 +    claudeAccountId,
      projectId,
-@@ -231,2 +232,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -233,2 +234,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    const next: Bot = { ...bot, ...rest }
 +  if (claudeAccountId === null) {
 +    delete next.claudeAccountId
