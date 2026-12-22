@@ -1015,8 +1015,8 @@ a patch of its own. Once an upstream release includes the change, delete the pat
 
 The next release is cut from main, so the release patches may not fit it. Then the sync, and
 `pr-check`, try the set for upstream main on it (`scripts/nq-apply-series.sh`), and that release goes
-out without a change here. `nq-mac-app.yml` does not do this yet: its build of such a release fails
-until the set is folded into the series as below. Fold it soon also because a change to `main-only/` or
+out without a change here; the Mac app's build makes the same choice. Fold the set into the series soon
+after, as below, because a change to `main-only/` or
 `upstream-merged` does not count in the series hash, so it makes no release.
 
 When a patch must change an upstream file that only main has, put that change in
