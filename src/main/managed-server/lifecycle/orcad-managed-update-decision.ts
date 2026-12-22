@@ -113,7 +113,7 @@ export function orcadUpdateSkipRefusal(
     ? `This host's server rolled back from ${candidateVersion}, so a connect does not activate ` +
         'it again; choose Update or Force to retry it.'
     : `Orca ${record.activeAppVersion} last ran this host's server, newer than this ` +
-        `Orca (${appVersion}). Update Orca to start it.`
+        `Orca (${appVersion}). Update this Orca, or use Force to put its older server on the host.`
 }
 
 /** Content hashes cannot order updates: compare Orca versions, or for legacy hosts offer only this desktop's previously deferred build. */
