@@ -38,6 +38,7 @@ Upstream states are as of 2026-12-20.
 | In a chat that runs in a folder, such as a bot's, `owner/repo#123` (and `group/project!12`) becomes a pill when it names a project your `gh` or `glab` account owns, collaborates on or reaches through an organization or group: on github.com or gitlab.com, whichever has it. Any other reference, and a bare `#123`, stays text, since its host or project would be a guess ([details](#links-in-a-chat)). | Mac app | [0026](patches/0026-feat-native-chat-link-owner-repo-n-in-folder-chats-s.patch) | [#67](https://github.com/michalchmura/orca/pull/67), [#76](https://github.com/michalchmura/orca/pull/76) | Issue [#76096](https://github.com/stablyai/orca/issues/76096), open; PR [#76106](https://github.com/stablyai/orca/pull/76106), closed: it linked every `owner/repo#123` to github.com; the account list was offered there |
 | A file an agent names in its chat reply as `@<path>` of the chat's attachment store, such as one it attached to an item with `orca bot item comment --file`, shows as a file card under the reply instead of the path. Pictures and PDFs show on the card (a PDF's first page), also for a chat on a paired server; a click opens the file as other chat files open ([details](#files-in-an-agents-reply)). | Mac app | [0027](patches/0027-feat-native-chat-show-files-an-agent-reply-names-as-.patch) | [#70](https://github.com/michalchmura/orca/pull/70) | Issue [#76122](https://github.com/stablyai/orca/issues/76122), open; PR [#76126](https://github.com/stablyai/orca/pull/76126), open; part of issue [#74868](https://github.com/stablyai/orca/issues/74868), open |
 | In a bot's chat, a bare `!72` becomes a merge request pill when every live workspace the bot made is a checkout of one gitlab.com project that your `glab` account can reach. A bare `#12` there still stays text, since it names the bot's own items, and a bot that works on several projects links none ([details](#links-in-a-chat)). | Mac app | [0028](patches/0028-feat-native-chat-link-n-in-a-bot-s-chat-to-the-GitLa.patch) | [#82](https://github.com/michalchmura/orca/pull/82) | Not offered: it builds on 0026's account list, which upstream did not take ([#76106](https://github.com/stablyai/orca/pull/76106)) |
+| Settings → Updates orders servers by their fork build too: one on `1.4.316+nq.21` reads "Older than this app" next to an app on `1.4.316+nq.24`, not "Up to date". An SSH host the app manages is offered the app's newer build ([details](#how-the-hourly-job-works)). | Mac app | [0029](patches/0029-fix-updates-order-servers-by-their-nq-build-in-the-v.patch) | [#87](https://github.com/michalchmura/orca/pull/87) | None, fork only |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | When the [updater](#install-update-go-back) has downloaded a new version, Orca offers to restart for it: **Restart when safe** (chosen by itself after a 10-second countdown), **Restart now** or **Dismiss**. It also asks about plugin updates that want more access ([details](#updates-reach-every-computer)). | Mac app | [mac/0003](patches/mac/0003-nq-offer-to-restart-for-a-downloaded-nq-build-and-as.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | None, fork only |
@@ -131,15 +132,20 @@ the app version as `1.4.314+nq.<n>` (semver build metadata) into `package.json` 
 That string is what `VERSION`, `orca-ide --version`, `orcad/out/package.json` and the server's
 status `appVersion` report, so the desktop's Settings → Updates → Servers row shows it.
 
-Build metadata, not a prerelease, because every version comparison ignores it:
+Build metadata, not a prerelease, because Orca's version comparison ignores it:
 `compareAppVersions` (`src/shared/app-lifecycle/identity/app-version.ts`) drops the `+…` part, so
-the desktop reads the server as equal to `1.4.314` and shows it as up to date. Plugin
-`engines.orca` checks (`satisfiesOrcaEngineRange`) ignore it too. A prerelease such as
-`1.4.314-nq.1` would sort *below* `1.4.314`: the desktop would mark the server older than itself
-(a manual update, or an offered stock update wherever the server's self-updater runs), and
-`engines.orca: ">=1.4.314"` plugins would refuse to load. When the desktop runs the same upstream
-version, its row reads `1.4.314+nq.2 → 1.4.314` next to a green "Up to date": the label compares
-the strings, while the status uses `compareAppVersions`. That arrow is not an update offer.
+official updates and plugin `engines.orca` checks (`satisfiesOrcaEngineRange`) treat
+`1.4.314+nq.2` as `1.4.314`. A prerelease such as `1.4.314-nq.1` would sort *below* `1.4.314`: the
+desktop would mark the server older than itself (a manual update, or an offered stock update
+wherever the server's self-updater runs), and `engines.orca: ">=1.4.314"` plugins would refuse to
+load.
+
+Only the check that compares a server with the app counts the build, from patch 0029 on:
+`1.4.316 < 1.4.316+nq.1 < 1.4.316+nq.10 < 1.4.317` (`remote-server-version-skew.ts`). A server
+behind only by its build reads "Older than this app" and gets no **Update** button, because its own
+updater can fetch official releases only; [its fork updater](#servers-follow-new-releases-by-themselves)
+brings it forward. An SSH host the Mac app manages does get **Update**, which installs the app's own
+build. An official desktop app still shows both as up to date.
 
 Releases cut before this stamp (`v1.4.314-nq.1`) report plain `1.4.314`. The plan step only
 counts a release as done for a patch series when its notes carry `nq-app-version:`.
@@ -1083,7 +1089,7 @@ and `~/.config/systemd/user/orca-nq-update.*`.
   (`remoteUpdateSupport.automatic`). orcad enables it only on **linux-x64** node tarballs run with
   `serve --supervise` (`orcadRemoteUpdaterLaunchArch`: "arm64 stays gated off"). The Spark boxes
   are arm64, so `orca-ide status --json` reports `automatic: false, manualOnly: true` and the row
-  can only say up to date or "update manually".
+  can only say up to date, older than this app, or "update manually".
 - `nq orca update` (the `orca-update.timer`) is the one thing here that installs stock builds.
   The updater above turns it off; keep it off while a fork release is live. `nq orca install` turns
   it on again, and `status` then says so.
