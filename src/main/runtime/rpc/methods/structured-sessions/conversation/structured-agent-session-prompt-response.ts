@@ -2,6 +2,8 @@ import { SHARE_BY_ENVELOPE_SESSION } from '../../../../../../shared/bots/sharing
 import { AGENT_CHAT_PERMISSION_MODE_OPTION_ID } from '../../../../../../shared/agent-launch/permissions/agent-chat-permission-mode'
 import { defineMethod, InvalidArgumentError, type RpcContext } from '../../../core'
 import { isPersonRpcCaller } from '../../../callers/rpc-caller-identity'
+import { widensPermission } from '../../../callers/permission-widening-gate'
+import { getStructuredAgentSessionHost } from '../../../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { clientReadsOptionsWithoutModel } from '../structured-agent-session-policy'
 import {
   requireStructuredAgentAudience,
@@ -56,7 +58,12 @@ export const STRUCTURED_AGENT_SESSION_PROMPT_RESPONSE_METHODS = [
     params: SetOptionParams,
     handler: async (params, ctx) => {
       if (params.key === AGENT_CHAT_PERMISSION_MODE_OPTION_ID) {
-        requirePersonInteractionCaller(ctx, 'change agent session permission mode')
+        const store = getStructuredAgentSessionHost()?.deps.store
+        const current = store?.getRecord(params.envelope.sessionId)?.permissionMode
+        // Programs may still lower a chat's mode.
+        if (widensPermission(current, params.value)) {
+          requirePersonInteractionCaller(ctx, 'change agent session permission mode')
+        }
       }
       return requireSessionHost(ctx, params.envelope.sessionId).setOption(
         { ...callerFor(ctx), readsOptionsWithoutModel: clientReadsOptionsWithoutModel(ctx) },
