@@ -1,4 +1,4 @@
-From 086873e778e756e52d07ec7bb7b51ab4969bb590 Mon Sep 17 00:00:00 2001
+From f4496addf77c9bd4b615a14b2260844b20a2a3d7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 20:55:12 +0000
 Subject: [PATCH] feat(native-chat): show chat links to issues, agents, bots
@@ -30,8 +30,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../connector-cloud/connector-item-links.ts   |   3 +-
  .../github/client/fetch/work-item-preview.ts  |   3 +-
  .../requests/gitlab-response-mapping.ts       |  22 +-
- .../gitlab-work-item-handlers.ts              |   3 +-
- .../gitlab/runtime-gitlab-query-commands.ts   |   5 +-
+ .../gitlab-list-stopped-wsl.test.ts           |  24 ++-
+ .../gitlab-work-item-handlers.ts              |  25 ++-
+ .../gitlab/runtime-gitlab-query-commands.ts   |  27 ++-
  .../methods/source-control/gitlab/gitlab.ts   |   3 +-
  .../startup/main-process-ipc-bootstrap.ts     |  35 +++-
  src/preload/api/bot-link-event-api.ts         |   2 +
@@ -81,6 +82,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../markdown/use-word-fade-armed.ts           |  15 ++
  src/renderer/src/lib/bot-link-open.ts         |  23 ++-
  .../gitlab/gitlab-work-item-source-lookup.ts  |   2 +
+ .../repository-gitlab/runtime-gitlab-api.ts   |   7 +-
+ .../runtime-gitlab-link-preview.test.ts       |  21 ++
  .../preferences/web-pending-link-api.ts       |   2 +
  src/shared/bots/bot-item-references.ts        |  12 +-
  .../markdown/markdown-math-selection.ts       |   5 +
@@ -89,7 +92,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../references/orca-reference-links.test.ts   |  81 ++++++++
  .../references/orca-reference-links.ts        |  91 +++++++++
  .../source-control/gitlab-params.ts           |   4 +-
- 63 files changed, 2786 insertions(+), 179 deletions(-)
+ .../source-control-runtime-capabilities.ts    |   4 +
+ 67 files changed, 2862 insertions(+), 203 deletions(-)
  create mode 100644 src/renderer/src/components/bots/items/BotItemGitLabChip.tsx
  create mode 100644 src/renderer/src/components/bots/items/bot-item-linked-comment.ts
  create mode 100644 src/renderer/src/components/forge-state/ForgeState.tsx
@@ -114,6 +118,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
  create mode 100644 src/renderer/src/components/native-chat/markdown/native-chat-markdown-orca-references.tsx
  create mode 100644 src/renderer/src/components/native-chat/markdown/use-word-fade-armed.ts
+ create mode 100644 src/renderer/src/runtime/repository-gitlab/runtime-gitlab-link-preview.test.ts
  create mode 100644 src/shared/native-chat/references/bare-forge-references.test.ts
  create mode 100644 src/shared/native-chat/references/bare-forge-references.ts
  create mode 100644 src/shared/native-chat/references/orca-reference-links.test.ts
@@ -217,11 +222,80 @@ index b40ae77b2df..a4754b0dc98 100644
  type GitLabIssueRawForWorkItem = {
    id?: number
    iid?: number
+diff --git a/src/main/ipc/source-control/gitlab-list-stopped-wsl.test.ts b/src/main/ipc/source-control/gitlab-list-stopped-wsl.test.ts
+index 2fdcbe27443..c824dc01dcf 100644
+--- a/src/main/ipc/source-control/gitlab-list-stopped-wsl.test.ts
++++ b/src/main/ipc/source-control/gitlab-list-stopped-wsl.test.ts
+@@ -1,4 +1,4 @@
+-// Listing GitLab items as the dialog opens is no user act, so a stopped distro refuses; a Retry wakes it (E9).
++// Listing GitLab items as the dialog opens, or a link preview, is no user act, so a stopped distro refuses (E9).
+ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+ import type * as DistroGate from '../../wsl/discovery/wsl-background-distro-gate'
+ import type * as RepoAccess from './gitlab-repo-access'
+@@ -6,6 +6,7 @@ import type { Store } from '../../persistence/loading-store/store'
+ import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
+ 
+ const listWorkItems = vi.fn(async () => ({ items: [] }))
++const getWorkItemByProjectRef = vi.fn(async () => null)
+ 
+ vi.mock('../../wsl/discovery/wsl-background-distro-gate', async (importOriginal) => ({
+   ...(await importOriginal<typeof DistroGate>()),
+@@ -13,7 +14,7 @@ vi.mock('../../wsl/discovery/wsl-background-distro-gate', async (importOriginal)
+ }))
+ vi.mock('../../gitlab/work-items/work-item-queries', () => ({
+   listWorkItems: () => listWorkItems(),
+-  getWorkItemByProjectRef: vi.fn()
++  getWorkItemByProjectRef: () => getWorkItemByProjectRef()
+ }))
+ vi.mock('./gitlab-repo-access', async (importOriginal) => ({
+   ...(await importOriginal<typeof RepoAccess>()),
+@@ -31,7 +32,7 @@ afterEach(() => {
+   Object.defineProperty(process, 'platform', { value: platform })
+ })
+ 
+-function listHandler(): (event: unknown, args: unknown) => Promise<unknown> {
++function handlerOf(channel: string): (event: unknown, args: unknown) => Promise<unknown> {
+   const handlers = new Map<string, (event: unknown, args: unknown) => Promise<unknown>>()
+   const ipc = {
+     handle: (channel: string, handler: (event: unknown, args: unknown) => Promise<unknown>) =>
+@@ -39,11 +40,11 @@ function listHandler(): (event: unknown, args: unknown) => Promise<unknown> {
+   }
+   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the mocked access reads nothing from the store.
+   registerGitLabWorkItemHandlers({} as Store, ipc as unknown as IpcHandleRegistrar)
+-  return handlers.get('gitlab:listWorkItems')!
++  return handlers.get(channel)!
+ }
+ 
+ it("refuses a stopped distro's GitLab item list without running glab", async () => {
+-  await expect(listHandler()(null, { repoPath: 'C:\\src\\a' })).rejects.toThrow(
++  await expect(handlerOf('gitlab:listWorkItems')(null, { repoPath: 'C:\\src\\a' })).rejects.toThrow(
+     "WSL distro 'Ubuntu' is not running"
+   )
+   expect(listWorkItems).not.toHaveBeenCalled()
+@@ -51,6 +52,17 @@ it("refuses a stopped distro's GitLab item list without running glab", async ()
+ 
+ it('lists GitLab items for a stopped distro when the user asked to start it', async () => {
+   await expect(
+-    listHandler()(null, { repoPath: 'C:\\src\\a', wakeWslDistro: true })
++    handlerOf('gitlab:listWorkItems')(null, { repoPath: 'C:\\src\\a', wakeWslDistro: true })
+   ).resolves.toEqual({ items: [] })
+ })
++
++it("refuses a stopped distro's link preview without running glab; a pasted link still looks up", async () => {
++  const link = { repoPath: 'C:\\src\\a', host: 'gitlab.com', path: 'group/a', iid: 1, type: 'mr' }
++  const lookup = handlerOf('gitlab:workItemByPath')
++  await expect(lookup(null, { ...link, preview: true })).rejects.toThrow(
++    "WSL distro 'Ubuntu' is not running"
++  )
++  expect(getWorkItemByProjectRef).not.toHaveBeenCalled()
++  await expect(lookup(null, link)).resolves.toBeNull()
++  expect(getWorkItemByProjectRef).toHaveBeenCalledOnce()
++})
 diff --git a/src/main/ipc/source-control/gitlab-work-item-handlers.ts b/src/main/ipc/source-control/gitlab-work-item-handlers.ts
-index b8ba84fc68f..1320362a67d 100644
+index 9ee68f15113..8ae851a62c2 100644
 --- a/src/main/ipc/source-control/gitlab-work-item-handlers.ts
 +++ b/src/main/ipc/source-control/gitlab-work-item-handlers.ts
-@@ -91,6 +91,7 @@ export function registerGitLabWorkItemHandlers(store: Store, ipc: IpcHandleRegis
+@@ -99,20 +99,27 @@ export function registerGitLabWorkItemHandlers(store: Store, ipc: IpcHandleRegis
          path: string
          iid: number
          type: 'issue' | 'mr'
@@ -229,9 +303,29 @@ index b8ba84fc68f..1320362a67d 100644
        }
      ) => {
        const repo = assertRegisteredRepo(args, store)
-@@ -104,7 +105,7 @@ export function registerGitLabWorkItemHandlers(store: Store, ipc: IpcHandleRegis
-         ...localGitOptionArgs(store, repo)
-       )
+       const projectRef: ProjectRef = { host: args.host, path: args.path }
+-      const result = await getWorkItemByProjectRef(
+-        repo.path,
+-        projectRef,
+-        args.iid,
+-        args.type,
+-        repoConnectionId(repo),
+-        ...localGitOptionArgs(store, repo)
+-      )
++      const localGitArgs = localGitOptionArgs(store, repo)
++      const read = (): ReturnType<typeof getWorkItemByProjectRef> =>
++        getWorkItemByProjectRef(
++          repo.path,
++          projectRef,
++          args.iid,
++          args.type,
++          repoConnectionId(repo),
++          ...localGitArgs
++        )
++      // A link preview is no user act, so it never boots a stopped distro (E9).
++      const result = await (args.preview
++        ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitArgs[0]?.wslDistro })
++        : read())
        // Failed lookups must not add unreadable projects to recents.
 -      if (result) {
 +      if (result && !args.preview) {
@@ -239,10 +333,10 @@ index b8ba84fc68f..1320362a67d 100644
        }
        return result
 diff --git a/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts b/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
-index 286c79bd1d7..dfc4717cd14 100644
+index 61d3ed57879..0213861d7a9 100644
 --- a/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
 +++ b/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
-@@ -199,7 +199,8 @@ export class RuntimeGitLabQueryCommands {
+@@ -241,19 +241,26 @@ export class RuntimeGitLabQueryCommands {
      repoSelector: string,
      projectRef: GitLabProjectRef,
      iid: number,
@@ -251,10 +345,28 @@ index 286c79bd1d7..dfc4717cd14 100644
 +    preview = false
    ): Promise<Awaited<ReturnType<typeof getWorkItemByProjectRef>>> {
      const repo = await this.deps.resolveRepo(repoSelector)
-     const result = await getWorkItemByProjectRef(
-@@ -211,7 +212,7 @@ export class RuntimeGitLabQueryCommands {
-       ...this.deps.getLocalGitArgs(repo)
-     )
+-    const result = await getWorkItemByProjectRef(
+-      repo.path,
+-      projectRef,
+-      iid,
+-      type,
+-      getRepoRoutingConnectionId(repo),
+-      ...this.deps.getLocalGitArgs(repo)
+-    )
++    const localGitArgs = this.deps.getLocalGitArgs(repo)
++    const read = (): ReturnType<typeof getWorkItemByProjectRef> =>
++      getWorkItemByProjectRef(
++        repo.path,
++        projectRef,
++        iid,
++        type,
++        getRepoRoutingConnectionId(repo),
++        ...localGitArgs
++      )
++    // A link preview is no user act, so it never boots a stopped distro (E9).
++    const result = await (preview
++      ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitArgs[0]?.wslDistro })
++      : read())
      // Successful pasted-URL lookups must update recents as desktop IPC does.
 -    if (result) {
 +    if (result && !preview) {
@@ -262,10 +374,10 @@ index 286c79bd1d7..dfc4717cd14 100644
      }
      return result
 diff --git a/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts b/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
-index 48058771157..61bb9605520 100644
+index cd3b953e4e1..b45e048ec90 100644
 --- a/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
 +++ b/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
-@@ -245,7 +245,8 @@ export const GITLAB_METHODS = [
+@@ -252,7 +252,8 @@ export const GITLAB_METHODS = [
          params.repo,
          { host: params.host, path: params.path },
          params.iid,
@@ -276,7 +388,7 @@ index 48058771157..61bb9605520 100644
    })
  ]
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index 43991661bf2..62e8bbeae77 100644
+index aa074454a19..2a9ecb324db 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
 @@ -1,3 +1,4 @@
@@ -284,7 +396,7 @@ index 43991661bf2..62e8bbeae77 100644
  import { ipcMain } from 'electron'
  import { logStartupMilestone } from './diagnostics/startup-diagnostics'
  import { mainProcessState as state } from './main-process-state'
-@@ -97,6 +98,17 @@ export function registerMainProcessIpcHandlers(): void {
+@@ -99,6 +100,17 @@ export function registerMainProcessIpcHandlers(): void {
      return consumePendingOpenMainView(event.sender.id)
    })
    ipcMain.handle('ui:consumePendingSkillShare', () => state.deepLinks.consumeSkillShare())
@@ -302,7 +414,7 @@ index 43991661bf2..62e8bbeae77 100644
    ipcMain.handle('ui:consumePendingBotLink', async () => {
      const { areHostBotsEnabled } = await import('../bots/bot-team-policy')
      // Bots off: the link only brings Orca forward.
-@@ -125,15 +137,20 @@ export function registerMainProcessIpcHandlers(): void {
+@@ -127,15 +139,20 @@ export function registerMainProcessIpcHandlers(): void {
      if (!state.store) {
        return { kind: 'missing' }
      }
@@ -344,10 +456,10 @@ index f45194952c9..5e741fc35a0 100644
 +  resolveBotLink: (url: string) => Promise<BotDeepLinkOutcome | null>
  }
 diff --git a/src/preload/api/gitlab/gitlab-api.ts b/src/preload/api/gitlab/gitlab-api.ts
-index 9604f04d115..b733e9174e7 100644
+index f9d90fff34f..2f2b6302b6c 100644
 --- a/src/preload/api/gitlab/gitlab-api.ts
 +++ b/src/preload/api/gitlab/gitlab-api.ts
-@@ -183,6 +183,7 @@ export type GitLabApi = {
+@@ -189,6 +189,7 @@ export type GitLabApi = {
        path: string
        iid: number
        type: 'issue' | 'mr'
@@ -356,10 +468,10 @@ index 9604f04d115..b733e9174e7 100644
    ) => Promise<Omit<GitLabWorkItem, 'repoId'> | null>
  }
 diff --git a/src/preload/api/gitlab/gitlab.ts b/src/preload/api/gitlab/gitlab.ts
-index ede703720f0..e5e6582c328 100644
+index d43156f3518..18a51d1240c 100644
 --- a/src/preload/api/gitlab/gitlab.ts
 +++ b/src/preload/api/gitlab/gitlab.ts
-@@ -168,6 +168,7 @@ export const glApi = {
+@@ -173,6 +173,7 @@ export const glApi = {
        path: string
        iid: number
        type: 'issue' | 'mr'
@@ -546,10 +658,10 @@ index 5c8079b13f1..2e71d588450 100644
  
  /** CI only where it can still change: open and draft PRs, and only once it has an outcome. */
 diff --git a/src/renderer/src/components/bots/items/BotItemView.tsx b/src/renderer/src/components/bots/items/BotItemView.tsx
-index 3393124a5fa..1a4c519d484 100644
+index a70200bb6ea..6f318680211 100644
 --- a/src/renderer/src/components/bots/items/BotItemView.tsx
 +++ b/src/renderer/src/components/bots/items/BotItemView.tsx
-@@ -285,7 +285,8 @@ export function BotItemBody({
+@@ -286,7 +286,8 @@ export function BotItemBody({
      item.waitingAsk ?? item.question?.eventId,
      view,
      activityMounted,
@@ -560,16 +672,18 @@ index 3393124a5fa..1a4c519d484 100644
    const questionReveal = useBotItemQuestionReveal(scrollRef, follow.scrollMessageToTop)
    const waitingOn = waitingLine ? { ...waitingLine, asker: item.owner.name ?? bot.name } : null
 diff --git a/src/renderer/src/components/bots/items/bot-item-comment-reveal.ts b/src/renderer/src/components/bots/items/bot-item-comment-reveal.ts
-index e9bb8abafc1..6ff9060e9d5 100644
+index eae0e21bb85..e133158fc53 100644
 --- a/src/renderer/src/components/bots/items/bot-item-comment-reveal.ts
 +++ b/src/renderer/src/components/bots/items/bot-item-comment-reveal.ts
-@@ -6,4 +6,5 @@ import { useLatestHandler } from '@/lib/use-latest-handler'
+@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
+ import { useLatestHandler } from '@/lib/use-latest-handler'
+ import { nativeChatDockFade } from '../../native-chat/appearance/native-chat-dock-fade'
  import type { NativeChatTranscriptScroll } from '../../native-chat/viewport/scroll/native-chat-transcript-scroll-types'
 +import { consumeLinkedBotItemComment, useLinkedBotItemComment } from './bot-item-linked-comment'
  import type { BotItemViewRead } from './use-bot-item-view'
  import { useScrollPaddingBelow } from './use-bot-item-scroll-padding'
  import {
-@@ -142,17 +143,66 @@ export function useBotItemQuestionReveal(
+@@ -144,17 +145,66 @@ export function useBotItemQuestionReveal(
    )
  }
  
@@ -3020,7 +3134,7 @@ index 00000000000..dc28e1d05d7
 +  }
 +}
 diff --git a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
-index a2d2b70c996..109fec9e9e8 100644
+index df9fb1839da..d0f1835b5ee 100644
 --- a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
 +++ b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
 @@ -3,9 +3,7 @@ import {
@@ -3514,7 +3628,7 @@ index 00000000000..89bd5dc7bcc
 +  }
 +}
 diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css b/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
-index f1cbb656988..274e201c66f 100644
+index 64f4d3386b0..a291fb5a3b3 100644
 --- a/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
 +++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
 @@ -37,6 +37,23 @@
@@ -3648,6 +3762,57 @@ index c2899ce0c30..0ed7d9bec11 100644
  }
  
  type GitLabWorkItemListLookupArgs = GitLabSourceLookupArgs & {
+diff --git a/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-api.ts b/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-api.ts
+index 72fa23a1953..6beed4d2e05 100644
+--- a/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-api.ts
++++ b/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-api.ts
+@@ -2,6 +2,7 @@ import type { PreloadApi } from '../../../../preload/api-types'
+ import {
+   GITLAB_ISSUE_SEARCH_RUNTIME_CAPABILITY,
+   GITLAB_ISSUE_SEARCH_UPDATE_REQUIRED_MESSAGE,
++  GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY,
+   GITLAB_MR_INVOLVEMENT_RUNTIME_CAPABILITY,
+   GITLAB_MR_INVOLVEMENT_UPDATE_REQUIRED_MESSAGE,
+   GITLAB_READY_FOR_REVIEW_RUNTIME_CAPABILITY,
+@@ -161,7 +162,9 @@ export function createRuntimeGitLabApi(transport: RuntimeGitLabTransport): GitLa
+       ),
+     jobTrace: (args) => route<GitLabApiResult<'jobTrace'>>(GITLAB_WEB_RPC_METHODS.jobTrace, args),
+     retryJob: (args) => route<GitLabApiResult<'retryJob'>>(GITLAB_WEB_RPC_METHODS.retryJob, args),
+-    workItemByPath: (args) =>
+-      route<GitLabApiResult<'workItemByPath'>>(GITLAB_WEB_RPC_METHODS.workItemByPath, args)
++    workItemByPath: async (args) =>
++      args.preview && !(await transport.supportsCapability(GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY))
++        ? null
++        : route<GitLabApiResult<'workItemByPath'>>(GITLAB_WEB_RPC_METHODS.workItemByPath, args)
+   } satisfies GitLabApi
+ }
+diff --git a/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-link-preview.test.ts b/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-link-preview.test.ts
+new file mode 100644
+index 00000000000..6e6fb890758
+--- /dev/null
++++ b/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-link-preview.test.ts
+@@ -0,0 +1,21 @@
++import { expect, it, vi } from 'vitest'
++import { createRuntimeGitLabApi } from './runtime-gitlab-api'
++
++const link = {
++  repoPath: '/srv/a',
++  host: 'gitlab.com',
++  path: 'group/a',
++  iid: 1,
++  type: 'mr'
++} as const
++
++it('asks a server that would record the visit nothing for a link preview, but still opens links', async () => {
++  const call = vi.fn(async () => null)
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: both lookups answer null here.
++  const transport = { call: call as never, supportsCapability: async () => false }
++  const gitlab = createRuntimeGitLabApi(transport)
++  await expect(gitlab.workItemByPath({ ...link, preview: true })).resolves.toBeNull()
++  expect(call).not.toHaveBeenCalled()
++  await gitlab.workItemByPath(link)
++  expect(call).toHaveBeenCalledOnce()
++})
 diff --git a/src/renderer/src/web/preload-api/preferences/web-pending-link-api.ts b/src/renderer/src/web/preload-api/preferences/web-pending-link-api.ts
 index 3b95a732c80..95e339b8194 100644
 --- a/src/renderer/src/web/preload-api/preferences/web-pending-link-api.ts
@@ -4091,10 +4256,10 @@ index 00000000000..3b54f66e3f4
 +  return parts
 +}
 diff --git a/src/shared/rpc-contract/source-control/gitlab-params.ts b/src/shared/rpc-contract/source-control/gitlab-params.ts
-index 1c6cd8b2a1e..efb3522df86 100644
+index 0a57c33c629..78039406666 100644
 --- a/src/shared/rpc-contract/source-control/gitlab-params.ts
 +++ b/src/shared/rpc-contract/source-control/gitlab-params.ts
-@@ -195,6 +195,8 @@ export const WorkItemByPath = lazyZodSchema(() =>
+@@ -213,6 +213,8 @@ export const WorkItemByPath = lazyZodSchema(() =>
      host: requiredString('Missing GitLab host'),
      path: requiredString('Missing GitLab project path'),
      iid: z.number().int().positive(),
@@ -4104,6 +4269,27 @@ index 1c6cd8b2a1e..efb3522df86 100644
 +    preview: z.boolean().optional()
    })
  )
+diff --git a/src/shared/source-control/runtime/source-control-runtime-capabilities.ts b/src/shared/source-control/runtime/source-control-runtime-capabilities.ts
+index 14f4b7e656a..beaede0fb59 100644
+--- a/src/shared/source-control/runtime/source-control-runtime-capabilities.ts
++++ b/src/shared/source-control/runtime/source-control-runtime-capabilities.ts
+@@ -30,6 +30,9 @@ export const GITLAB_MR_INVOLVEMENT_UPDATE_REQUIRED_MESSAGE =
+   'Filtering merge requests by you requires a newer Orca server. Update the server and try again.'
+ // Older servers drop `query` from gitlab.listIssues and would list issues the search does not match.
+ export const GITLAB_ISSUE_SEARCH_RUNTIME_CAPABILITY = 'gitlab.listIssues.query.v1' as const
++
++/** An older server drops `preview` and treats the look at a link as a visit: it records the project. */
++export const GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY = 'gitlab.workItemByPath.preview.v1' as const
+ export const GITLAB_ISSUE_SEARCH_UPDATE_REQUIRED_MESSAGE =
+   'Searching issues requires a newer Orca server. Update the server and try again.'
+ // Commit-message generation: the host plans Antigravity with the model the user configured.
+@@ -60,5 +63,6 @@ export const SOURCE_CONTROL_RUNTIME_CAPABILITIES = [
+   GITLAB_READY_FOR_REVIEW_RUNTIME_CAPABILITY,
+   GITLAB_MR_INVOLVEMENT_RUNTIME_CAPABILITY,
+   GITLAB_ISSUE_SEARCH_RUNTIME_CAPABILITY,
++  GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY,
+   BITBUCKET_CREDENTIALS_RUNTIME_CAPABILITY
+ ] as const
 -- 
 2.43.0
 

@@ -1,4 +1,4 @@
-From bd9f5c4052fed06cb41de3a7ce2367487ca2cfad Mon Sep 17 00:00:00 2001
+From d18d841165f0d69e6d7c808c191f8b159720126f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 12:12:43 +0000
 Subject: [PATCH] feat(plugins): open a chat at a message with workspace.open
@@ -10,10 +10,11 @@ was shown or is gone.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ ...rate-plugin-authoring-skill-references.mjs |   3 +
  docs/reference/plugin-host-api.md             |   9 +-
  resources/plugins/types/orca-host.d.ts        |   8 +-
- src/cli/skills/bundled-skill-guides.ts        |   6 +-
- .../references/host-api.md                    |   6 +-
+ src/cli/skills/bundled-skill-guides.ts        |   8 +-
+ .../references/host-api.md                    |   8 +-
  .../view/plugin-host-renderer-actions.ts      |  17 +-
  .../view/plugin-view-desktop-binding.test.ts  |  72 ++++++
  .../view/plugin-view-desktop-binding.ts       |  21 +-
@@ -36,7 +37,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/workers/plugin-host-api-1-11.ts   |   3 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../plugin-host-api-workspace-methods.ts      |  16 +-
- 26 files changed, 757 insertions(+), 52 deletions(-)
+ 27 files changed, 762 insertions(+), 54 deletions(-)
  create mode 100644 src/main/plugins/view/plugin-view-desktop-binding.test.ts
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-workspace-open-chat.test.ts
  create mode 100644 src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts
@@ -44,8 +45,22 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/renderer/src/components/plugins/view/plugin-view-chat-open.ts
  create mode 100644 src/shared/plugins/workers/plugin-host-api-1-11.ts
 
+diff --git a/config/scripts/skills/bundle-generation/generate-plugin-authoring-skill-references.mjs b/config/scripts/skills/bundle-generation/generate-plugin-authoring-skill-references.mjs
+index db239cfa501..e0d637a6760 100644
+--- a/config/scripts/skills/bundle-generation/generate-plugin-authoring-skill-references.mjs
++++ b/config/scripts/skills/bundle-generation/generate-plugin-authoring-skill-references.mjs
+@@ -219,6 +219,9 @@ function renderHostApi(sources, { frame, worker }) {
+       ),
+       spec.surfaces.join(', '),
+       `since ${hostVersion(sources, spec.since)}`,
++      ...Object.entries(spec.paramsSince ?? {}).map(
++        ([param, minor]) => `${code(param)} since ${hostVersion(sources, minor)}`
++      ),
+       ...(spec.deprecatedSince === undefined
+         ? []
+         : [`deprecated ${hostVersion(sources, spec.deprecatedSince)}`]),
 diff --git a/docs/reference/plugin-host-api.md b/docs/reference/plugin-host-api.md
-index 594c6a42748..98fd401d541 100644
+index ffd1dae84cb..f1ab831c635 100644
 --- a/docs/reference/plugin-host-api.md
 +++ b/docs/reference/plugin-host-api.md
 @@ -2,7 +2,7 @@
@@ -85,7 +100,7 @@ index 594c6a42748..98fd401d541 100644
  | 1.10 | 1.4.260 |
 +| 1.11 | 1.4.317 |
 diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
-index 09183001f99..2fc11ac96bb 100644
+index bf540529376..3a2427fce7e 100644
 --- a/resources/plugins/types/orca-host.d.ts
 +++ b/resources/plugins/types/orca-host.d.ts
 @@ -1,5 +1,5 @@
@@ -110,7 +125,7 @@ index 09183001f99..2fc11ac96bb 100644
      }
      /** Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again. Since host API 1.5. */
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 8ebc57a3d91..fcfaa91eb02 100644
+index 875d4f96b30..eb66fb5c77a 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -3916,7 +3916,7 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
@@ -122,19 +137,28 @@ index 8ebc57a3d91..fcfaa91eb02 100644
    "",
    "## Methods per surface",
    "",
+@@ -4017,7 +4017,7 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
+   "  `(params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: \"saved\" | \"cancelled\" }`",
+   "- `plugin.request` (no capability; panel, editor; since 1.2): Asks the plugin's own worker to run the handler it registered with `orca.panels.handle(name)`, starting the worker if needed; resolves with what the handler returned. `unknown_method` when no handler has that name.",
+   "  `(params: { name: string; input?: JSON; timeoutMs?: number }) => { output: JSON }`",
+-  "- `agents.list` (capability `agent:read`; worker, panel, editor; since 1.2): The agents in the focused workspace, or in the one `workspaceId` names (rejected when no workspace has it): their terminal, title, agent kind, status, session and dispatched task. `agent.status.changed` reports each change after. `blocked` and `waiting` both mean the agent needs a person; which one appears depends on the agent.",
++  "- `agents.list` (capability `agent:read`; worker, panel, editor; since 1.2; `workspaceId` since 1.10): The agents in the focused workspace, or in the one `workspaceId` names (rejected when no workspace has it): their terminal, title, agent kind, status, session and dispatched task. `agent.status.changed` reports each change after. `blocked` and `waiting` both mean the agent needs a person; which one appears depends on the agent.",
+   "  `(params?: { workspaceId?: string }) => { agents: { terminalId: string | null; title: string | null; agent: string | null; state: \"working\" | \"blocked\" | \"waiting\" | \"done\"; stateStartedAt: number; sessionId?: string | null; task?: { title: string } | null }[] }`",
+   "- `events.subscribe` (no capability; panel, editor; since 1.2): Delivers a workspace, agent or editor event to this panel as `orca.on(event)`; needs the event's read capability, when it has one. The frame APIs call it for you.",
+   "  `(params: { event: \"workspace.created\" | \"workspace.removed\" | \"agent.status.changed\" | \"workspace.changed\" | \"editor.typography.changed\" }) => { ok: true }`",
 @@ -4031,8 +4031,8 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
    "  `(params?: { includeStatus?: boolean }) => { workspaces: { id: string; kind: \"worktree\" | \"folder\"; name: string; project?: string | null; projectId?: string | null; path: string; branch: string | null; hostId: string | null; status?: { state: \"working\" | \"permission\" | \"done\" | \"active\" | \"inactive\"; unread: boolean; terminalCount: number; lastActivityAt: number | null } }[]; truncated: boolean; statusTruncated?: boolean }`",
    "- `project.list` (capability `workspace:read`; worker; since 1.7): Lists your projects (repositories and folders) on every host; `id` is what `workspace.list` rows name as `projectId`. `hostId` is always named: `local`, `ssh:…` or `runtime:…`.",
    "  `(params?: {}) => { projects: { id: string; name: string; kind: \"git\" | \"folder\"; hostId: string | null; path: string; hidden?: boolean }[]; truncated: boolean }`",
 -  "- `workspace.open` (capability `workspace:write`; worker; since 1.3): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app.",
 -  "  `(params: { workspaceId: string }) => { opened: true }`",
-+  "- `workspace.open` (capability `workspace:write`; worker; since 1.3): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it.",
++  "- `workspace.open` (capability `workspace:write`; worker; since 1.3; `sessionId` since 1.11; `messageId` since 1.11): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it.",
 +  "  `(params: { workspaceId: string; sessionId?: string; messageId?: string }) => { opened: true; message?: \"shown\" | \"not_found\" | \"unknown\" }`",
    "- `workspace.rename` (capability `workspace:write`; worker; since 1.5): Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again.",
    "  `(params: { workspaceId: string; name: string }) => { name: string }`",
    "- `terminal.create` (capability `terminal:send`; worker; since 1.3): Opens a terminal in a workspace, optionally running a command, in the background.",
 diff --git a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
-index 3236519a12f..4ff44cbfc88 100644
+index 547d29b0550..ed63a79535f 100644
 --- a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 +++ b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 @@ -2,7 +2,7 @@
@@ -146,13 +170,22 @@ index 3236519a12f..4ff44cbfc88 100644
  
  ## Methods per surface
  
+@@ -103,7 +103,7 @@ HTML panels and custom editors get these CSS variables from Orca's active theme
+   `(params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: "saved" | "cancelled" }`
+ - `plugin.request` (no capability; panel, editor; since 1.2): Asks the plugin's own worker to run the handler it registered with `orca.panels.handle(name)`, starting the worker if needed; resolves with what the handler returned. `unknown_method` when no handler has that name.
+   `(params: { name: string; input?: JSON; timeoutMs?: number }) => { output: JSON }`
+-- `agents.list` (capability `agent:read`; worker, panel, editor; since 1.2): The agents in the focused workspace, or in the one `workspaceId` names (rejected when no workspace has it): their terminal, title, agent kind, status, session and dispatched task. `agent.status.changed` reports each change after. `blocked` and `waiting` both mean the agent needs a person; which one appears depends on the agent.
++- `agents.list` (capability `agent:read`; worker, panel, editor; since 1.2; `workspaceId` since 1.10): The agents in the focused workspace, or in the one `workspaceId` names (rejected when no workspace has it): their terminal, title, agent kind, status, session and dispatched task. `agent.status.changed` reports each change after. `blocked` and `waiting` both mean the agent needs a person; which one appears depends on the agent.
+   `(params?: { workspaceId?: string }) => { agents: { terminalId: string | null; title: string | null; agent: string | null; state: "working" | "blocked" | "waiting" | "done"; stateStartedAt: number; sessionId?: string | null; task?: { title: string } | null }[] }`
+ - `events.subscribe` (no capability; panel, editor; since 1.2): Delivers a workspace, agent or editor event to this panel as `orca.on(event)`; needs the event's read capability, when it has one. The frame APIs call it for you.
+   `(params: { event: "workspace.created" | "workspace.removed" | "agent.status.changed" | "workspace.changed" | "editor.typography.changed" }) => { ok: true }`
 @@ -117,8 +117,8 @@ HTML panels and custom editors get these CSS variables from Orca's active theme
    `(params?: { includeStatus?: boolean }) => { workspaces: { id: string; kind: "worktree" | "folder"; name: string; project?: string | null; projectId?: string | null; path: string; branch: string | null; hostId: string | null; status?: { state: "working" | "permission" | "done" | "active" | "inactive"; unread: boolean; terminalCount: number; lastActivityAt: number | null } }[]; truncated: boolean; statusTruncated?: boolean }`
  - `project.list` (capability `workspace:read`; worker; since 1.7): Lists your projects (repositories and folders) on every host; `id` is what `workspace.list` rows name as `projectId`. `hostId` is always named: `local`, `ssh:…` or `runtime:…`.
    `(params?: {}) => { projects: { id: string; name: string; kind: "git" | "folder"; hostId: string | null; path: string; hidden?: boolean }[]; truncated: boolean }`
 -- `workspace.open` (capability `workspace:write`; worker; since 1.3): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app.
 -  `(params: { workspaceId: string }) => { opened: true }`
-+- `workspace.open` (capability `workspace:write`; worker; since 1.3): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it.
++- `workspace.open` (capability `workspace:write`; worker; since 1.3; `sessionId` since 1.11; `messageId` since 1.11): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it.
 +  `(params: { workspaceId: string; sessionId?: string; messageId?: string }) => { opened: true; message?: "shown" | "not_found" | "unknown" }`
  - `workspace.rename` (capability `workspace:write`; worker; since 1.5): Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again.
    `(params: { workspaceId: string; name: string }) => { name: string }`
@@ -542,23 +575,34 @@ index 9fe27eb5896..5450cc528d8 100644
  
  /** What the committed transcript can do for a target now; `failed` means a page could not load, `budget-exhausted` means the page limit stopped before proving absence. */
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
-index bbabc8496c9..06540cdec38 100644
+index d817a379c62..8430eac4554 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
-@@ -6,2 +6,3 @@ import type { NativeChatTranscriptSlot } from '../../conversation/slots/native-c
+@@ -4,10 +4,13 @@ import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
+ import { nativeChatSlotIndexOf } from '../../conversation/slots/native-chat-transcript-slot-selection'
+ import type { NativeChatTranscriptSlot } from '../../conversation/slots/native-chat-transcript-slots'
  import { botUpdateMemberIds } from '../../conversation/slots/native-chat-bot-chat-folds'
 +import { tellOnceInView } from './native-chat-rail-jump-in-view'
  
-@@ -10,2 +11,4 @@ export type NativeChatRailJump = {
+ export type NativeChatRailJump = {
+   messageId: string
    requestId: number
 +  /** Told once, when the message is drawn in view; a jump that doesn't get there never tells. */
 +  onLanded?: () => void
    offset?: number
-@@ -98,2 +101,3 @@ export function useNativeChatRailJumpLanding({
+   highlight?: true
+   signal: AbortSignal
+@@ -131,6 +134,7 @@ export function useNativeChatRailJumpLanding({
+   const alignRow = useEffectEvent((target: HTMLElement, offset: number | undefined) =>
+     scrollMessageToTop(target, 'start', offset)
    )
 +  const slotIndexNow = useEffectEvent((id: string) => nativeChatSlotIndexOf(slots, id))
    const notifyScroll = useEffectEvent(() => onScroll?.())
-@@ -137,2 +141,7 @@ export function useNativeChatRailJumpLanding({
+   const complete = useEffectEvent((jump: NativeChatRailJump, landed: boolean) => {
+     servicedRef.current = jump.requestId
+@@ -176,6 +180,11 @@ export function useNativeChatRailJumpLanding({
+         )
+       }
        complete(railJump, target !== null)
 +      if (target && railJump.onLanded) {
 +        // Read again: rows can move between the landing and the check that it is in view.
@@ -566,6 +610,8 @@ index bbabc8496c9..06540cdec38 100644
 +        tellOnceInView(root, target, rowNow, railJump.onLanded)
 +      }
      }
+     let cancelFoldLanding: (() => void) | undefined
+     const align = (target: HTMLElement): void =>
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.test.tsx b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.test.tsx
 index 743053acd3a..a6e0bd41fc3 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.test.tsx
@@ -707,7 +753,7 @@ index 743053acd3a..a6e0bd41fc3 100644
    const chat = mountNavigation(true)
    fireEvent.click(chat.view.getByRole('button', { name: 'Folded update' }))
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
-index d1c1cbde602..8debccc648b 100644
+index 4716d453baf..9359dffaf50 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
 @@ -108,6 +108,7 @@ export function useNativeChatNavigation({
