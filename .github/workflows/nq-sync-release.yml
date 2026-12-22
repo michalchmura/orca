@@ -2,7 +2,8 @@ name: nq sync and release
 
 # Hourly: mirror upstream main, re-apply patches/ on the latest upstream release tag, build and
 # smoke the headless orca-server tarballs, and publish them as <upstream tag>-nq.<n>.
-# A conflict or failed check opens (or updates) one issue and releases nothing.
+# A conflict or failed check opens (or updates) one issue and releases nothing. Patches that fail only
+# on upstream main do not fail the run: they get an issue of their own, and releases go on.
 # nq-tick.yml starts this every hour; the cron is the fallback. nq-mac-app.yml adds the Mac app to
 # the published release.
 on:
@@ -34,6 +35,7 @@ permissions:
 env:
   UPSTREAM_REPO: stablyai/orca
   FAILURE_LABEL: nq-sync-failure
+  MAIN_LABEL: nq-main-conflict
 
 jobs:
   plan:
@@ -70,7 +72,7 @@ jobs:
             exit 1
           fi
           # patches/mac/ is only in the Mac app, but a change there needs a release to attach it to.
-          series="$(cat patches/*.patch patches/mac/*.patch | sha256sum | cut -c1-16)"
+          series="$(scripts/nq-series-hash.sh patches)"
           tests="$(grep -h '^+++ b/' patches/*.patch | sed 's#^+++ b/##' | grep -E '\.test\.tsx?$' | sort -u | tr '\n' ' ')"
           n=0
           skip=false
@@ -106,6 +108,9 @@ jobs:
     permissions:
       contents: write
       actions: write
+    outputs:
+      state: ${{ steps.apply.outputs.state }}
+      report: ${{ steps.apply.outputs.report }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -124,6 +129,7 @@ jobs:
             echo "$out"
           fi
       - name: Apply patches on upstream main
+        id: apply
         run: |
           set -euo pipefail
           git init -q src && cd src
@@ -131,9 +137,26 @@ jobs:
           git fetch -q --filter=blob:none --depth=50 upstream main
           git checkout -q -B nq/main FETCH_HEAD
           mapfile -t patches < <(../.nq/scripts/nq-main-patches.sh ../.nq/patches)
-          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way "${patches[@]}"
-          echo "nq/main = upstream main $(git rev-parse --short FETCH_HEAD) + ${#patches[@]} patches" >> "$GITHUB_STEP_SUMMARY"
+          base="$(git rev-parse --short FETCH_HEAD)"
+          rc=0
+          ../.nq/scripts/nq-apply-patches.sh "${patches[@]}" > ../main-report.txt || rc=$?
+          cat ../main-report.txt
+          case "$rc" in
+            0)
+              state=ok
+              echo "nq/main = upstream main $base + ${#patches[@]} patches" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            3)
+              # Only a warning: this breaks the next upstream release, not the current one.
+              state=broken
+              echo "::warning::patches do not apply on upstream main; the next upstream release will break"
+              { echo "### Patches fail on upstream main $base"; echo '```'; cat ../main-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit "$rc" ;;
+          esac
+          { echo "state=$state"; echo 'report<<NQ_REPORT_END'; cat ../main-report.txt; echo NQ_REPORT_END; } >> "$GITHUB_OUTPUT"
       - name: Push nq/main
+        if: steps.apply.outputs.state == 'ok'
         env:
           PUSH_TOKEN: ${{ secrets.NQ_PUSH_TOKEN || github.token }}
         run: |
@@ -154,6 +177,32 @@ jobs:
             while read -r id; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/disable" || true; done
           gh run list -R "$GITHUB_REPOSITORY" --limit 100 --json databaseId,workflowName,status -q '.[] | select(.workflowName | startswith("nq ") | not) | select(.status != "completed") | .databaseId' |
             while read -r run; do gh run cancel -R "$GITHUB_REPOSITORY" "$run" || true; done
+
+  # The early warning, apart from the failure issue: this run stays green.
+  main-issue:
+    needs: [plan, track-main]
+    if: github.ref == 'refs/heads/nq/automation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Open, update or close the issue about upstream main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABEL: ${{ env.MAIN_LABEL }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          STATE: ${{ needs.track-main.outputs.state }}
+          REPORT: ${{ needs.track-main.outputs.report }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$REPORT" > report.txt
+          scripts/nq-main-issue.sh "$STATE" report.txt
 
   build:
     needs: plan
@@ -190,7 +239,7 @@ jobs:
         run: |
           set -euo pipefail
           patches=(.nq/patches/*.patch)
-          git -c user.name=nq-sync -c user.email=nq-sync@users.noreply.github.com am --3way "${patches[@]}"
+          .nq/scripts/nq-apply-patches.sh "${patches[@]}"
           git log --oneline -n "${#patches[@]}"
       - uses: ./.github/actions/install-node-dependencies
       - name: Stamp the fork version
@@ -339,7 +388,7 @@ jobs:
         run: gh workflow run nq-mac-app.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
 
   report-failure:
-    needs: [plan, track-main, build, publish]
+    needs: [plan, track-main, main-issue, build, publish]
     if: failure()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -361,11 +410,20 @@ jobs:
           for job in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --paginate -q '.jobs[] | select(.conclusion == "failure") | .id'); do
             log+="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" | sed -E 's/\x1b\[[0-9;]*m//g; s/^[0-9TZ:.-]+ //' | sed '/^##\[error\]/q' | grep -v '^\s*$' | tail -n 60 || true)"$'\n'
           done
+          patches="$(grep '^patch failed: ' <<<"$log" | sort -u | cut -c1-600 || true)"
           {
-            echo "The hourly sync failed, so nothing was released. Upstream tag: \`${TAG:-unknown}\`. Run: $RUN_URL"
+            echo "The hourly sync failed. Upstream tag: \`${TAG:-unknown}\`. Run: $RUN_URL"
             echo
             echo "$failed"
             echo
+            if [ -n "$patches" ]; then
+              echo "Every patch that does not apply on \`${TAG:-unknown}\`:"
+              echo
+              echo '```'
+              echo "$patches"
+              echo '```'
+              echo
+            fi
             echo "<details><summary>Last 60 log lines before the error in each failed job</summary>"
             echo
             echo '```'
