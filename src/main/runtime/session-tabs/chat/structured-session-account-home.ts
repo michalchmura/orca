@@ -167,7 +167,7 @@ export class StructuredAgentAccountHomes {
         ? normalizeCodexRuntimeSelection(this.host.requireStore().getSettings()).host
         : undefined
     const launchEnv = this.host.launchEnv(provider, this.host.requireStore().getSettings())
-    const home = (await prepare?.({ launchEnv, location })) ?? null
+    const home = (await prepare?.({ launchEnv, location, sessionId: record.sessionId })) ?? null
     if (named) {
       return named.prepared(home)
     }
