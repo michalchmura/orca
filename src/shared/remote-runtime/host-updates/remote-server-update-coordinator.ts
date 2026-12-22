@@ -24,6 +24,7 @@ import {
 } from './remote-server-update-stages'
 import {
   getRemoteServerNewerThanClientVersion,
+  isRemoteServerOlderForkBuild,
   isRemoteServerOlderThanClientVersion,
   restingRemoteServerVersion
 } from './remote-server-version-skew'
@@ -71,6 +72,8 @@ export async function inspectRemoteServerUpdate(
   const versionComparable =
     currentVersion !== null && isValidAppVersion(currentVersion) && isValidAppVersion(clientVersion)
   const outdated = isRemoteServerOlderThanClientVersion(currentVersion, clientVersion)
+  // Only SSH can install this app's own fork build; any other updater leaves the server at rest.
+  const olderForkBuild = isRemoteServerOlderForkBuild(currentVersion, clientVersion)
   // A newer server is not heading to this app's version; offering it would read as a downgrade.
   const comparedTarget =
     getRemoteServerNewerThanClientVersion({ currentVersion, clientVersion }) === null
@@ -97,7 +100,7 @@ export async function inspectRemoteServerUpdate(
     const managed = managedOverSshTransport(base, transport)
     return (
       (managed &&
-        unmanaged.phase === 'manual' &&
+        (unmanaged.phase === 'manual' || olderForkBuild) &&
         (await inspectManagedRemoteServerUpdate(unmanaged, managed))) ||
       unmanaged
     )
@@ -152,7 +155,10 @@ export async function inspectRemoteServerUpdate(
     return { ...base, ...statusFields, phase: 'current', targetVersion: comparedTarget }
   }
   // The host's updater refuses targets with no server build; SSH deploys the bundled build instead.
-  if (!managedOverSshTransport(base, transport) && !publishesServerBuild(clientVersion)) {
+  if (
+    !managedOverSshTransport(base, transport) &&
+    (olderForkBuild || !publishesServerBuild(clientVersion))
+  ) {
     return versionComparable
       ? { ...base, ...statusFields, phase: 'current', targetVersion: currentVersion }
       : { ...base, ...statusFields, phase: 'manual', targetVersion: null }
