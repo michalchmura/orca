@@ -18,7 +18,7 @@ case "$state" in
     body="$(mktemp)"
     trap 'rm -f "$body"' EXIT
     {
-      echo "The next upstream release will break these patches, because they no longer apply on upstream main. Releases on the current one (\`${TAG:-unknown}\`) go on. Last checked: $RUN_URL"
+      echo "The next upstream release will break these patches, because they no longer apply on upstream main. This alone does not stop releases on the current one (\`${TAG:-unknown}\`). Last checked: $RUN_URL"
       echo
       echo '```'
       cut -c1-600 "$report"
