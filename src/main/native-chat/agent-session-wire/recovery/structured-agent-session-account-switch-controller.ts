@@ -1,4 +1,3 @@
-import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { isDeepStrictEqual } from 'node:util'
 import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
@@ -12,10 +11,11 @@ import {
   isUsageLimitChatOpen
 } from './structured-agent-session-usage-limit-disposition'
 import { sameAccountHome } from './structured-agent-session-usage-limit-relaunch'
-import type {
-  AutomaticAccountSwitchCut,
-  AutomaticSwitchAdapter,
-  AutomaticSwitchProvider
+import {
+  automaticSwitchAdapterFor,
+  type AutomaticAccountSwitchCut,
+  type AutomaticSwitchAdapter,
+  type AutomaticSwitchProvider
 } from '../../../providers/accounts/automatic-switch-adapter'
 import { createAutomaticSwitchNoteWriter } from '../structured-agent-session-orca-note'
 import {
@@ -29,6 +29,12 @@ import {
   takeDeferredSwitchCuts
 } from './structured-agent-session-switch-eligibility'
 
+/** A cut's own adapter, unless the chat's account passed between its bot and the host since. */
+const decidedBy = (
+  adapters: ReadonlyMap<AutomaticSwitchProvider, AutomaticSwitchAdapter>,
+  record: AutomaticAccountSwitchCut['record']
+) => record && automaticSwitchAdapterFor(adapters, record)
+
 /** One batch per adapter: agents that share an account pool (OpenCode and OpenCode 2) map to one
  *  adapter, so their cuts are decided together and one limit can't rotate past another's choice. */
 export function switchBatches(
@@ -37,7 +43,11 @@ export function switchBatches(
 ) {
   const batches = new Map<AutomaticSwitchAdapter, AutomaticAccountSwitchCut[]>()
   for (const [key, adapter] of adapters) {
-    batches.set(adapter, [...(batches.get(adapter) ?? []), ...(cuts.get(key) ?? [])])
+    batches.set(adapter, batches.get(adapter) ?? [])
+    for (const cut of cuts.get(key) ?? []) {
+      const own = decidedBy(adapters, cut.record) ?? adapter
+      batches.set(own, [...(batches.get(own) ?? []), cut])
+    }
   }
   return [...batches].map(([adapter, list]) => ({
     provider: adapter.provider,
@@ -58,7 +68,7 @@ export function createAccountSwitchController(
   // Skip re-probing unchanged cuts across 10s sweeps until state changes or backoff elapses.
   const UNCHANGED_SKIP_MS = 300_000
   const FAILURE_SKIP_MS = 60_000
-  const skipped = new Map<AutomaticSwitchProvider, { stamp: string; until: number }>()
+  const skipped = new Map<AutomaticSwitchAdapter, { stamp: string; until: number }>()
   const verdicts = createAccountSwitchVerdicts(context, reobserveTurnEnd, warn, readLoadedCut)
   const notes = createAutomaticSwitchNoteWriter(host, (id) => isUsageLimitChatOpen(store, id), warn)
   const begin = (
@@ -98,7 +108,9 @@ export function createAccountSwitchController(
         !verdicts.cancelling(id, cut) &&
         (acquireCommit?.provider !== record.provider || !acquireCommit.signal?.aborted) &&
         live !== null &&
-        claudeChatPin(live) === undefined &&
+        (!auto?.automaticSwitchAdapters ||
+          decidedBy(auto.automaticSwitchAdapters, live) ===
+            decidedBy(auto.automaticSwitchAdapters, record)) &&
         live.provider === record.provider &&
         live.location.executionHostId === record.location.executionHostId &&
         live.location.workspaceId === record.location.workspaceId &&
@@ -159,7 +171,7 @@ export function createAccountSwitchController(
             (candidate) => candidate.cut.turnEndedAt > currentAfter && isCurrent(candidate)
           )
           if (!candidates.length || !active()) {
-            skipped.delete(provider)
+            skipped.delete(adapter)
             continue
           }
           const candidateKeys = candidates.map((c) => switchVerdictCutKey(c.id, c.cut))
@@ -186,7 +198,7 @@ export function createAccountSwitchController(
             )
             movedAny ||= changed
           }
-          const prior = skipped.get(provider)
+          const prior = skipped.get(adapter)
           if (prior && prior.stamp === stamp && now < prior.until) {
             record(candidates)
             continue
@@ -247,14 +259,14 @@ export function createAccountSwitchController(
               ? await notes.writeResult(result, adapter.label, canNote)
               : true
           if (moved) {
-            skipped.delete(provider)
+            skipped.delete(adapter)
             record(candidates, moved)
             if (active()) {
               await notes.writeResult(moved, adapter.label, canNote)
             }
           } else {
             if (wroteReasons && adapter.idle() && (failed || adapter.after() === currentAfter)) {
-              skipped.set(provider, {
+              skipped.set(adapter, {
                 stamp,
                 until: now + (failed ? FAILURE_SKIP_MS : UNCHANGED_SKIP_MS)
               })

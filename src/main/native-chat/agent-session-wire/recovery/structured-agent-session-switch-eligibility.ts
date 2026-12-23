@@ -11,10 +11,11 @@ import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-rela
 import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { automaticSwitchCutIdentity } from '../../../providers/accounts/automatic-account-switch'
 import { buildOnwardSwitchCut } from '../../../providers/accounts/automatic-switch-onward-cuts'
-import type {
-  AutomaticAccountSwitchCut,
-  AutomaticAccountSwitchResult,
-  AutomaticSwitchProvider
+import {
+  automaticSwitchAdapterFor,
+  type AutomaticAccountSwitchCut,
+  type AutomaticAccountSwitchResult,
+  type AutomaticSwitchProvider
 } from '../../../providers/accounts/automatic-switch-adapter'
 
 export function eligibleAccountSwitchCut(
@@ -38,13 +39,15 @@ export function eligibleAccountSwitchCut(
     !record ||
     (record.provider === 'antigravity' && cut.chain !== 0) ||
     record.location.executionHostId !== store.hostId ||
-    record.location.wslDistro !== null ||
-    // Its bot's own account: the host's selection never moves for it.
-    claudeChatPin(record) !== undefined
+    record.location.wslDistro !== null
   ) {
     return null
   }
-  const adapter = auto.automaticSwitchAdapters.get(record.provider)
+  const adapter = automaticSwitchAdapterFor(auto.automaticSwitchAdapters, record)
+  // A bot's own account moves only through the bot's own adapter, never the host's selection.
+  if (claudeChatPin(record) !== undefined && adapter?.ownFor) {
+    return null
+  }
   const floor = afterByProvider ? afterByProvider.get(record.provider) : adapter?.after()
   if (floor === undefined || !Number.isFinite(floor) || turnEndedAt <= floor) {
     return null

@@ -1,10 +1,13 @@
 // Whose Claude account a chat or terminal runs on: the bot it belongs to, however deep below it.
 import type { Bot } from '../../shared/bot-types'
+import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
+import { BoundedMap } from '../../shared/collections/bounded-map'
 import { botOfHomeWorkspace } from '../../shared/bots/bot-homes'
 import { isStructuredWorkerHandle } from '../../shared/orchestration/workers/structured-worker-handle'
 import { physicalWorkspaceOf } from '../../shared/workspace/identity/person-workspace-key'
 import {
   installClaudeAccountPins,
+  type ClaudeAccountLane,
   type ClaudeAccountPlace
 } from '../claude-accounts/profiles/routing/claude-account-pins'
 import { createChatOrcaSessionIdResolver } from '../runtime/orchestration/addressing/session-lineage/canonical-orca-session-id'
@@ -15,12 +18,14 @@ import { OrchestrationError } from '../runtime/orchestration/orchestration-error
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { getActiveRpcAgentSessionId } from '../runtime/rpc/callers/active-call'
 import { groupHomeMemberBot } from './bot-group-runtime-registry'
+import { BotClaudeStandIns, type BotClaudeStandInHost } from './bot-claude-stand-in'
+import { noteBotAccountMove } from './bot-claude-account-note'
 import { botOwnerOf, type BotWorkspacePlaceStore } from './bot-workspace-place'
 
 const TERMINAL_REFUSAL =
-  'This bot runs only on its own Claude account, so its Claude agents start as chats here, not in a terminal. Start it as a chat, or use another agent.'
+  'This bot runs on a Claude account of its own, so its Claude agents start as chats here, not in a terminal. Start it as a chat, or use another agent.'
 const REMOTE_REFUSAL =
-  "This bot runs only on its own Claude account, which is saved on this computer. A Claude worker on another server would use that server's account. Start it here, or name another agent with --agent. No effects were applied."
+  "This bot runs on a Claude account of its own, which is saved on this computer. A Claude worker on another server would use that server's account. Start it here, or name another agent with --agent. No effects were applied."
 
 type StartedChat = { bot_id: string }
 
@@ -50,12 +55,18 @@ class StartedBotChats {
 
 export class BotClaudeAccounts {
   private readonly started = new WeakMap<OrchestrationDb, StartedBotChats>()
+  private readonly standIns: BotClaudeStandIns | undefined
+  /** The account each chat was last told it runs on. */
+  private readonly told = new BoundedMap<string, string>({ maxEntries: 2_000 })
 
   constructor(
     private readonly runtime: OrcaRuntimeService,
     private readonly bots: () => readonly Bot[],
-    private readonly store: () => BotWorkspacePlaceStore | null
+    private readonly store: () => BotWorkspacePlaceStore | null,
+    /** Absent, a bot stays on its own account and stops with it. */
+    standInHost?: BotClaudeStandInHost
   ) {
+    this.standIns = standInHost && new BotClaudeStandIns(standInHost)
     installClaudeAccountPins(this)
   }
 
@@ -68,8 +79,69 @@ export class BotClaudeAccounts {
     return this.active() ? this.accountOf(this.botOfPlace(place)) : undefined
   }
 
-  private accountOf(botId: string | undefined): string | undefined {
+  private ownAccountOf(botId: string | undefined): string | undefined {
     return botId ? this.bots().find((bot) => bot.id === botId)?.claudeAccountId : undefined
+  }
+
+  /** The bot's own account, or the one standing in for it. */
+  private accountOf(botId: string | undefined): string | undefined {
+    const own = this.ownAccountOf(botId)
+    return botId && own ? (this.standIns?.accountFor(botId, own) ?? own) : undefined
+  }
+
+  /** The account standing in for the bot's own one, for people to read; undefined on its own. */
+  standInLabel(botId: string): string | undefined {
+    const account = this.accountOf(botId)
+    return account && account !== this.ownAccountOf(botId)
+      ? this.standIns?.label(account)
+      : undefined
+  }
+
+  /** How automatic switching moves the bot a place belongs to. */
+  laneOf(place: ClaudeAccountPlace): ClaudeAccountLane | undefined {
+    const botId = this.active() ? this.botOfPlace(place) : undefined
+    const own = this.ownAccountOf(botId)
+    const { standIns } = this
+    if (!botId || !own || !standIns) {
+      return undefined
+    }
+    return {
+      key: botId,
+      accountId: () => {
+        const account = this.accountOf(botId)
+        return account === undefined || account === CLAUDE_SYSTEM_SIGN_IN ? null : account
+      },
+      select: (accountId, limits) => {
+        const last = limits.toSorted((a, b) => b.resetsAt - a.resetsAt)[0]
+        standIns.moveTo(botId, own, accountId, last ?? { resetsAt: 0 })
+        // The switch writes these chats' notes itself.
+        limits.forEach(({ sessionId }) => this.told.set(sessionId, accountId))
+      }
+    }
+  }
+
+  async replaceUnusable(place: ClaudeAccountPlace, pin: string): Promise<string | undefined> {
+    const botId = this.botOfPlace(place)
+    const own = this.ownAccountOf(botId)
+    const next = botId && own ? await this.standIns?.replaceUnusable(botId, own, pin) : undefined
+    if (next && place.sessionId) {
+      this.told.set(place.sessionId, next)
+      const { standIns } = this
+      noteBotAccountMove(place.sessionId, { from: standIns!.label(pin), to: standIns!.label(next) })
+    }
+    return next
+  }
+
+  /** Tells a chat that moves with its bot, or back to the bot's own account. */
+  noteLaunch(sessionId: string, account: string): void {
+    const launched = readAgentSessionRecordStore()?.getRecord(sessionId)?.launchedAccount
+    const before =
+      this.told.get(sessionId) ??
+      (launched?.route === 'system' ? CLAUDE_SYSTEM_SIGN_IN : launched?.accountId)
+    this.told.set(sessionId, account)
+    if (this.standIns && before !== undefined && before !== account) {
+      noteBotAccountMove(sessionId, { to: this.standIns.label(account) })
+    }
   }
 
   private startedIn(db: OrchestrationDb): StartedBotChats {

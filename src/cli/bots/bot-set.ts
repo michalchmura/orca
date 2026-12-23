@@ -111,6 +111,6 @@ function setupLine(updated: Bot): string {
 
 function accountLine(updated: Bot, account: string | undefined): string {
   return updated.claudeAccountId
-    ? `${updated.name} and its workers now run Claude on ${account === CLAUDE_SYSTEM_SIGN_IN ? "this computer's own sign-in" : account}, whatever this computer selects. Open chats and workers move with the next message they get after finishing their work in progress.`
+    ? `${updated.name} and its workers now run Claude on ${account === CLAUDE_SYSTEM_SIGN_IN ? "this computer's own sign-in" : account}, whatever this computer selects; at its limit they go on with the next saved account that has room, if this computer switches accounts automatically. Open chats and workers move with the next message they get after finishing their work in progress.`
     : `${updated.name} and its workers follow this computer's Claude account selection again.`
 }
