@@ -17,6 +17,7 @@ import type {
   ProviderSwitchedHook
 } from '../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
 import { type BotAgentFallbackDeps, createBotAgentFallback } from './bot-agent-fallback'
+import { installedBotAgentRouting } from './bot-agent-routing'
 import type { BotController } from './bot-controller'
 import { botHomeFolder } from './workspaces/bot-home'
 import { linkBotOwnSkills } from './skills/bot-own-skills'
@@ -175,14 +176,20 @@ export function createBotProviderSwitchWiring(
     lookAround?: BotAgentFallbackDeps['lookAround']
   }
 ) {
-  const agentFallback = createBotAgentFallback(deps)
+  const agentFallback = createBotAgentFallback({
+    ...deps,
+    agentRouting: installedBotAgentRouting(),
+    ownTarget: (bot) => botDefaultTarget(bot, deps.getSettings())
+  })
+  const defaultTarget = createBotDefaultTargetResolver(deps)
   return {
     usageLimitProviderFallback: agentFallback.fallback,
     onProviderSwitched: createBotProviderSwitchSync({
       ...deps,
       fallbackSwitched: agentFallback.switched
     }),
-    resolveDefaultTargetSelection: createBotDefaultTargetResolver(deps),
+    resolveDefaultTargetSelection: (record: AgentSessionRecord) =>
+      agentFallback.nextTurn(record) ?? defaultTarget(record),
     configuredPermissionMode: createConfiguredPermissionMode(deps)
   }
 }
