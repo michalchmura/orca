@@ -2,6 +2,7 @@ import type { CommandSpec } from '../discovery/command-spec'
 import { CLI_GLOBAL_FLAGS as GLOBAL_FLAGS } from '../../shared/cli/cli-argument-boundary'
 import { BOT_AVATAR_SPEC } from './bot-avatar'
 import { BOT_REPLY_COMMAND_SPEC } from './bot-reply'
+import { BOT_SET_FLAGS, BOT_SET_RUN_NOTES } from './bot-show'
 import { BOT_CHATS_CLOSE_COMMAND_SPEC } from './bot-chats-close'
 
 const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<folder>.']
@@ -56,26 +57,16 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
     summary:
       'Set an existing bot’s default agent, model or reasoning effort, the Claude account it runs on, or how it works',
     usage:
-      'orca bot set --bot <name> [--agent <agent>] [--model <id|default>] [--effort <level|default>] [--claude-account <id|email|label|system|none>] [--json]\n  orca bot set [--bot <name>] [--code-work self|workers|default] [--questions chat|needs-you|default] [--json]\n  orca bot set --all-bots [--code-work self|workers] [--questions chat|needs-you] [--json]',
-    allowedFlags: [
-      ...GLOBAL_FLAGS,
-      'bot',
-      'agent',
-      'model',
-      'effort',
-      'claude-account',
-      'code-work',
-      'questions',
-      'all-bots'
-    ],
+      'orca bot set --bot <name> [--agent <agent>] [--model <id|default>] [--effort <level|default>] [--claude-account <id|email|label|system|none>] [--fallback <shared|none|agent[:model[@effort]],…>] [--json]\n  orca bot set [--bot <name>] [--code-work self|workers|default] [--questions chat|needs-you|default] [--json]\n  orca bot set --all-bots [--code-work self|workers] [--questions chat|needs-you] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, ...BOT_SET_FLAGS, 'code-work', 'questions', 'all-bots'],
     booleanFlags: ['all-bots'],
     notes: [
       '--code-work is "Use worker agents" in Orca: who does repo code work, the bot itself (self) or worker agents (workers). --questions is "Track tasks and questions": where it asks its owner, only in the chat (chat) or on items in Needs you too (needs-you). default follows --all-bots again. Without --bot, a bot changes itself. The owner and teammates it is shared with change them, a bot only while it answers a message of theirs; --all-bots is the owner’s.',
-      'Pass --agent, --model, --effort, --claude-account, or a combination. A choice you leave out keeps its current value unless --agent switches to another agent (which clears the old agent’s model and options) or --model switches to a model that does not support the saved effort (which clears that effort).',
+      'Pass --agent, --model, --effort, --claude-account, --fallback, or a combination. A choice you leave out keeps its current value unless --agent switches to another agent (which clears the old agent’s model and options) or --model switches to a model that does not support the saved effort (which clears that effort).',
       'Pass --model default to reset the saved model and options back to defaults (applying any --effort passed in the same call), or --effort default to clear only the saved effort.',
       'The bot’s host validates the target agent, model, and effort before saving. Use `orca agent models --agent <agent>` to list valid model IDs.',
       'Changes the bot’s default agent, model, or reasoning effort for future chats and automations. On hosts that sync bot settings to open chats, chats using the bot’s defaults also switch on their next turn.',
-      '--claude-account keeps the bot, its automation runs and its workers on one saved Claude account, whatever `orca account select` picks; `system` is this computer’s own sign-in and `none` follows the selection again. It is their preferred account: at its limit, or once it is signed out or removed, they go on with the next saved Claude account that has room, and they return when it has room again. Nobody else’s account changes, and the chat says so at each switch. This needs Settings > AI Provider Accounts > Switch accounts automatically on that computer; with it off they stop with a message.'
+      ...BOT_SET_RUN_NOTES
     ]
   },
   {

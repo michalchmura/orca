@@ -19,6 +19,7 @@ import {
   queuedCardPicksOtherAgent,
   queuedSendBusy
 } from './structured-agent-session-queued-send-pick'
+import { queuedSendTargetFields } from './structured-agent-session-queued-send-target'
 
 type Work = Awaited<ReturnType<typeof contextStructuredAgentSessionCurrentWork>>
 type AppendSubmission = Parameters<AgentSessionTurnContext['journal']['appendSubmission']>
@@ -43,7 +44,12 @@ export async function handOverQueuedCard(
       payloadFingerprint: card.fingerprint,
       body: card.body,
       ...(options ? { options } : {}),
-      ...(targetSelection ? { targetSelection } : {}),
+      ...queuedSendTargetFields(
+        context,
+        context.deps.store.getRecord(ctx.sessionId),
+        card,
+        targetSelection
+      ),
       fence: ctx.fence,
       handoverRecorded: true
     },

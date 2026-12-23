@@ -24,6 +24,9 @@ const FIELDS: Record<keyof Bot, 'goes' | 'chat' | 'event' | 'here' | 'made'> = {
   permissionMode: 'goes',
   launch: 'goes',
   launchRevision: 'goes',
+  fallbackMode: 'goes',
+  fallbackAgents: 'goes',
+  fallbackEntries: 'goes',
   notifications: 'goes',
   members: 'goes',
   // Their apps and links are kept by the cloud, by account and bot.
@@ -68,6 +71,7 @@ const FIELDS: Record<keyof Bot, 'goes' | 'chat' | 'event' | 'here' | 'made'> = {
   googleAccounts: 'here',
   hostMcpServers: 'here',
   projectId: 'here',
+  lastFallback: 'here',
   claudeAccountId: 'here',
   projectByTeammate: 'here',
   projectSecretGrants: 'here',

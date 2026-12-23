@@ -7,6 +7,7 @@ import {
   selectJournalAutomaticSubmission
 } from './submissions/journal-domain-automatic-selection'
 import { applyJournalDomainSubmission } from './journal-domain-submission-admission'
+import { queuedCardPickedByPerson } from './journal-sql-turn-pick'
 import { applyJournalDomainQueueCommand } from './queued-messages/journal-domain-queue-command'
 import { journalDomainEditLeaseDeadline } from './queued-messages/journal-domain-edit-leases'
 import { JournalSqlScope } from './chat-reads/journal-sql-scope'
@@ -130,7 +131,14 @@ export function applyJournalSqlAutomaticSubmissionCommand(
           body: card.body,
           payloadFingerprint: card.fingerprint,
           ...(submissionOptions !== undefined ? { options: submissionOptions } : {}),
-          ...(selection.cardPicksApply && targetSelection ? { targetSelection } : {})
+          ...(selection.cardPicksApply && targetSelection
+            ? {
+                targetSelection,
+                ...(queuedCardPickedByPerson(card, selection.picks?.owner)
+                  ? { personPick: true as const }
+                  : {})
+              }
+            : {})
         }
       },
       facts,

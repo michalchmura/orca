@@ -24,6 +24,9 @@ const FIELDS: Record<keyof Bot, TeamBotSetting | 'app' | 'no'> = {
   name: 'name',
   agent: 'model',
   launch: 'model',
+  fallbackMode: 'model',
+  fallbackAgents: 'model',
+  fallbackEntries: 'model',
   paused: 'paused',
   permissionMode: 'permissions',
   members: 'who_can_ask',
@@ -51,6 +54,7 @@ const FIELDS: Record<keyof Bot, TeamBotSetting | 'app' | 'no'> = {
   google: 'app',
   shares: 'no',
   claudeAccountId: 'no',
+  lastFallback: 'no',
   // A picture is also set where no edit is saved, so some of its changes would be missing.
   avatar: 'no',
   avatarColor: 'no',

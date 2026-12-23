@@ -5,6 +5,7 @@ import {
   hasTypedAgentPermission,
   resolveAgentPermission
 } from '../../../shared/agent-launch/permissions/tui-agent-permission-choice'
+import type { SharedFallbackAgentsSettings } from '../../../shared/settings/shared-fallback-agents'
 import { isBotAgent, type Bot } from '../../../shared/bot-types'
 import { isBotGroupMemberSession } from '#shared/bots/groups/bot-group'
 import { botHomeSwitchKey } from '#shared/bots/settings/bot-agent-setup'
@@ -17,6 +18,7 @@ import type {
   ProviderSwitchSource,
   ProviderSwitchedHook
 } from '../../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
+import { type BotAgentFallbackDeps, createBotAgentFallback } from '../bot-agent-fallback'
 import type { BotController } from '../core/bot-controller'
 import { botHomeFolder } from '../workspaces/bot-home'
 import { linkBotOwnSkills } from '../skills/bot-own-skills'
@@ -38,15 +40,25 @@ export function createBotProviderSwitchSync(
     botOfRecord: (record: AgentSessionRecord) => Bot | null
     bots: Pick<BotController, 'setHome'>
     onSessionObserved?: (record: AgentSessionRecord) => void
+    /** A usage limit moved the chat to its next agent: its bot's own agent stays as it is. */
+    fallbackSwitched?: (
+      record: AgentSessionRecord,
+      previousProvider?: string,
+      clientMessageId?: string
+    ) => Promise<boolean>
   }
 ) {
   const sync: ProviderSwitchedHook = async (
     record: AgentSessionRecord,
-    _previousProvider?: string,
+    previousProvider?: string,
     typedBy?: AgentJournalMessageItem['typedBy'],
-    source?: ProviderSwitchSource
+    source?: ProviderSwitchSource,
+    clientMessageId?: string
   ): Promise<void> => {
     deps.onSessionObserved?.(record)
+    if (await deps.fallbackSwitched?.(record, previousProvider, clientMessageId)) {
+      return
+    }
     const bot = deps.botOfRecord(record)
     if (!bot || !isBotAgent(record.provider)) {
       return
@@ -156,13 +168,21 @@ export function createConfiguredPermissionMode(deps: {
 export function createBotProviderSwitchWiring(
   deps: BotProviderSwitchSyncOptions & {
     botOfRecord: (record: AgentSessionRecord) => Bot | null
-    bots: Pick<BotController, 'setHome'>
-    getSettings: () => Parameters<typeof botEffectiveLaunchOptions>[0] & NewChatPermissionSettings
+    bots: Pick<BotController, 'setHome' | 'update'>
+    getSettings: () => Parameters<typeof botEffectiveLaunchOptions>[0] &
+      NewChatPermissionSettings &
+      SharedFallbackAgentsSettings
     onSessionObserved?: (record: AgentSessionRecord) => void
+    lookAround?: BotAgentFallbackDeps['lookAround']
   }
 ) {
+  const agentFallback = createBotAgentFallback(deps)
   return {
-    onProviderSwitched: createBotProviderSwitchSync(deps),
+    usageLimitProviderFallback: agentFallback.fallback,
+    onProviderSwitched: createBotProviderSwitchSync({
+      ...deps,
+      fallbackSwitched: agentFallback.switched
+    }),
     resolveDefaultTargetSelection: createBotDefaultTargetResolver(deps),
     configuredPermissionMode: createConfiguredPermissionMode(deps)
   }
