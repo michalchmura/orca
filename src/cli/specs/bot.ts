@@ -6,6 +6,7 @@ import {
 import type { CommandSpec } from '../discovery/command-spec'
 import { CLI_GLOBAL_FLAGS as GLOBAL_FLAGS } from '../../shared/cli/cli-argument-boundary'
 import { BOT_AVATAR_SPEC } from './bot-avatar'
+import { BOT_SET_FLAGS, BOT_SET_RUN_NOTES } from './bot-show'
 import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
 
 const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<name>.']
@@ -60,14 +61,14 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
     summary:
       'Set an existing bot’s default agent, model, or reasoning effort for future chats and automations, or the Claude account it runs on',
     usage:
-      'orca bot set --bot <name> [--agent <agent>] [--model <id|default>] [--effort <level|default>] [--claude-account <id|email|label|system|none>] [--json]',
-    allowedFlags: [...GLOBAL_FLAGS, 'bot', 'agent', 'model', 'effort', 'claude-account'],
+      'orca bot set --bot <name> [--agent <agent>] [--model <id|default>] [--effort <level|default>] [--claude-account <id|email|label|system|none>] [--fallback <shared|none|agent[:model[@effort]],…>] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, ...BOT_SET_FLAGS],
     notes: [
-      'Pass --agent, --model, --effort, --claude-account, or a combination. A choice you leave out keeps its current value unless --agent switches to another agent (which clears the old agent’s model and options) or --model switches to a model that does not support the saved effort (which clears that effort).',
+      'Pass --agent, --model, --effort, --claude-account, --fallback, or a combination. A choice you leave out keeps its current value unless --agent switches to another agent (which clears the old agent’s model and options) or --model switches to a model that does not support the saved effort (which clears that effort).',
       'Pass --model default to reset the saved model and options back to defaults (applying any --effort passed in the same call), or --effort default to clear only the saved effort.',
       'The bot’s host validates the target agent, model, and effort before saving. Use `orca agent models --agent <agent>` to list valid model IDs.',
       'Changes the bot’s default agent, model, or reasoning effort for future chats and automations. On hosts that sync bot settings to open chats, chats using the bot’s defaults also switch on their next turn.',
-      '--claude-account keeps the bot, its automation runs and its workers on one saved Claude account, whatever `orca account select` picks; `system` is this computer’s own sign-in and `none` follows the selection again. If that account is removed, signed out or at its limit, they stop with a message and never use another one.'
+      ...BOT_SET_RUN_NOTES
     ]
   },
   {
