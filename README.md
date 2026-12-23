@@ -23,7 +23,7 @@ Upstream states are as of 2026-12-20.
 | The plugin call `workspace.open` can open one chat at one message, also a closed chat and a chat on a paired server. It says when the message is gone ([details](#reading-and-opening-messages)). | Mac app | [0010](patches/0010-feat-plugins-open-a-chat-at-a-message-with-workspace.patch) | [#28](https://github.com/michalchmura/orca/pull/28) | Issue [#72818](https://github.com/stablyai/orca/issues/72818), open; PR [#75139](https://github.com/stablyai/orca/pull/75139), open |
 | `orca agent read --messages` leaves out tool calls, and `--before` reads older pages, back to the chat's latest `/clear`. `typedInOrca` marks the messages Orca recorded its user typing. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0011](patches/0011-feat-agent-page-agent-read-back-leave-out-tool-calls.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | Issue [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, pages with `--cursor` |
 | `orca orchestration send --file` also works with `--chat new`, so a new chat with a bot starts with your images. `--no-reply` lets a plugin or script mail a bot on a paired server with `--on`, with files. A server without this patch refuses the whole message ([details](#sending-files-to-a-bot)). | Both | [0012](patches/0012-feat-orchestration-send-files-with-a-new-chat-and-to.patch) | [#32](https://github.com/michalchmura/orca/pull/32) | Issues [#60436](https://github.com/stablyai/orca/issues/60436) and [#57079](https://github.com/stablyai/orca/issues/57079), open; PRs [#60557](https://github.com/stablyai/orca/pull/60557) and [#51348](https://github.com/stablyai/orca/pull/51348) by others, open, refuse `--chat new` |
-| `orca bot set --bot <name> --claude-account <account>` keeps one bot and all its workers on one saved Claude account, whatever the server selects. If that account is gone, signed out or at its limit, they stop with a message and use no other ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch), [0031](patches/0031-feat-bots-prepare-a-chat-s-launch-on-its-bot-s-own-C.patch), [0032](patches/0032-fix-bots-keep-a-bot-s-own-account-when-a-manual-swit.patch) (a manual switch of the host's account leaves its chats alone) | [#33](https://github.com/michalchmura/orca/pull/33) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
+| `orca bot set --bot <name> --claude-account <account>` runs one bot and all its workers on one saved Claude account, whatever the server selects. At its limit, or once it is signed out or removed, they go on with the next saved Claude account that has room and return when it has room again; nobody else's account changes ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch), [0031](patches/0031-feat-bots-prepare-a-chat-s-launch-on-its-bot-s-own-C.patch), [0032](patches/0032-fix-bots-keep-a-bot-s-own-account-when-a-manual-swit.patch) (a manual switch of the host's account leaves its chats alone), [0033](patches/0033-feat-bots-let-the-next-saved-Claude-account-stand-in.patch) (the next account stands in) | [#33](https://github.com/michalchmura/orca/pull/33) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
 | Cmd+\` shows or hides Orca from any app. Cmd+[ and Cmd+] step back and forward through the screens you viewed, each with its tab, splits, sidebars and open bot item, also on paired servers and after a restart. All three can be changed or turned off in **Settings > Shortcuts** ([details](#shortcuts-to-get-back-to-a-screen)). | Mac app | [0014](patches/0014-feat-navigation-show-or-hide-Orca-from-any-app-and-s.patch) | [#35](https://github.com/michalchmura/orca/pull/35) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PRs [#7203](https://github.com/stablyai/orca/pull/7203), [#58599](https://github.com/stablyai/orca/pull/58599) and [#10002](https://github.com/stablyai/orca/pull/10002) by others, open |
 | `orca repo list --icons --json` adds each project's icon, ready for a web page: a picture, an emoji, one of Orca's drawings as SVG with its color, or letters. It also works for paired servers that run official Orca ([details](#project-icons-for-pages)). | Both | [0015](patches/0015-feat-cli-list-each-project-s-icon-ready-to-draw-with.patch) | [#36](https://github.com/michalchmura/orca/pull/36) | None; issue [#49255](https://github.com/stablyai/orca/issues/49255), open, asks to set icons |
 | A plugin can show a number on its own icon in the left app rail, and on the Dock icon, where it is added to Orca's own unread count. It goes away at zero and when the plugin stops ([details](#plugin-badges)). | Mac app; the rail also on Linux and Windows | [0016](patches/0016-feat-plugins-let-a-plugin-show-a-count-on-its-rail-i.patch) | [#37](https://github.com/michalchmura/orca/pull/37) | Issues [#45812](https://github.com/stablyai/orca/issues/45812) (the same call), [#49269](https://github.com/stablyai/orca/issues/49269), [#47354](https://github.com/stablyai/orca/issues/47354) and [#72211](https://github.com/stablyai/orca/issues/72211), open |
@@ -663,7 +663,7 @@ old for any files used to get the text without them; now that send is refused to
 
 ## A Claude account for one bot
 
-Patch 0013. It does nothing until a bot is given an account. Run these on the computer the bot runs on:
+Patches 0013 and 0033. They do nothing until a bot is given an account. Run these on the computer the bot runs on:
 
 ```sh
 orca account list --agent claude                                # the saved accounts
@@ -694,10 +694,23 @@ The conversation continues on the new account, because the saved accounts of a c
 history folder. If a chat's history cannot be read there, the chat refuses with "This chat's history is
 in another Claude account". Start a new chat, or set the old account again.
 
-**When the account cannot run.** Removed or signed out: every start is refused with "This bot runs only
-on its own Claude account, which is signed out or was removed", and nothing retries by itself. At its
-limit: the chat shows the usual limit notice and waits for the reset. Automatic account switching
-neither moves the bot nor changes the selected account because of it.
+**When the account cannot run** (patch 0033). It is the bot's preferred account, not its only one. This
+needs *Settings > AI Provider Accounts > Switch accounts automatically* on the bot's computer. Only a
+person can turn that on, in the desktop app.
+
+| The bot's own account | What happens |
+| --- | --- |
+| At its limit | The same work goes on with the next saved Claude account that has room, in the order and without the paused accounts of those settings. The bot's other chats, runs and workers follow with their next message. |
+| Signed out or removed | The next message starts on the next account. |
+| Has room again, or is signed in again | New turns go back to it. A turn that is running stays where it is. A new sign-in is noticed within about 30 seconds. |
+| No account has room | The chat says "All saved Claude accounts are out of usage" and goes on with the first one that resets. |
+
+Each chat shows a line when it moves ("Moved to ..."), and `orca bot list` shows "now on ...". The
+selected account and the other bots stay where they are, and a restart of the server keeps the state.
+
+With automatic switching off, the bot stops with its own account: at its limit it waits for the reset,
+and once it is signed out or removed every start is refused with "This bot's own Claude account is signed
+out or was removed", and nothing retries by itself.
 
 **Refused, because the account could not be kept**
 
@@ -708,6 +721,8 @@ neither moves the bot nor changes the selected account because of it.
 
 **Not covered**
 
+- A Claude terminal the bot has open: at the limit it stays on its account. A new one starts on the
+  account in use.
 - Agents a bot starts on another server with `--environment`. They use that server's account.
 - Agents a bot started without a task, in a worktree it did not create, before any bot had an account.
   Its workers from before do move.
