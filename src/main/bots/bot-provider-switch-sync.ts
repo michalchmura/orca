@@ -23,6 +23,8 @@ import type { NewChatPermissionSettings } from '../../shared/agent-launch/permis
 export type BotProviderSwitchSyncOptions = {
   rootOfSession?: (sessionId: string) => string
   platform?: NodeJS.Platform
+  /** Which of a bot's agents has usage left. */
+  agentRouting?: BotAgentFallbackDeps['agentRouting']
 }
 
 export function createBotProviderSwitchSync(
@@ -159,14 +161,19 @@ export function createBotProviderSwitchWiring(
     lookAround?: BotAgentFallbackDeps['lookAround']
   }
 ) {
-  const agentFallback = createBotAgentFallback(deps)
+  const agentFallback = createBotAgentFallback({
+    ...deps,
+    ownTarget: (bot) => botDefaultTarget(bot, deps.getSettings())
+  })
+  const defaultTarget = createBotDefaultTargetResolver(deps)
   return {
     usageLimitProviderFallback: agentFallback.fallback,
     onProviderSwitched: createBotProviderSwitchSync({
       ...deps,
       fallbackSwitched: agentFallback.switched
     }),
-    resolveDefaultTargetSelection: createBotDefaultTargetResolver(deps),
+    resolveDefaultTargetSelection: (record: AgentSessionRecord) =>
+      agentFallback.nextTurn(record) ?? defaultTarget(record),
     configuredPermissionMode: createConfiguredPermissionMode(deps)
   }
 }

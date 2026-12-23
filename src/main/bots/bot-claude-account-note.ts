@@ -1,4 +1,4 @@
-// The line a bot's chat shows when it goes on with another Claude account.
+// The line a bot's chat shows when it goes on with another account or agent.
 import { randomUUID } from 'node:crypto'
 import {
   automaticSwitchMovedToSentence,
@@ -12,12 +12,15 @@ import { automaticAccountSwitchOnwardMovedText } from '../providers/accounts/aut
 /** A chat being created has no conversation to write into yet. */
 const RETRY_MS = [0, 1_000, 5_000, 15_000]
 
-/** Never awaited: a launch that waited for its own chat's journal could wait for itself. */
 export function noteBotAccountMove(sessionId: string, move: { from?: string; to: string }): void {
   const text = move.from
     ? automaticAccountSwitchOnwardMovedText(move.from, move.to)
     : automaticSwitchMovedToSentence(move.to)
-  const id = automaticSwitchNoteClientMessageId(`bot-account:${randomUUID()}`)
+  noteBotChat(sessionId, automaticSwitchNoteClientMessageId(`bot-account:${randomUUID()}`), text)
+}
+
+/** Never awaited: a launch that waited for its own chat's journal could wait for itself. */
+export function noteBotChat(sessionId: string, id: string, text: string): void {
   const write = (attempt: number): void => {
     setTimeout(() => {
       const host = getStructuredAgentSessionHost()
@@ -33,7 +36,7 @@ export function noteBotAccountMove(sessionId: string, move: { from?: string; to:
         if (attempt + 1 < RETRY_MS.length) {
           write(attempt + 1)
         } else {
-          console.warn('[bots] an account notice could not be written', sessionId, error)
+          console.warn('[bots] a notice could not be written', sessionId, error)
         }
       })
     }, RETRY_MS[attempt]).unref()

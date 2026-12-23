@@ -15,6 +15,7 @@ import {
 } from './structured-agent-session-usage-limit-chain'
 import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
 import { keepMovedModel, runsOnEntry } from './structured-agent-session-usage-limit-fallback-model'
+import type { UsageLimitSweepDeps } from './structured-agent-session-host-background'
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
 import { usageLimitContinueMutation } from './structured-agent-session-usage-limit-continue-message'
 import {
@@ -88,6 +89,7 @@ export async function sendUsageLimitProviderFallback(args: {
     if (!prior) {
       attempts.delete(id)
     }
+    fallback.waits?.(record, cut)
     return 'none'
   }
   if (args.admit?.(id) === false) {
@@ -183,6 +185,9 @@ function failedAttempt(
   return attempt.count >= FALLBACK_MAX_ATTEMPTS ? 'none' : 'waiting'
 }
 
+const switchesAccounts = (deps: UsageLimitContinueDeps) =>
+  deps.host.usageLimitAutoContinue?.isAutomaticAccountSwitchingOn?.() === true
+
 /** A confirmed usage limit of this chat's own agent, which no person's pick or cancel stands against. */
 function isMovableCut(
   deps: UsageLimitContinueDeps,
@@ -191,7 +196,8 @@ function isMovableCut(
 ): boolean {
   const { host } = deps
   return (
-    cut.signedOut === undefined &&
+    // A continue that failed on the account it was switched to: that switch ended before this move.
+    (cut.signedOut === undefined || switchesAccounts(deps)) &&
     cut.switchOnly !== true &&
     cut.explicitPick !== true &&
     cut.chain < USAGE_LIMIT_CONTINUE_CHAIN_LIMIT &&
@@ -216,7 +222,7 @@ export class UsageLimitProviderFallbackRunner {
   private readonly attempts = new Map<string, UsageLimitFallbackAttempt>()
 
   constructor(
-    private readonly deps: UsageLimitContinueDeps,
+    private readonly deps: UsageLimitSweepDeps,
     private readonly cold: UsageLimitColdCuts,
     private readonly activeCut: (
       id: string,
@@ -273,12 +279,19 @@ export class UsageLimitProviderFallbackRunner {
       return null
     }
     const raw = await cold.readForSweep(id)
-    // A failed continue on a switched account stays out even where its quota reads as a plain limit.
-    const cut = raw === 'unreadable' || raw?.signedOut ? null : this.activeCut(id, raw)
-    if (!cut) {
+    const cut = raw === 'unreadable' ? null : this.activeCut(id, raw)
+    const record = deps.host.store.getRecord(id)
+    if (
+      !cut ||
+      !record ||
+      (raw !== 'unreadable' && raw?.signedOut && !switchesAccounts(deps)) ||
+      // Every other account of its agent goes first: that switch answers for this limit before a move.
+      deps.accountSwitch?.holdsEnd(id, cut)
+    ) {
       attempts.delete(id)
       return null
     }
+    deps.host.usageLimitProviderFallback.limited?.(record, cut)
     const outcome = await sendUsageLimitProviderFallback({
       deps,
       cold,

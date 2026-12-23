@@ -253,6 +253,12 @@ export function createAccountSwitchController(
           const canNote = (cut: AutomaticAccountSwitchCut) =>
             cut.cut.turnEndedAt > adapter.after() &&
             isCurrent(cut) &&
+            // A chat that can go on with another agent is told so there; a lost sign-in is said here.
+            !(
+              cut.record &&
+              (cut.onward?.cause ?? (cut.onward ? 'signed-out' : 'quota')) === 'quota' &&
+              context.deps.usageLimitProviderFallback?.explains?.(cut.record)
+            ) &&
             (!!moved || attributionCurrent(cut.id))
           const wroteReasons =
             result && 'reasons' in result && active()
