@@ -17,7 +17,7 @@ export function claudeProfileSetupFailed(): AgentSessionPreSpawnError {
   })
 }
 
-/** A bot's own account cannot launch; it never falls back to another one. */
+/** A bot's own account cannot launch and no other saved one takes over. */
 export function claudeBotAccountUnavailable(): AgentSessionPreSpawnError {
   return new AgentSessionPreSpawnError(new Error(CLAUDE_BOT_ACCOUNT_UNAVAILABLE_MESSAGE), {
     reason: 'claudeBotAccountUnavailable'

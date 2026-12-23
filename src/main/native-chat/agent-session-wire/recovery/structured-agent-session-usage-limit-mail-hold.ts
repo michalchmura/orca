@@ -1,3 +1,4 @@
+import { automaticSwitchAdapterFor } from '../../../providers/accounts/automatic-switch-adapter'
 import { wakeStructuredMailQueue } from '../../../runtime/orchestration/mailbox/structured-pointer/restored-mail-admission'
 import { groupWaitOver } from './structured-agent-session-usage-limit-published'
 import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
@@ -83,7 +84,7 @@ export function createUsageLimitMailHold(
             () => false
           ) ||
             (auto?.earliestSwitchResetAt?.(record, now, turnEndedAt) === undefined &&
-              auto?.automaticSwitchAdapters?.get(record.provider)?.idle() !== false))
+              automaticSwitchAdapterFor(auto?.automaticSwitchAdapters, record)?.idle() !== false))
         )
       }
       if (cut.resetsAt === undefined) {

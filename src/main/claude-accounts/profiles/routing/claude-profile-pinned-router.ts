@@ -5,7 +5,7 @@ import { isClaudeFolderLoginForAccount } from '../../selection/observed-claude-m
 import type { ClaudeProfileRouter } from './claude-profile-router'
 import { claudeBotAccountUnavailable } from './claude-profile-launch-errors'
 
-/** Refuses a removed, signed-out or re-used account: a bot never falls back to another one. */
+/** Refuses a removed, signed-out or re-used account. */
 export async function assertClaudePinUsable(
   router: ClaudeProfileRouter,
   pin: string
@@ -32,7 +32,8 @@ export async function assertClaudePinUsable(
  *  state (setups, login shell env), and has its own pointer file, so a nested `claude` stays too. */
 export function pinClaudeProfileRouter(
   router: ClaudeProfileRouter,
-  pin: string
+  pin: string,
+  onLaunch?: () => void
 ): ClaudeProfileRouter {
   const pinned: ClaudeProfileRouter = Object.create(router)
   return Object.assign(pinned, {
@@ -44,6 +45,7 @@ export function pinClaudeProfileRouter(
       const preparation = await router.prepareLaunch.call(pinned)
       // The login can go while the account folder refreshes.
       await assertClaudePinUsable(router, pin)
+      onLaunch?.()
       return preparation
     }
   })

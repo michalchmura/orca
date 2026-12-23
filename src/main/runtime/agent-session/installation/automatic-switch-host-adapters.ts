@@ -1,4 +1,6 @@
 import { managedSwitchHistory } from '../../../providers/accounts/account-refusals'
+import type { ClaudeAccountLane } from '../../../claude-accounts/profiles/routing/claude-account-pins'
+import { switchedSelection, withLaneAdapters } from './claude-account-lane-adapters'
 import { hostSelectionId } from '../../../providers/accounts/host-account-mutation-queue'
 import type { RuntimeStore } from '../../construction/runtime-store-contract'
 import { switchTargetHold } from './switch-target-hold'
@@ -124,24 +126,32 @@ export function createHostAutomaticSwitchAdapters(
 
   const managedAdapter = (
     provider: OrderedAccountProvider,
-    label: string
+    label: string,
+    /** A bot with an account of its own: its adapter reads and moves that bot's account alone. */
+    lane?: ClaudeAccountLane
   ): AutomaticSwitchAdapter => {
     const terminal = provider === 'claude' ? claudeTerminal : codexTerminal
     const otherSavedAccount = createOtherSavedAccountCheck(provider)
     let inFlightSwitch: Promise<void> | null = null
     const { settings, usageRateLimits } = deps
-    const targetHold = switchTargetHold(provider, settings, usageRateLimits, terminal.hostAccount)
+    const targetHold = switchTargetHold(
+      provider,
+      settings,
+      usageRateLimits,
+      lane?.accountId ?? terminal.hostAccount
+    )
     return {
       provider,
       targetHold,
-      liveAccount: targetHold.liveAccount,
+      // A bot's own account is not the host's pick, so its agent always follows the bot's.
+      ...(lane ? {} : { liveAccount: targetHold.liveAccount }),
       label,
       ...managedSwitchHistory(provider, deps.settings, deps.usageRateLimits),
       idle: () => deps.hostAccountSelection(provider)?.accountMutationIdle() ?? true,
-      stateKey: (now) => deps.stateKey(provider, now),
+      stateKey: (now) => deps.stateKey(provider, now, lane && `:${lane.accountId()}`),
       hasOtherAccount: () => otherSavedAccount(deps.settings()),
       ...onwardAdapterMethods(provider, deps.settings),
-      ...(terminal ? { terminal } : {}),
+      ...(terminal && !lane ? { terminal } : {}),
       ...(provider === 'codex'
         ? {
             advanceBlockedSelectionForResume: (input) =>
@@ -184,7 +194,7 @@ export function createHostAutomaticSwitchAdapters(
           return await switchAccountAfterLimit(
             { ...input, provider },
             {
-              lane: MANAGED_ACCOUNT_LANES[provider],
+              ...switchedSelection(lane, MANAGED_ACCOUNT_LANES[provider], input.cuts, selection),
               settings: deps.settings,
               saveState: (patch) => {
                 store.updateSettings?.(patch)
@@ -212,8 +222,7 @@ export function createHostAutomaticSwitchAdapters(
                 })
                 return recovery.transcriptPath
               },
-              canPrepare: selection.accountMutationIdle,
-              select: (id, beforeCommit) => selection.selectHostAccountIfIdle(id, beforeCommit)
+              canPrepare: selection.accountMutationIdle
             }
           )
         } finally {
@@ -294,7 +303,7 @@ export function createHostAutomaticSwitchAdapters(
   })
   return new Map<AutomaticSwitchProvider, AutomaticSwitchAdapter>([
     ...[
-      managedAdapter('claude', 'Claude'),
+      withLaneAdapters((lane) => managedAdapter('claude', 'Claude', lane)),
       managedAdapter('codex', 'Codex'),
       antigravityAdapter
     ].map((adapter) => [adapter.provider, adapter] as const),

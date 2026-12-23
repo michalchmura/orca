@@ -1,5 +1,6 @@
 // Replace a chat's agent the chat outgrew: before a send's handover, or after an account switch.
 
+import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 import { provenAccountId } from '../../../runtime/agent-session/records/agent-session-account-move'
 import { trackIdleAccountReplacement } from '../../../telemetry/automatic-account-switch-telemetry'
 import type { AgentJournalSubmission } from '#shared/agent-session/journal/agent-session-journal-types'
@@ -100,7 +101,9 @@ export function liveAccountPolicy(
   if (
     !record ||
     record.location.executionHostId !== deps.store.hostId ||
-    record.location.wslDistro !== null
+    record.location.wslDistro !== null ||
+    // The host's pick says nothing about a bot with an account of its own: its agent follows that one.
+    claudeChatPin(record) !== undefined
   ) {
     return
   }

@@ -1,4 +1,5 @@
 import { canonicalCooldownPayerId } from '#shared/agent-accounts/account-cooldown-codec'
+import { automaticSwitchAdapterFor } from '../../../providers/accounts/automatic-switch-adapter'
 import { isUnnamedAgyLogin } from '../../../antigravity/login/agy-login-key'
 import {
   isSignedOutReSignInMove,
@@ -127,7 +128,7 @@ export class UsageLimitAccountHolds {
     )
     const auto = host.usageLimitAutoContinue
     this.auto = auto
-    const adapter = record && auto?.automaticSwitchAdapters?.get(record.provider)
+    const adapter = record && automaticSwitchAdapterFor(auto?.automaticSwitchAdapters, record)
     const binding = {
       witness: record ? usageLimitAccountWitness(host, record) : undefined,
       launchFence: record?.launchedAccount?.fence,
