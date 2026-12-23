@@ -1,4 +1,4 @@
-From 05e189020bb42f667a54973f039cb29199abab7a Mon Sep 17 00:00:00 2001
+From ecef0f0b0c1217a39009328121eedc2a9e173941 Mon Sep 17 00:00:00 2001
 From: rimusz <rimusz@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 11:56:24 +0000
 Subject: [PATCH 34/36] feat(bots): ordered fallback agents that take over a
@@ -79,7 +79,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../host-scope/use-host-setting.test.tsx      |   6 +-
  .../settings/host-scope/use-host-setting.ts   |  23 +-
  .../settings-capability-section-renderers.tsx |   1 +
- src/renderer/src/i18n/locales/en.json         |  47 ++-
+ src/renderer/src/i18n/locales/en.json         |  45 ++-
  .../journal/agent-session-journal-types.ts    |   6 +
  src/shared/bot-types.ts                       |   1 +
  src/shared/bots/bot-fallback-agents.test.ts   | 148 ++++++++
@@ -97,7 +97,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/settings/host-owned-settings.ts    |  15 +-
  .../paired-desktop-only-host-settings.ts      |  16 +
  src/shared/settings/shared-fallback-agents.ts |  76 ++++
- 87 files changed, 4820 insertions(+), 158 deletions(-)
+ 87 files changed, 4819 insertions(+), 157 deletions(-)
  create mode 100644 src/cli/bots/bot-fallback-format.ts
  create mode 100644 src/cli/bots/bot-set-fallback.test.ts
  create mode 100644 src/cli/specs/bot-show.ts
@@ -1067,7 +1067,7 @@ index 6257dc9cd5a42a6485b00365b7af1e2c4a09c614..13da226c08488b6f1f47894930f8c0ac
        chats: NO_BOT_CHAT_JOURNAL,
        work: { turnNote: async () => null, handedOver: noop, turnEnded: noop },
 diff --git a/src/main/bots/bot-provider-switch-sync.ts b/src/main/bots/bot-provider-switch-sync.ts
-index a2dd8e0a0c0310646efa933b900a82f7e34f1795..0f0cdf48aacf325a8f1743b48413ac7f09578af0 100644
+index a2dd8e0a0c0310646efa933b900a82f7e34f1795..2745f4c5251cf7e760d0a51f4d177f075a1194cd 100644
 --- a/src/main/bots/bot-provider-switch-sync.ts
 +++ b/src/main/bots/bot-provider-switch-sync.ts
 @@ -5,6 +5,7 @@ import {
@@ -1078,14 +1078,14 @@ index a2dd8e0a0c0310646efa933b900a82f7e34f1795..0f0cdf48aacf325a8f1743b48413ac7f
  import { isBotAgent, type Bot } from '../../shared/bot-types'
  import { botHomeOfSession } from '../../shared/bots/bot-home-of'
  import { botLaunchFromChoices, BotLaunchSchema } from '../../shared/bots/bot-launch'
-@@ -14,6 +15,7 @@ import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-s
+@@ -12,6 +13,7 @@ import type { AgentJournalMessageItem } from '../../shared/agent-session/journal
+ import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
+ import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
  import type { ProviderSwitchSource } from '../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
++import { type BotAgentFallbackDeps, createBotAgentFallback } from './bot-agent-fallback'
  import type { BotController } from './bot-controller'
  import { botHomeFolder } from './bot-home'
-+import { type BotAgentFallbackDeps, createBotAgentFallback } from './bot-agent-fallback'
  import { linkBotOwnSkills } from './bot-own-skills'
- import { botEffectiveLaunchOptions, botEffectivePermissionMode } from './bot-start-options'
- import type { NewChatPermissionSettings } from '../../shared/agent-launch/permissions/agent-chat-permission-mode'
 @@ -28,15 +30,25 @@ export function createBotProviderSwitchSync(
      botOfRecord: (record: AgentSessionRecord) => Bot | null
      bots: Pick<BotController, 'setHome'>
@@ -5061,15 +5061,13 @@ index 113cca142e03b071fff9f3bab1565fff65d5dfe6..0a36394ec178da53fb088ecb1d59a15c
              wslAvailable={terminal.localWindowsRuntimeCapabilities.wslAvailable}
              wslDistros={terminal.localWindowsRuntimeCapabilities.wslDistros}
 diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
-index f2bc6b31809599aa7b20195a7d6009311cb88870..84893b0cd469d7ae1e279a03d39f958e4c7cb463 100644
+index f2bc6b31809599aa7b20195a7d6009311cb88870..1ed7c388b58a2d250d215940bf8245e362d35fe6 100644
 --- a/src/renderer/src/i18n/locales/en.json
 +++ b/src/renderer/src/i18n/locales/en.json
-@@ -2468,7 +2468,17 @@
-       "askAgentSwitch": "Ask before switching a bot’s agent",
-       "askAgentSwitchDescription": "Switching agents in Home Chat also changes the bot’s default agent.",
-       "queueFollowUps": "Queue follow-ups while a bot works",
--      "queueFollowUpsDescription": "Wait until the bot finishes. When off, it reads follow-ups at its next step. Slack is unaffected."
-+      "queueFollowUpsDescription": "Wait until the bot finishes. When off, it reads follow-ups at its next step. Slack is unaffected.",
+@@ -2465,6 +2465,16 @@
+       "noDiscordBots": "No bots on Discord yet",
+       "noTelegramBots": "No bots on Telegram yet",
+       "noLarkBots": "No bots on Feishu / Lark yet",
 +      "fallbackAgents": "Fallback agents",
 +      "fallbackOff": "A usage limit never moves {{name}}’s chats to another agent.",
 +      "fallbackSharedUnknown": "Follows the shared list on {{host}}.",
@@ -5079,10 +5077,10 @@ index f2bc6b31809599aa7b20195a7d6009311cb88870..84893b0cd469d7ae1e279a03d39f958e
 +      "fallbackShared": "Shared list",
 +      "fallbackOwn": "Own list",
 +      "fallbackOffLabel": "Off",
-+      "lastFallback": "Last moved from {{from}} to {{to}} on {{when}}."
-     },
-     "windowMaterial": {
-       "description": "What shows behind translucent terminals. Requires restart.",
++      "lastFallback": "Last moved from {{from}} to {{to}} on {{when}}.",
+       "askAgentSwitch": "Ask before switching a bot’s agent",
+       "askAgentSwitchDescription": "Switching agents in Home Chat also changes the bot’s default agent.",
+       "queueFollowUps": "Queue follow-ups while a bot works",
 @@ -3492,6 +3502,38 @@
      "openIn": {
        "labelRequired": "Enter a menu label to save this app.",
