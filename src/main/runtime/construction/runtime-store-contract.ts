@@ -295,7 +295,13 @@ export type RuntimeStore = {
     sourceControlAi?: GlobalSettings['sourceControlAi']
     commitMessageAi?: GlobalSettings['commitMessageAi']
   } & NativeChatPromptSuggestionSettingsSlice &
-    Pick<GlobalSettings, 'nativeChatCiResultLines' | 'nativeChatLinkBareGitHubReferences'>
+    Pick<
+      GlobalSettings,
+      | 'nativeChatCiResultLines'
+      | 'nativeChatLinkBareGitHubReferences'
+      | 'sharedFallbackAgents'
+      | 'sharedFallbackEntries'
+    >
   updateSettings?: (
     updates: Partial<GlobalSettings>,
     options?: { notifyListeners?: boolean; originWebContentsId?: number }

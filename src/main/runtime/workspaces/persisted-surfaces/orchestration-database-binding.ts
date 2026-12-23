@@ -1,3 +1,7 @@
+import {
+  readSharedFallbackEntries,
+  type FallbackAgentEntry
+} from '../../../../shared/settings/fallback-agent-entries'
 import { resolveNestedWorkerMaxDepth } from '#shared/orchestration/workers/nested-worker-depth'
 import type { AgentTransitionDetector } from '../../../agent-hooks/observations/agent-transition-detector'
 import type { RuntimeCrewReadModelHost } from '../../orchestration/crew/runtime-crew-read-model'
@@ -118,6 +122,11 @@ export abstract class OrcaRuntimeWithOrchestrationDatabaseBinding extends OrcaRu
       // Every list's terminals: a crew shows workers wherever they run.
       onClientEvent: (listener) => this.onClientEvent(listener, { tabLists: 'every' })
     }
+  }
+
+  /** The host's shared fallback list, which workers started without `--fallback-agent` use. */
+  getSharedFallbackAgents(): FallbackAgentEntry[] {
+    return readSharedFallbackEntries(this.store?.getSettings?.())
   }
 
   getNestedWorkerMaxDepth(): number {
