@@ -84,9 +84,14 @@ export class BotClaudeAccounts {
   }
 
   /** The bot's own account, or the one standing in for it. */
-  private accountOf(botId: string | undefined): string | undefined {
+  accountOf(botId: string | undefined): string | undefined {
     const own = this.ownAccountOf(botId)
     return botId && own ? (this.standIns?.accountFor(botId, own) ?? own) : undefined
+  }
+
+  /** Whether a saved account is removed or has no usable sign-in, as far as Orca has seen. */
+  isOut(account: string): boolean {
+    return this.standIns?.isOut(account) === true
   }
 
   /** The account standing in for the bot's own one, for people to read; undefined on its own. */
@@ -255,15 +260,23 @@ export class BotClaudeAccounts {
     }
   }
 
+  /** The bot whose chat or worker, at any depth, starts a worker. */
+  starterOf(creator: DispatchCreator): string | undefined {
+    if (creator.kind === 'system') {
+      return undefined
+    }
+    const db = this.runtime.getOrchestrationDb()
+    return (
+      (creator.orcaSessionId ? this.botOfChat(creator.orcaSessionId) : undefined) ??
+      this.botOfDispatch(db, db.resolveCreatorDispatchId(creator))
+    )
+  }
+
   refuseRemoteWorker(creator: DispatchCreator, agent: string | undefined): void {
     if ((agent ?? 'claude') !== 'claude' || creator.kind === 'system' || !this.active()) {
       return
     }
-    const db = this.runtime.getOrchestrationDb()
-    const botId =
-      (creator.orcaSessionId ? this.botOfChat(creator.orcaSessionId) : undefined) ??
-      this.botOfDispatch(db, db.resolveCreatorDispatchId(creator))
-    if (this.accountOf(botId)) {
+    if (this.accountOf(this.starterOf(creator))) {
       throw new OrchestrationError('agent_unconfigured', REMOTE_REFUSAL, { effectsApplied: false })
     }
   }
