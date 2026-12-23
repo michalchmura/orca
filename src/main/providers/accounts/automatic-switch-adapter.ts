@@ -233,8 +233,19 @@ export type AutomaticSwitchTerminalAdapter = {
   ): void
 }
 
+/** The adapter that decides for a chat: its bot's own, else the host's for its provider. */
+export const automaticSwitchAdapterFor = (
+  adapters: ReadonlyMap<AutomaticSwitchProvider, AutomaticSwitchAdapter> | undefined,
+  record: AgentSessionRecord
+): AutomaticSwitchAdapter | undefined => {
+  const adapter = adapters?.get(record.provider)
+  return adapter?.ownFor?.(record) ?? adapter
+}
+
 export type AutomaticSwitchAdapter = {
   provider: AutomaticSwitchProvider
+  /** The adapter of a chat that has an account of its own, which moves it and not the host. */
+  ownFor?: (record: AgentSessionRecord) => AutomaticSwitchAdapter | undefined
   /** Undefined when available, null when spent with no known reset. */
   targetHold?(
     account: string | null | undefined,

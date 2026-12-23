@@ -103,7 +103,11 @@ export const BOT_METHODS = [
       }
       const own: BotRosterEntry[] = []
       const store = runtime.peekStore()
-      const claudeAccounts = botClaudeAccountFields(store?.getBots?.() ?? [], store?.getSettings())
+      const claudeAccounts = botClaudeAccountFields(
+        store?.getBots?.() ?? [],
+        store?.getSettings(),
+        (botId) => runtime.botClaudeAccounts?.standInLabel(botId)
+      )
       for (const rosterEntry of roster) {
         const bot = records?.get(rosterEntry.id)
         let chats: BotRosterEntry['chats'] | null = null

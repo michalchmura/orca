@@ -250,3 +250,106 @@ describe('the account itself', () => {
     expect(JSON.stringify(botShareListedBots(bots, scope))).not.toContain('work')
   })
 })
+
+describe('the account standing in for a bot’s own', () => {
+  const NOW = 1_000_000
+  const HOUR = 60 * 60_000
+  let now: number
+  let spent: Record<string, number>
+  let settings: ReturnType<typeof getDefaultSettings>
+  const start = () => {
+    accounts = new BotClaudeAccounts(
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only the database is read.
+      {
+        getOrchestrationDb: () => db,
+        getExistingOrchestrationDb: () => db
+      } as unknown as OrcaRuntimeService,
+      () => bots,
+      () => ({ getBots: () => bots }),
+      {
+        database: () => db.db,
+        settings: () => settings,
+        usage: () => undefined,
+        spentUntil: (account, demand, at) => {
+          const until = spent[`${account}:${demand.scope}`] ?? 0
+          return until > at ? until : undefined
+        },
+        now: () => now
+      }
+    )
+  }
+  const limited = (resetsAt: number, model?: string) =>
+    accounts
+      .laneOf({ workspaceId: 'folder:home-a', sessionId: HOME_CHAT })!
+      .select('next', [{ sessionId: HOME_CHAT, resetsAt, ...(model ? { model } : {}) }])
+
+  beforeEach(() => {
+    now = NOW
+    spent = {}
+    settings = getDefaultSettings('/home/test')
+    settings.automaticAccountSwitching = true
+    settings.claudeManagedAccounts = ['work', 'next'].map((id) => ({
+      id,
+      email: `${id}@example.test`,
+      authMethod: 'subscription-oauth' as const,
+      managedAuthPath: '',
+      createdAt: 1,
+      lastAuthenticatedAt: 1,
+      updatedAt: 1
+    }))
+    start()
+  })
+
+  it('moves the bot with its workers and no other bot, through a restart, until its own resets', () => {
+    worker(by(HOME_CHAT), WORKER)
+    spent['work:ordinary'] = NOW + HOUR
+    limited(NOW + HOUR)
+    expect([HOME_CHAT, WORKER, OTHER_CHAT].map(pinOf)).toEqual(['next', 'next', undefined])
+    start()
+    now = NOW + HOUR - 1
+    expect(pinOf(HOME_CHAT)).toBe('next')
+    now = NOW + HOUR
+    expect([HOME_CHAT, WORKER].map(pinOf)).toEqual(['work', 'work'])
+    // Nothing brings the stand-in back by itself.
+    start()
+    now = NOW
+    expect(pinOf(HOME_CHAT)).toBe('work')
+  })
+
+  it('waits for the reset the limit named when no cooldown was recorded for it', () => {
+    limited(NOW + HOUR)
+    expect(pinOf(HOME_CHAT)).toBe('next')
+    now = NOW + HOUR
+    expect(pinOf(HOME_CHAT)).toBe('work')
+  })
+
+  it('returns by the limit of the model that hit it, not another model’s', () => {
+    spent['work:fable'] = NOW + HOUR
+    limited(NOW + HOUR, 'claude-fable-5')
+    expect(pinOf(HOME_CHAT)).toBe('next')
+    delete spent['work:fable']
+    expect(pinOf(HOME_CHAT)).toBe('work')
+  })
+
+  it('stays off an account that is signed out or removed until it is signed in again', () => {
+    const [own, next] = settings.claudeManagedAccounts
+    settings.claudeManagedAccounts = [{ ...own!, signedOutAt: 5 }, next!]
+    limited(0)
+    expect(pinOf(HOME_CHAT)).toBe('next')
+    settings.claudeManagedAccounts = [next!]
+    expect(pinOf(HOME_CHAT)).toBe('next')
+    settings.claudeManagedAccounts = [{ ...own!, lastAuthenticatedAt: 6, signedOutAt: 5 }, next!]
+    expect(pinOf(HOME_CHAT)).toBe('work')
+  })
+
+  it('ends when the owner picks another account or turns automatic switching off', () => {
+    spent['work:ordinary'] = NOW + HOUR
+    limited(NOW + HOUR)
+    bots[0] = { ...bots[0]!, claudeAccountId: 'other' }
+    expect(pinOf(HOME_CHAT)).toBe('other')
+    bots[0] = { ...bots[0], claudeAccountId: 'work' }
+    limited(NOW + HOUR)
+    settings.automaticAccountSwitching = false
+    expect(pinOf(HOME_CHAT)).toBe('work')
+  })
+})
