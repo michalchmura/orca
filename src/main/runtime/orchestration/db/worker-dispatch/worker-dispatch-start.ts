@@ -211,6 +211,7 @@ export class WorkerStartStore extends OrchestrationStore {
           ...earlierDispatches.filter((row) => row.run_id === task.run_id),
           retryRemoteEarlier
         ])
+        const moved = params.movesRetried ? retryEarlier : undefined
         const handoffMessageId =
           params.handoffMessageId ?? earlierDispatches[0]?.handoff_message_id ?? null
         insertStartingDispatchContextRow(this.db, {
@@ -233,8 +234,17 @@ export class WorkerStartStore extends OrchestrationStore {
           chatLineage:
             params.chatLineage === true || earlierDispatches.some((row) => row.chat_lineage === 1),
           handoffMessageId,
-          ...creator
+          ...creator,
+          ...(moved && {
+            creatorTurnSource: moved.creator_turn_source,
+            creatorAnswerDeliveryId: moved.creator_answer_delivery_id
+          })
         })
+        if (moved) {
+          this.db
+            .prepare('UPDATE dispatch_contexts SET acts_for = ?, starter_person = ? WHERE id = ?')
+            .run(moved.acts_for, moved.starter_person, id)
+        }
         recordHandoffWorker(this.orchestration, handoffMessageId, creator.creatorOrcaSessionId)
         if (params.takesMailOf) {
           takeFollowUpMail(this.orchestration, params.takesMailOf, id)

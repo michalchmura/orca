@@ -18,6 +18,8 @@ export type StartingWorkerDispatchParams = {
   startOptions: unknown
   launchTokenHash?: string
   retryOf?: string
+  /** Orca moved the retried worker to another agent: whom and which message it works for stay. */
+  movesRetried?: boolean
   runtimeEpoch?: string
   federation?: {
     environmentId: string

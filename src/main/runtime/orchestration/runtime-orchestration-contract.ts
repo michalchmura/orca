@@ -3,6 +3,7 @@ import type { RpcSendParams } from '#shared/rpc-contract/rpc-send-params'
 import type { TypedReplyMethod } from '#shared/rpc-contract/rpc-typed-call'
 import type { AgentStatusIpcPayload } from '#shared/agent-status/contracts/agent-status-ipc-payload'
 import type { FleetAgentStatusEvidence } from '#shared/orchestration/fleet/orchestration-fleet-agent-status-evidence'
+import type { FallbackAgentEntry } from '#shared/settings/fallback-agent-entries'
 import type { RuntimeOrchestrationEnvelope } from '#shared/remote-runtime/rpc/runtime-rpc-envelope'
 import type { AgentUsageLimits } from '../agent-session/agent-usage-limits-contract'
 import type { RuntimeBots } from '../agent-session/runtime-bots-contract'
@@ -76,6 +77,8 @@ export type RuntimeOrchestration = {
   /** For sync hooks that may create the database: writes now, or once its code has loaded. */
   withOrchestrationDb(write: (db: OrchestrationDb) => void): void
   getNestedWorkerMaxDepth(): number
+  /** The host's shared fallback list, which workers started without `--fallback-agent` use. */
+  getSharedFallbackAgents(): FallbackAgentEntry[]
   resolveOrchestrationWorkerServer(selector: string): Promise<OrchestrationWorkerServer>
   /** Every server paired to this host; none in a runtime that can't dial servers. */
   listOrchestrationWorkerServers(): Promise<

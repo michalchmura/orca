@@ -4,6 +4,7 @@ import { lazyZodSchema } from '../../../../../../../../shared/schema/lazy-zod-sc
 const RecordedStartOptions = lazyZodSchema(() =>
   z.looseObject({
     agent: z.string().nullish(),
+    modelFromBotChat: z.boolean().nullish(),
     resolvedWorktreeId: z.string().nullish(),
     launch: z
       .looseObject({
@@ -33,6 +34,8 @@ export type RecordedWorkerLaunchOptions = {
   effort?: string
   effective?: { agent?: string; model?: string; effort?: string }
   resolvedWorktreeId?: string
+  /** The bot's chat gave the model; nobody named it for this worker. */
+  modelFromBotChat?: true
 }
 
 const nonEmptyOption = (value: string | null | undefined): string | undefined =>
@@ -62,7 +65,8 @@ export function parseRecordedWorkerLaunchOptions(raw: string): RecordedWorkerLau
       model: nonEmptyOption(effective?.model),
       effort: nonEmptyOption(effective?.effort)
     },
-    resolvedWorktreeId: nonEmptyOption(parsed.data.resolvedWorktreeId)
+    resolvedWorktreeId: nonEmptyOption(parsed.data.resolvedWorktreeId),
+    ...(parsed.data.modelFromBotChat ? { modelFromBotChat: true } : {})
   }
 }
 

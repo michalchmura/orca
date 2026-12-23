@@ -59,6 +59,8 @@ export async function withRetryWorkerLaunchDefaults<
     inheritedLaunchPreferences?: boolean
     inheritedWorktree?: boolean
     inheritedCustomAcpAgent?: boolean
+    modelFromBotChat?: true
+    effortFromBotChat?: true
   }
 > {
   if (!params.retryOf || params.terminal) {
@@ -140,7 +142,16 @@ export async function withRetryWorkerLaunchDefaults<
     ...inherited,
     ...(agent !== undefined ? { agent } : {}),
     ...(inheritedCustomAcpAgent ? { inheritedCustomAcpAgent: true } : {}),
-    ...(inheritPreferences ? { model, effort, inheritedLaunchPreferences: true } : {})
+    ...(inheritPreferences
+      ? {
+          model,
+          effort,
+          inheritedLaunchPreferences: true,
+          // Another host may drop both; an effort left alone would refuse the start.
+          ...(prior.modelFromBotChat ? { modelFromBotChat: true as const } : {}),
+          ...(prior.modelFromBotChat && effort ? { effortFromBotChat: true as const } : {})
+        }
+      : {})
   }
 }
 

@@ -6,6 +6,10 @@ import { getAppEnvironment } from '#shared/app-lifecycle/app-environment'
 import type { FleetAgentStatusEvidence } from '#shared/orchestration/fleet/orchestration-fleet-agent-status-evidence'
 import type { OrchestrationCompatibilityEvidence } from '#shared/orchestration/orchestration-compatibility-evidence'
 import { resolveNestedWorkerMaxDepth } from '#shared/orchestration/workers/nested-worker-depth'
+import {
+  readSharedFallbackEntries,
+  type FallbackAgentEntry
+} from '#shared/settings/fallback-agent-entries'
 import type { RuntimeOrchestrationEnvelope } from '#shared/remote-runtime/rpc/runtime-rpc-envelope'
 import { resolveLocalProjectRuntimeForWorktreeId } from '../../workspaces/execution-host/local-project-runtime-resolution'
 import { ClaudeAgentTeamsService } from '../terminal/agent-teams/claude-agent-teams-service'
@@ -146,6 +150,10 @@ export class RuntimeOrchestrationPart implements RuntimeOrchestration {
     return resolveNestedWorkerMaxDepth({
       nestedWorkerMaxDepth: this.deps.host.store?.getSettings?.()?.nestedWorkerMaxDepth
     })
+  }
+
+  getSharedFallbackAgents(): FallbackAgentEntry[] {
+    return readSharedFallbackEntries(this.deps.host.store?.getSettings?.())
   }
 
   coordinatorApprovalsEnabled(): boolean {
