@@ -298,7 +298,8 @@ the signature, that **Check for Updates** stays off and that a [plugin page](#pl
 attaches it. On a clean Mac runner it
 then runs the commands above against the published files.
 
-A failure opens or updates one issue labelled `nq-mac-failure`. The server release stays published,
+A failure opens or updates one issue labelled `nq-mac-failure`. It names each failed job and step, and
+each job that got no GitHub machine, with the run's attempt. The server release stays published,
 and each hourly run retries for 12 hours. After that, run the workflow with `force`. PRs that touch
 the Mac files get the same build without publishing.
 
