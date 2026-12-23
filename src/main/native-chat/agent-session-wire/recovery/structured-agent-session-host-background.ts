@@ -3,6 +3,7 @@ import type { StructuredAgentSessionMutationContext } from '../operations/struct
 import type { StructuredAgentSessionClientDelivery } from '../publication/subscribers/structured-agent-session-client-delivery'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
 import { StructuredAgentSessionUsageLimitContinue } from './structured-agent-session-usage-limit-continue'
+import { refuseUnsupportedTargetPick } from '../operations/structured-agent-session-target-selection'
 export { startStructuredAgentSessionIdleCompaction as startIdleCompaction } from './structured-agent-session-idle-compaction'
 import {
   attemptIdentity,
@@ -133,6 +134,8 @@ export function start(
     },
     ...usageLimitContinueHostCalls(host, context.now),
     publish: delivery.publishStatus,
+    canSwitchTo: (record, agent) =>
+      refuseUnsupportedTargetPick(context.deps, record, agent) === null,
     accountSwitch: createAccountSwitchController(
       context,
       host,

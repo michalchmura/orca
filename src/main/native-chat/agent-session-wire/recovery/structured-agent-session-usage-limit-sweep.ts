@@ -116,6 +116,7 @@ export async function runUsageLimitContinueSweep(args: {
   attempts: Map<string, send.UsageLimitTrackedAttempt>
   restarts: Map<string, send.UsageLimitRestart>
   selected?: SelectedAccountChats
+  budget?: Parameters<typeof send.sendDueUsageLimitContinues>[0]['budget']
   candidates: Iterable<string>
   scopedIds?: ReadonlySet<string>
   onSwept?: (id: string) => void
@@ -286,6 +287,7 @@ export async function runUsageLimitContinueSweep(args: {
     restarts,
     onDeferred: (entry, reason) =>
       entry.kind === 'continue' && resetContinue?.report(entry.id, reason),
+    budget: args.budget,
     send: (id, _cut, entry) =>
       entry.kind === 'mail'
         ? entry.wake()
