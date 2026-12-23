@@ -14,6 +14,7 @@ import {
 } from './provider-account-order-schema'
 import { PausedAccountsSchema } from './paused-accounts'
 import { HOST_SETTINGS_WRITABLE_WHEN_REPORTED } from './host-setting-write-compatibility'
+import { SHARED_FALLBACK_SETTINGS } from './shared-fallback-agents'
 import { DEFAULT_NATIVE_CHAT_IDLE_STOP_MINUTES } from '../native-chat/settings/native-chat-idle-stop'
 import * as promptSuggestionsHost from '../native-chat/prompt-suggestions/prompt-suggestion-predictor-schema'
 import { NESTED_WORKER_MAX_DEPTH_DEFAULT } from '../orchestration/workers/nested-worker-depth'
@@ -156,6 +157,7 @@ const HostOwnedSettingsSchema = z.object({
   nativeChatResumeWorkOnRestart: z.boolean(),
   antigravityChatNaming: z.boolean(),
   nativeChatAutoContinueAfterUsageLimit: z.boolean(),
+  ...SHARED_FALLBACK_SETTINGS.shape(),
   nativeChatIdleStopMinutes: z.number().min(0),
   nativeChatIdleCompaction: z.boolean(),
   nativeChatBackgroundCompaction: z.boolean(),
@@ -207,6 +209,7 @@ const HOST_OWNED_SETTING_FALLBACKS: HostOwnedSettings = {
   nativeChatResumeWorkOnRestart: false,
   antigravityChatNaming: false,
   nativeChatAutoContinueAfterUsageLimit: true,
+  ...SHARED_FALLBACK_SETTINGS.defaults(),
   nativeChatIdleStopMinutes: DEFAULT_NATIVE_CHAT_IDLE_STOP_MINUTES,
   nativeChatIdleCompaction: true,
   nativeChatBackgroundCompaction: false,
@@ -245,18 +248,7 @@ export type ReportedHostOwnedSettings = Omit<HostOwnedSettings, WithholdableHost
     hostSettingWrites: HostWriteKey[]
   }
 
-/** These limit what agents and the CLI may do, so only a person at a paired Orca desktop app may change them. */
-export const PAIRED_DESKTOP_ONLY_HOST_SETTING_KEYS: readonly HostOwnedSettingKey[] = [
-  // Sharing shell history can expose commands from other workspaces.
-  'terminalScopeHistoryByWorktree',
-  'codexTerminalServerIsolation',
-  'artifactSharingEnabled',
-  'agentSkillSharingEnabled',
-  'nestedWorkerMaxDepth',
-  'orchestrationWorkerAutoReleaseEnabled',
-  // Lets an agent allow a worker's permission prompt, so no agent, CLI, phone or browser may turn it on.
-  'orchestrationCoordinatorApprovalsEnabled'
-]
+export { PAIRED_DESKTOP_ONLY_HOST_SETTING_KEYS } from './paired-desktop-only-host-settings'
 
 /** `host` for every setting declared above. Host settings still on their own transports (agent launch,
  *  notifications, workspace cleanup) are not declared yet, so only label a row whose setting you checked. */

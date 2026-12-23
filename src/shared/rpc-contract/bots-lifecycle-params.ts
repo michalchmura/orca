@@ -31,6 +31,8 @@ import {
 import { BotProposalSchema, BotProposalSeedSchema } from '../bots/create/bot-proposal'
 import { BotLookAroundSchema } from '../bots/look-around/bot-look-around'
 import { BotLaunchSchema } from '../bots/chats/bot-launch'
+import { BOT_FALLBACK_AGENTS_MAX, BOT_FALLBACK_MODES } from '../bots/bot-fallback-agents'
+import { BotFallbackEntriesUpdateSchema } from '../bots/bot-fallback-entry-schema'
 import {
   BOT_OFFER_ALREADY_ANSWERED,
   BotOfferAnswerUpdateSchema
@@ -184,6 +186,13 @@ export const BotUpdate = lazyZodSchema(() =>
         agent: z.enum(BOT_AGENTS).optional(),
         /** Transient partial agent/launch edit resolved atomically on the host; never persisted. */
         setupEdit: BotSetupEditSchema.optional(),
+        /** Which fallback list its chat follows on a usage limit: shared, its own, or none. */
+        fallbackMode: z.enum(BOT_FALLBACK_MODES).optional(),
+        /** Its own ordered fallback agents, used in `own` mode; empty clears them. */
+        fallbackAgents: z.array(z.enum(BOT_AGENTS)).max(BOT_FALLBACK_AGENTS_MAX).optional(),
+        /** The own list with models and efforts; sent only when an entry needs it. Wins over
+         *  `fallbackAgents`, which the host derives from it. */
+        fallbackEntries: BotFallbackEntriesUpdateSchema.optional(),
         avatar: SettableBotAvatar.optional(),
         /** The mascot revision visible when its color or outfit was picked. */
         lookAtEpoch: z.uuid().optional(),

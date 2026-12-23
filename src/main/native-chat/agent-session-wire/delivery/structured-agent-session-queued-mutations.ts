@@ -37,6 +37,7 @@ import {
   type StructuredAgentSessionMutationContext
 } from '../operations/structured-agent-session-mutation-context'
 import type { StructuredAgentSessionCaller } from '../host/structured-agent-session-host-types'
+import { queuedSendTargetFields } from './structured-agent-session-queued-send-target'
 import {
   openForWrite,
   structuredAgentSessionSendBlock
@@ -171,7 +172,7 @@ export async function sendQueuedStructuredAgentMessage(
             payloadFingerprint: row.fingerprint,
             body: row.body,
             ...(prepared.options ? { options: prepared.options } : {}),
-            ...(prepared.targetSelection ? { targetSelection: prepared.targetSelection } : {}),
+            ...queuedSendTargetFields(context, record, row, prepared.targetSelection),
             fence: ctx.fence,
             handoverRecorded: true
           },

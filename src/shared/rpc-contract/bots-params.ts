@@ -13,6 +13,7 @@ import {
 import { botMembersFullError, planBotMemberAdds } from '../bots/access/bot-member-capacity'
 import { BotTakeOverSchema } from '../bots/work/bot-take-over'
 import { botLookAround, patchLookAround } from '../bots/look-around/bot-look-around'
+import { botFallbackFields, botOwnFallbackEntries } from '../bots/bot-fallback-agents'
 import { withBotOfferAnswer } from '../bots/requests/bot-offer-answers'
 import {
   type BotCancelledWait,
@@ -181,7 +182,7 @@ export type BotUpdateParams = z.infer<typeof BotUpdate>
 /** What the host itself may change: an update, the Google toggle, which only google.bot.set sets,
  *  or the host MCP list, which only bots.tools.setHostMcpServers sets. */
 export type BotHostUpdates = Omit<BotUpdateParams['updates'], 'setupEdit'> &
-  Pick<Bot, 'google' | 'googleAccounts' | 'hostMcpServers'> &
+  Pick<Bot, 'google' | 'googleAccounts' | 'hostMcpServers' | 'lastFallback'> &
   Pick<
     Bot,
     | 'acceptedOffers'
@@ -252,6 +253,18 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
   } else if (claudeAccountId !== undefined) {
     next.claudeAccountId = claudeAccountId
   }
+  // An update with a list but no mode comes from a client before modes: a list is own, empty is off.
+  // A list of agent names alone (an older client) replaces the saved entries too.
+  const sent = updates.fallbackEntries ?? updates.fallbackAgents
+  const listMode = sent?.length ? 'own' : 'off'
+  const fallback = botFallbackFields(
+    updates.fallbackMode ?? (sent ? listMode : next.fallbackMode),
+    sent ?? botOwnFallbackEntries(bot)
+  )
+  delete next.fallbackMode
+  delete next.fallbackAgents
+  delete next.fallbackEntries
+  Object.assign(next, fallback)
   if (projectId === null) {
     delete next.projectId
   } else if (projectId !== undefined) {
