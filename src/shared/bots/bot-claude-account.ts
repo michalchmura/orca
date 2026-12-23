@@ -24,9 +24,17 @@ export function botClaudeAccountField(
 /** Each bot's `botClaudeAccountField` by bot id. */
 export function botClaudeAccountFields(
   bots: readonly Pick<Bot, 'id' | 'claudeAccountId'>[],
-  settings?: Accounts
+  settings?: Accounts,
+  /** The account standing in for a bot's own one now. */
+  standIn?: (botId: string) => string | undefined
 ): Map<string, { claudeAccount?: string }> {
-  return new Map(bots.map((bot) => [bot.id, botClaudeAccountField(bot, settings)]))
+  return new Map(
+    bots.map((bot) => {
+      const field = botClaudeAccountField(bot, settings)
+      const now = field.claudeAccount && standIn?.(bot.id)
+      return [bot.id, now ? { claudeAccount: `${field.claudeAccount}, now on ${now}` } : field]
+    })
+  )
 }
 
 function label(bot: Pick<Bot, 'claudeAccountId'>, settings: Accounts): string | null {
@@ -40,5 +48,5 @@ function label(bot: Pick<Bot, 'claudeAccountId'>, settings: Accounts): string | 
         email: account.email,
         displayName: getManagedAccountDisplayName(settings.managedAccountDisplayNames, 'claude', id)
       })
-    : `removed account ${id}; its Claude chats do not start`
+    : `removed account ${id}`
 }

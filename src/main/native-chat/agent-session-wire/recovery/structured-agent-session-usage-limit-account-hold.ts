@@ -1,3 +1,4 @@
+import { automaticSwitchAdapterFor } from '../../../providers/accounts/automatic-switch-adapter'
 import { isUnnamedAgyLogin } from '../../../antigravity/agy-login-key'
 import {
   isSignedOutReSignInMove,
@@ -185,7 +186,7 @@ export class UsageLimitAccountHolds {
       group: demand ?? group,
       targetHold:
         record && !scope?.nonSubscription
-          ? auto?.automaticSwitchAdapters?.get(record.provider)?.targetHold
+          ? automaticSwitchAdapterFor(auto?.automaticSwitchAdapters, record)?.targetHold
           : undefined,
       label: (account) => (record ? auto?.accountLabel?.(record.provider, account) : undefined)
     })
