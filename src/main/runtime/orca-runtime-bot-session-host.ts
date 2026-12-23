@@ -31,6 +31,7 @@ import type { BotWorkspacePlace } from '../../shared/bots/bot-spawned-agent-mute
 import { listeningClients } from './orchestration/federation/client-asks/client-ask-listeners'
 import { OrcaRuntimeWithBots } from './orca-runtime-bots'
 import { BotClaudeAccounts } from '../bots/bot-claude-account'
+import { botClaudeStandInHost } from '../bots/bot-claude-stand-in-host'
 
 /** The bot side of the structured chat host and phone attention, layered on the bots it reads. */
 export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots {
@@ -38,7 +39,12 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots 
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this abstract base is only ever instantiated as OrcaRuntimeService.
     this as unknown as OrcaRuntimeService,
     () => this.store?.getBots?.() ?? [],
-    () => this.store
+    () => this.store,
+    botClaudeStandInHost(
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: as above.
+      () => this as unknown as OrcaRuntimeService,
+      () => this.accounts.usageRateLimits()
+    )
   )
 
   protected abstract scrubBotToolSecrets(bot: WiredBot, agent?: BotAgent): Promise<void>

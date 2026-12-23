@@ -63,7 +63,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
       'Pass --model default to reset the saved model and options back to defaults (applying any --effort passed in the same call), or --effort default to clear only the saved effort.',
       'The bot’s host validates the target agent, model, and effort before saving. Use `orca agent models --agent <agent>` to list valid model IDs.',
       'Changes the bot’s default agent, model, or reasoning effort for future chats and automations. On hosts that sync bot settings to open chats, chats using the bot’s defaults also switch on their next turn.',
-      '--claude-account keeps the bot, its automation runs and its workers on one saved Claude account, whatever `orca account select` picks; `system` is this computer’s own sign-in and `none` follows the selection again. If that account is removed, signed out or at its limit, they stop with a message and never use another one.'
+      '--claude-account keeps the bot, its automation runs and its workers on one saved Claude account, whatever `orca account select` picks; `system` is this computer’s own sign-in and `none` follows the selection again. It is their preferred account: at its limit, or once it is signed out or removed, they go on with the next saved Claude account that has room, and they return when it has room again. Nobody else’s account changes, and the chat says so at each switch. This needs Settings > AI Provider Accounts > Switch accounts automatically on that computer; with it off they stop with a message.'
     ]
   },
   {
