@@ -307,7 +307,7 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends RuntimeWorkspac
       (mailbox) => this.orchestrationMailboxDeliveryTarget.resolveTerminal(mailbox)
     ),
     coordinatorApprovals: () => this.coordinatorApprovalsEnabled(),
-    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps)
+    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps, this)
   }
 
   /** This machine's own setting: it runs the worker, so it decides whether an agent may allow its prompts. */
