@@ -15,6 +15,7 @@ import {
 } from './structured-agent-session-usage-limit-chain'
 import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
 import { keepMovedModel, runsOnEntry } from './structured-agent-session-usage-limit-fallback-model'
+import type { UsageLimitSweepDeps } from './structured-agent-session-host-background'
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
 import { usageLimitContinueMutation } from './structured-agent-session-usage-limit-continue-message'
 import {
@@ -42,6 +43,8 @@ export type UsageLimitFallbackAttempt = {
 /** Tries a few times, one minute apart, before the chat is left to wait out its limit as before. */
 const FALLBACK_MAX_ATTEMPTS = 3
 const FALLBACK_RETRY_MS = 60_000
+/** An account switch that open work holds up keeps the chat this long, as a worker's reminder does. */
+const HELD_SWITCH_MS = 30 * 60_000
 
 /** 'none': this cut is not one to move on, so the usual continue applies. 'sent' or 'waiting':
  *  the move is made or in the making, and nothing else should send for this cut. */
@@ -100,6 +103,7 @@ export async function sendUsageLimitProviderFallback(args: {
     if (!prior) {
       attempts.delete(id)
     }
+    fallback.waits?.(record, cut)
     return 'none'
   }
   if (args.admit?.(id) === false) {
@@ -197,6 +201,9 @@ function failedAttempt(
   return attempt.count >= FALLBACK_MAX_ATTEMPTS ? 'none' : 'waiting'
 }
 
+const switchesAccounts = (deps: UsageLimitContinueDeps, provider: string | undefined) =>
+  deps.host.usageLimitAutoContinue?.isAutomaticAccountSwitchingOn?.(provider) === true
+
 /** A confirmed usage limit of this chat's own agent, which no person's pick or cancel stands against. */
 function isMovableCut(
   deps: UsageLimitContinueDeps,
@@ -205,7 +212,8 @@ function isMovableCut(
 ): boolean {
   const { host } = deps
   return (
-    cut.signedOut === undefined &&
+    // A continue that failed on the account it was switched to: that switch ended before this move.
+    (cut.signedOut === undefined || switchesAccounts(deps, record.provider)) &&
     cut.switchOnly !== true &&
     cut.explicitPick !== true &&
     cut.chain < USAGE_LIMIT_CONTINUE_CHAIN_LIMIT &&
@@ -231,9 +239,10 @@ type FallbackSweepArgs = {
 /** Keeps each chat's fallback attempts for the sweep, which hands it the chats it is about to read. */
 export class UsageLimitProviderFallbackRunner {
   private readonly attempts = new Map<string, UsageLimitFallbackAttempt>()
+  private readonly held = new Map<string, { identity: string; since: number }>()
 
   constructor(
-    private readonly deps: UsageLimitContinueDeps,
+    private readonly deps: UsageLimitSweepDeps,
     private readonly cold: UsageLimitColdCuts,
     private readonly activeCut: (
       id: string,
@@ -279,6 +288,22 @@ export class UsageLimitProviderFallbackRunner {
 
   clear(): void {
     this.attempts.clear()
+    this.held.clear()
+  }
+
+  private accountStillTried(id: string, cut: HostUsageLimitCut): boolean {
+    if (!this.deps.accountSwitch?.isMoved(id, cut)) {
+      this.held.delete(id)
+      return false
+    }
+    const identity = attemptIdentity(cut)
+    const now = this.deps.now()
+    let held = this.held.get(id)
+    if (held?.identity !== identity) {
+      held = { identity, since: now }
+      this.held.set(id, held)
+    }
+    return now - held.since < HELD_SWITCH_MS
   }
 
   private async moveIfLimited(
@@ -290,12 +315,20 @@ export class UsageLimitProviderFallbackRunner {
       return null
     }
     const raw = await cold.readForSweep(id)
-    // A failed continue on a switched account stays out even where its quota reads as a plain limit.
-    const cut = raw === 'unreadable' || raw?.signedOut ? null : this.activeCut(id, raw)
-    if (!cut) {
+    const cut = raw === 'unreadable' ? null : this.activeCut(id, raw)
+    const record = deps.host.store.getRecord(id)
+    if (
+      !cut ||
+      !record ||
+      (raw !== 'unreadable' && raw?.signedOut && !switchesAccounts(deps, record.provider)) ||
+      // Every other account of its agent goes first: that switch answers for this limit before a move.
+      deps.accountSwitch?.holdsEnd(id, cut) ||
+      this.accountStillTried(id, cut)
+    ) {
       attempts.delete(id)
       return null
     }
+    deps.host.usageLimitProviderFallback.limited?.(record, cut)
     // As for the usual continue: a move never starts a stopped distro.
     if (await deps.distroAsleep?.(id)) {
       return null

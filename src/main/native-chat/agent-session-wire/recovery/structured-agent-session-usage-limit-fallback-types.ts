@@ -1,4 +1,5 @@
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+import type { HostUsageLimitCut } from './structured-agent-session-usage-limit-chain'
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 
 /** Where a move goes: an agent, and the model and effort it runs when set (else its default). */
@@ -24,6 +25,12 @@ export type UsageLimitProviderFallback = {
   sent?: (record: AgentSessionRecord, clientMessageId: string) => void
   /** That send did not move the chat. */
   abort: (sessionId: string) => void
+  /** No other account of the chat's agent takes over this limit, so its agent is now out of usage. */
+  limited?: (record: AgentSessionRecord, cut: HostUsageLimitCut) => void
+  /** Nowhere to go for this limit: the chat waits. */
+  waits?: (record: AgentSessionRecord, cut: HostUsageLimitCut) => void
+  /** The chat is told of its limits here, so no note says one agent's accounts decide it. */
+  explains?: (record: AgentSessionRecord) => boolean
 }
 
 export type UsageLimitProviderFallbackDeps = {

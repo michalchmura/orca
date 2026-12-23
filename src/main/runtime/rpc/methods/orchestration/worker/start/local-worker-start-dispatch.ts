@@ -6,8 +6,10 @@ import {
   normalizeWorkerFallbackEntries,
   readWorkerFallbackEntries,
   resolveWorkerFallbackAgents,
-  workerFallbackFields
+  workerFallbackFields,
+  type WorkerFallbackEntry
 } from '../../../../../../../shared/orchestration/workers/worker-agent-fallback'
+import { botWorkerFallbackEntries } from '../../../../../../bots/bot-worker-fallback'
 import type { WorkerStartInput } from './worker-start-input'
 import type { startLocalWorker } from './local-worker-start'
 import {
@@ -27,7 +29,9 @@ import type { WorkerEffect } from './placement/worker-placement-topology'
 function fallbackStartOptions(
   runtime: OrcaRuntimeService,
   params: WorkerStartInput,
-  agent: string | undefined
+  agent: string | undefined,
+  /** The list of the bot that starts the worker; undefined follows the host's shared list. */
+  ofBot: readonly WorkerFallbackEntry[] | undefined
 ) {
   const requested =
     params.fallbackAgents === undefined
@@ -35,7 +39,10 @@ function fallbackStartOptions(
       : readWorkerFallbackEntries(params.fallbackAgents, params.fallbackEntries)
   const list = resolveWorkerFallbackAgents({
     requested,
-    shared: requested === undefined ? runtime.parts.orchestration.getSharedFallbackAgents() : [],
+    shared:
+      requested === undefined
+        ? (ofBot ?? runtime.parts.orchestration.getSharedFallbackAgents())
+        : [],
     movedByFallback: params.agentFallbackFrom !== undefined,
     modelPinned: params.model !== undefined && !params.modelFromBotChat,
     reusedTerminal: Boolean(params.terminal),
@@ -141,6 +148,13 @@ export function createLocalWorkerStartDispatch(
         { kind: 'setup', action: 'not_applicable', state: 'not_applicable' }
       ]
     : []
+  const creator = startingDispatchCreator(
+    runtime,
+    params.from,
+    callerSession,
+    callerScope,
+    startedFor
+  )
   const gitHub = admitWithoutGitHub({
     runtime,
     db,
@@ -161,7 +175,7 @@ export function createLocalWorkerStartDispatch(
     baseBranch: params.baseBranch ?? null,
     terminal: params.terminal ?? null,
     agent: agent ?? null,
-    ...fallbackStartOptions(runtime, params, agent),
+    ...fallbackStartOptions(runtime, params, agent, botWorkerFallbackEntries(runtime, creator)),
     launch: launchReceipt,
     timeoutMs: params.timeoutMs ?? 60_000,
     setup: createsWorktree ? (params.setup ?? 'run') : 'not_applicable',
@@ -173,7 +187,7 @@ export function createLocalWorkerStartDispatch(
     ...gitHub
   }
   const started = db.workerStarts.createStartingWorkerDispatch({
-    creator: startingDispatchCreator(runtime, params.from, callerSession, callerScope, startedFor),
+    creator,
     maxDepth: runtime.parts.orchestration.getNestedWorkerMaxDepth(),
     requiredCreatorDispatchId: helperCreator?.id,
     taskId: existingTask?.id,

@@ -106,7 +106,7 @@ export class BotClaudeStandIns {
   }
 
   /** Removed, or signed out since it last signed in. */
-  private isOut(account: string, settings: AccountSwitchSettings): boolean {
+  isOut(account: string, settings = this.host.settings()): boolean {
     if (this.unusable.has(account)) {
       this.recheckLogin(account)
       return true
@@ -114,7 +114,7 @@ export class BotClaudeStandIns {
     if (account === CLAUDE_SYSTEM_SIGN_IN) {
       return false
     }
-    const saved = settings.claudeManagedAccounts?.find(({ id }) => id === account)
+    const saved = settings?.claudeManagedAccounts?.find(({ id }) => id === account)
     const usage = this.host.usage()
     const reading =
       usage &&
@@ -199,6 +199,11 @@ export class BotClaudeStandIns {
       return current
     }
     if ('reason' in next) {
+      next.skipped?.forEach(({ id, reason }) => {
+        if (reason === 'notSignedIn') {
+          this.unusable.set(id, this.now())
+        }
+      })
       return undefined
     }
     this.moveTo(botId, own, next.candidate.id, { resetsAt: 0 })

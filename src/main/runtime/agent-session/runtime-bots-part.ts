@@ -8,6 +8,7 @@ import {
   LOCAL_EXECUTION_HOST_ID,
   type ExecutionHostId
 } from '#shared/execution-host/execution-host'
+import { installBotAgentRouting } from '../../bots/bot-agent-routing-host'
 import { BotClaudeAccounts } from '../../bots/bot-claude-account'
 import { botClaudeStandInHost } from '../../bots/bot-claude-stand-in-host'
 import type { BotAccessRequestWatch } from '../../bots/access/bot-access-request-watch'
@@ -153,6 +154,7 @@ export class RuntimeBotsPart implements RuntimeBots, BotMessagingHosts {
         () => host.accounts.usageRateLimits()
       )
     )
+    installBotAgentRouting(() => host.service)
     this.announcements = new BotAnnouncements(deps, this.records, () =>
       this.botItems.needsYouCounts(Date.now())
     )
