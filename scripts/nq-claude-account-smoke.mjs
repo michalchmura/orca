@@ -3,13 +3,14 @@
 // bot has an account of its own. Made-up accounts and a stub `claude`, in a throwaway HOME, data folder
 // and port; nothing signs in anywhere. Run it from an upstream checkout, whose stub it uses:
 //   node nq-claude-account-smoke.mjs --archive out/orca-server/orca-server-linux-arm64.tar.gz
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 
 const argv = process.argv.slice(2)
@@ -17,8 +18,10 @@ let pairingCode
 let pairedClient
 const option = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined)
 const archive = option('--archive')
-// `basics` and `limits` each run on their own, so two runs side by side cover both.
+// `basics`, `limits` and `codex` each run on their own, so runs side by side cover all. `codex` needs a real
+// Codex CLI (--codex <path>), which gets a made-up model; without one, `all` leaves that part out.
 const part = option('--part') ?? 'all'
+const codex = option('--codex')
 const stub = resolve(option('--stub') ?? 'tests/e2e/fixtures/structured-claude-stub.cjs')
 const checkout = resolve(dirname(stub), '../../..')
 if (!(archive || option('--install')) || !existsSync(stub)) {
@@ -85,6 +88,27 @@ writeFileSync(
   JSON.stringify({ settings: { claudeOAuthUsageEnabled: false, httpProxyUrl: 'http://127.0.0.1:9', automaticAccountSwitching: true, automaticAccountSwitchFloors: { claude: 1 } } })
 )
 
+const codexLimit = join(work, 'codex-limited-until')
+const codexLog = join(work, 'codex-requests.jsonl')
+if (part === 'codex') {
+  must(codex && existsSync(codex), '--part codex needs --codex <path to the Codex CLI>')
+  const codexHome = join(home, '.codex')
+  mkdirSync(codexHome, { recursive: true })
+  const portFile = join(work, 'codex-port')
+  const stubScript = join(dirname(fileURLToPath(import.meta.url)), 'nq-codex-model-stub.mjs')
+  spawn(process.execPath, [stubScript, portFile, codexLog, codexLimit], { stdio: 'ignore' }).unref()
+  for (let i = 0; i < 100 && !existsSync(portFile); i += 1) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+  }
+  writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'made-up' }))
+  writeFileSync(
+    join(codexHome, 'config.toml'),
+    `model = "gpt-5.5"\nmodel_provider = "nq"\n[model_providers.nq]\nname = "nq"\nbase_url = "http://127.0.0.1:${readFileSync(portFile, 'utf8')}/v1"\nwire_api = "responses"\nrequest_max_retries = 0\nstream_max_retries = 0\n`
+  )
+  writeFileSync(join(bin, 'codex'), `#!/bin/sh\nexec ${sq(realpathSync(codex))} "$@"\n`)
+  chmodSync(join(bin, 'codex'), 0o755)
+}
+
 let failed = false
 try {
   if (archive) {
@@ -139,7 +163,122 @@ async function main() {
     return Object.keys(accounts).find((name) => dirOf(name) === dir) ?? (dir === '' ? 'system' : dir)
   }
   const accountAt = nameOf
+  if (part === 'codex') {
+    await codexScenarios({ accounts, dirOf, pinnedChat, otherChat, accountOf })
+    return
+  }
   await scenarios({ accounts, dirOf, pinned, other, pinnedChat, otherChat, accountOf, accountAt })
+}
+
+/** Rules across agents: every Claude account before Codex, back to Claude, and waiting when all are spent. */
+async function codexScenarios({ accounts, dirOf, pinnedChat, otherChat, accountOf }) {
+  const now = () => Math.floor(Date.now() / 1000)
+  const limit = (name, seconds) => {
+    const until = now() + seconds
+    writeFileSync(name === 'codex' ? codexLimit : join(dirOf(name), 'nq-limited-until'), String(until))
+    return until
+  }
+  const until = (at) => quiet(Math.max(0, at - now()) * 1000 + 1500)
+  const post = (chat, text) => cli(['agent', 'send', `orca_session_id:${chat}`, text])
+  const agentOf = (chat) => /"(?:agent|provider)": ?"(claude|codex)"/.exec(JSON.stringify(stateOf(chat)))?.[1]
+  const codexTook = (text) => waitFor(`Codex to take "${text}"`, () => jsonl(codexLog).find((entry) => !entry.limited && JSON.stringify(entry.input).includes(text)), 90_000)
+  const notice = (chat, text) => waitFor(`the notice "${text}"`, () => noticesOf(chat).find((entry) => entry.includes(text)), 40_000)
+  const selected = async () => (await rpc('accounts.list', { refreshUsage: false })).claude.activeAccountId
+
+  cli(['bot', 'set', '--bot', 'Pinned', '--claude-account', 'second@example.test', '--fallback', 'codex'])
+  cli(['bot', 'set', '--bot', 'Other', '--fallback', 'codex'])
+  console.log(cli(['bot', 'show', '--bot', 'Pinned']).trim())
+  await sendTo(pinnedChat, 'remember the word TURNIP')
+  expect('it starts on its own Claude account', [accountOf(pinnedChat), agentOf(pinnedChat)], ['second', 'claude'])
+
+  let ownReset = limit('second', 110)
+  post(pinnedChat, 'the own account is spent')
+  await waitFor('the next Claude account', () => accountOf(pinnedChat) === 'third', 90_000)
+  await settled(pinnedChat)
+  await quiet(12_000)
+  expect('another Claude account goes before Codex', [agentOf(pinnedChat), jsonl(codexLog).length], ['claude', 0])
+
+  limit('third', 900)
+  limit('host', 900)
+  post(pinnedChat, 'every Claude account is spent')
+  const request = await codexTook('TURNIP')
+  expect('then the chat goes on with Codex, with its history', [agentOf(pinnedChat), JSON.stringify(request.input).includes('every Claude account is spent')], ['codex', true])
+  console.log(`PASS and says so: ${await notice(pinnedChat, 'goes on with Codex')}`)
+  must(!noticesOf(pinnedChat).some((text) => text.startsWith('All saved Claude accounts')), 'the chat was also told that it waits for Claude')
+  expect('the host selection stays', await selected(), accounts.host)
+  await settled(pinnedChat)
+  const claudeRuns = launches(pinnedChat).length
+  post(pinnedChat, 'a further turn on Codex')
+  await codexTook('a further turn on Codex')
+  expect('further turns stay on Codex while Claude is spent', launches(pinnedChat).length, claudeRuns)
+
+  // A worker of that bot, whose Task goes on with Codex and reports to its coordinator.
+  writeFileSync(join(work, 'report.txt'), `run: ${sq(orca)} orchestration send --type worker_done --subject done --body 'Codex did it.' --task-id {task} --dispatch-id {dispatch} --outcome succeeded`)
+  post(pinnedChat, `run: ${sq(orca)} orchestration worker-start --agent claude --worktree path:${join(work, 'p2')} --spec-file ${sq(join(work, 'report.txt'))} --json > ${sq(join(work, 'started.json'))}`)
+  const started = await waitFor('the worker start', () => existsSync(join(work, 'started.json')) && readFileSync(join(work, 'started.json'), 'utf8').trim())
+  const { taskId, dispatchId } = JSON.parse(started).result
+  const showWorker = (id) => JSON.stringify(JSON.parse(cli(['orchestration', 'worker-show', '--dispatch', id, '--json'])).result)
+  const report = await codexTook(taskId)
+  const movedTo = /\bctx_\w+/.exec(JSON.stringify(report.input.at(-1)))?.[0]
+  must(movedTo && movedTo !== dispatchId, `no new Dispatch: ${movedTo}`)
+  await waitFor('worker_done of the moved worker', () => /"state":"(completed|succeeded|done)"/.test(showWorker(movedTo)), 60_000).catch((error) => { throw new Error(`${error.message}: ${showWorker(movedTo)}`) })
+  console.log('PASS a worker whose Claude accounts are spent goes on with Codex and reports worker_done')
+  await codexTook('Codex did it.')
+  console.log('PASS and its coordinator, on Codex by now, got the report')
+
+  // The other bot follows the host: the host's accounts go first there too.
+  post(otherChat, 'a bot without an account of its own')
+  await codexTook('a bot without an account of its own')
+  expect('a bot that follows the host goes on with Codex as well', agentOf(otherChat), 'codex')
+
+  // The own account has room again.
+  await settled(pinnedChat)
+  await until(ownReset)
+  await sendTo(pinnedChat, 'Claude has room again')
+  expect('new turns go back to the own Claude account', [agentOf(pinnedChat), accountOf(pinnedChat)], ['claude', 'second'])
+  console.log(`PASS and says so: ${await notice(pinnedChat, 'is back on it')}`)
+  await quiet(12_000)
+  expect('and stay there', [agentOf(pinnedChat), accountOf(pinnedChat)], ['claude', 'second'])
+
+  // Nobody signed in to Claude: the message that finds out is refused, the next one goes to Codex.
+  const logins = ['second', 'third', 'host'].flatMap((name) => ['.claude.json', '.credentials.json'].map((file) => join(dirOf(name), file))).map((file) => [file, readFileSync(file)])
+  logins.forEach(([file]) => rmSync(file))
+  const { pid } = launches(pinnedChat).at(-1)
+  process.kill(pid, 'SIGKILL')
+  await waitFor('the agent to end', () => !isAlive(pid))
+  post(pinnedChat, 'nobody is signed in')
+  await waitFor('the refusal', () => cli(['agent', 'read', `orca_session_id:${pinnedChat}`, '--limit', '4', '--json']).includes('own Claude account is signed out or was removed'))
+  post(pinnedChat, 'still nobody is signed in')
+  await codexTook('still nobody is signed in')
+  console.log('PASS with every Claude account signed out the chat says why and goes on with Codex')
+  logins.forEach(([file, content]) => writeFileSync(file, content))
+  await settled(pinnedChat)
+  await quiet(31_000)
+  post(pinnedChat, 'signed in again')
+  await codexTook('signed in again')
+  await settled(pinnedChat)
+  await sendTo(pinnedChat, 'back after the sign-in')
+  expect('and returns after a new sign-in', [agentOf(pinnedChat), accountOf(pinnedChat)], ['claude', 'second'])
+
+  // Once more onto Codex, then everything spent.
+  ownReset = limit('second', 80)
+  post(pinnedChat, 'spent once more')
+  await codexTook('spent once more')
+  await settled(pinnedChat)
+  limit('codex', 900)
+  post(pinnedChat, 'nothing has usage left')
+  console.log(`PASS with everything spent it says what it waits for: ${await notice(pinnedChat, 'are out of usage')}`)
+  const before = launches(pinnedChat).length
+  await until(ownReset)
+  await waitFor('the chat to go on by itself', () => launches(pinnedChat).length > before && accountOf(pinnedChat) === 'second', 60_000)
+  await settled(pinnedChat)
+  expect('and goes on by itself with the first that resets', [agentOf(pinnedChat), accountOf(pinnedChat), launches(pinnedChat).length - before], ['claude', 'second', 1])
+
+  async function sendTo(chat, text) {
+    post(chat, text)
+    await waitFor(`Claude to take "${text}"`, () => inputs().some((line) => line.includes(text)))
+    await settled(chat)
+  }
 }
 
 async function scenarios({ accounts, dirOf, pinned, other, pinnedChat, otherChat, accountOf, accountAt }) {
