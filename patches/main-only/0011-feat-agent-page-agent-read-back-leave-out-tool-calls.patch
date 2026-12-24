@@ -1,4 +1,4 @@
-From 0aa8ed443698b511106587a6df186a88895a0f6d Mon Sep 17 00:00:00 2001
+From a5774517134391a2b5b0ecc99ad62bf60c793dc5 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 12:44:30 +0000
 Subject: [PATCH] feat(agent): page agent read back, leave out tool calls, mark
@@ -128,13 +128,13 @@ index 0000000000000000000000000000000000000000..57e3f4a60e109851f005b9ebf8e44f44
 +  }
 +})
 diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
-index 20017c8c386d36b9561f444904984c6d078d1524..06ba7c25ac50240af2ed93522a71b35a379b3d88 100644
+index 56370a589a51b425077a00ff393b5706d44a3326..d36686836faf718ed326457de306af0c5f65518e 100644
 --- a/src/cli/specs/agent-conversations.ts
 +++ b/src/cli/specs/agent-conversations.ts
-@@ -32,18 +32,23 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
-   {
+@@ -38,18 +38,23 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
      path: ['agent', 'read'],
      summary: 'Read what an agent said, by its Orca session ID',
+     rootHelp: { section: 'Agents' },
 -    usage: 'orca agent read <id> [--limit <n>] [--json]',
 -    allowedFlags: [...GLOBAL_FLAGS, 'id', 'limit'],
 +    usage: 'orca agent read <id> [--limit <n>] [--messages] [--before <position>] [--json]',
@@ -159,7 +159,7 @@ index 20017c8c386d36b9561f444904984c6d078d1524..06ba7c25ac50240af2ed93522a71b35a
    },
    {
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-index bbfb067b82f6d67622398b5923f872feccf035ae..631b2cbb076cf7147e8fb3042ad4d83d3fc45171 100644
+index 6e03d99cfa9dadc77ebb432abb9de5066e7fba8f..0b17dde36d7cb3b37236b64375ecb212bd7a8509 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 @@ -22,7 +22,8 @@ import type {
@@ -1008,10 +1008,10 @@ index 1f5f4db1caf0db61ac473baa60c545d6ac364a10..4af3db43b187912e1951ffbc0308333a
    }
  }
 diff --git a/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts b/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
-index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb668df0bee 100644
+index 7f8c7f89889753bf4047c3d55938db25eb6e62d5..1aa6f33f29c525d4ed801c59743f20a7cd7142ed 100644
 --- a/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
 +++ b/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
-@@ -47,6 +47,9 @@ export type WorkerTranscriptReadSuccess = {
+@@ -49,6 +49,9 @@ export type WorkerTranscriptReadSuccess = {
    /** A first page's newest turn marker, decoded from the same bytes as its messages; cursor
     *  pages carry none. */
    turn?: NativeChatTurnEvidence
@@ -1021,7 +1021,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
  }
  
  export type WorkerTranscriptReadResult = WorkerTranscriptReadFailure | WorkerTranscriptReadSuccess
-@@ -60,6 +63,8 @@ export async function readWorkerTranscript(args: {
+@@ -62,6 +65,8 @@ export async function readWorkerTranscript(args: {
    /** Attested local WSL distro. Keeps host path translation on the selected guest. */
    wslDistro?: string
    offset?: number
@@ -1030,7 +1030,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
    limit?: number
    /** Prior file identity from the cursor owner, when it retains that evidence. */
    expectedSourceFingerprint?: string
-@@ -97,7 +102,9 @@ export async function readWorkerTranscript(args: {
+@@ -99,7 +104,9 @@ export async function readWorkerTranscript(args: {
    const resolvedPath = filePath
    const read = () => readResolvedWorkerTranscript(resolvedPath, decode, limit, args)
    // A first read of an unchanged file serves its settled page; any other read scans.
@@ -1041,7 +1041,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
      ? readInitialWorkerTranscriptReusing(resolvedPath, [limit, decode], read)
      : read()
  }
-@@ -168,7 +175,7 @@ async function readResolvedWorkerTranscript(
+@@ -184,7 +191,7 @@ async function readResolvedWorkerTranscript(
    limit: number,
    args: Pick<
      Parameters<typeof readWorkerTranscript>[0],
@@ -1050,7 +1050,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
    >
  ): Promise<WorkerTranscriptReadResult> {
    try {
-@@ -180,7 +187,8 @@ async function readResolvedWorkerTranscript(
+@@ -196,7 +203,8 @@ async function readResolvedWorkerTranscript(
              filePath,
              limit,
              decode,
@@ -1060,7 +1060,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
            )
          : await readForwardLocalWorkerTranscriptPage(
              filePath,
-@@ -234,6 +242,12 @@ async function readResolvedWorkerTranscript(
+@@ -250,6 +258,12 @@ async function readResolvedWorkerTranscript(
          ...(bounded.limited ? ['transcript_payload'] : [])
        ],
        warnings: [...page.warnings, ...bounded.warnings],

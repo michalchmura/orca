@@ -1,8 +1,8 @@
-From ecef0f0b0c1217a39009328121eedc2a9e173941 Mon Sep 17 00:00:00 2001
+From fa0bd7cc92c5ea0cfa309b1cdb40ee3427f1a2a6 Mon Sep 17 00:00:00 2001
 From: rimusz <rimusz@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 11:56:24 +0000
-Subject: [PATCH 34/36] feat(bots): ordered fallback agents that take over a
- chat on a usage limit
+Subject: [PATCH] feat(bots): ordered fallback agents that take over a chat on
+ a usage limit
 
 Port of stablyai/orca#75866 at 3b0731552d by rimusz, squashed. Drop it when that merges.
 One change so it fits v1.4.321 and upstream main alike: what a queued card picked is read in a file of
@@ -37,7 +37,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ...ctured-agent-session-queued-send-target.ts |  21 ++
  .../structured-agent-session-host-types.ts    |   2 +-
  ...ructured-agent-session-queue-batch.test.ts |  32 ++
- ...ent-session-queued-send-now-target.test.ts |  21 +-
+ ...ent-session-queued-send-now-target.test.ts |  18 +-
  ...sion-usage-limit-provider-fallback.test.ts | 234 ++++++++++++
  ...ed-agent-session-provider-switch-commit.ts |   6 +-
  ...tructured-agent-session-host-background.ts |   3 +
@@ -97,7 +97,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/settings/host-owned-settings.ts    |  15 +-
  .../paired-desktop-only-host-settings.ts      |  16 +
  src/shared/settings/shared-fallback-agents.ts |  76 ++++
- 87 files changed, 4819 insertions(+), 157 deletions(-)
+ 87 files changed, 4817 insertions(+), 156 deletions(-)
  create mode 100644 src/cli/bots/bot-fallback-format.ts
  create mode 100644 src/cli/bots/bot-set-fallback.test.ts
  create mode 100644 src/cli/specs/bot-show.ts
@@ -578,7 +578,7 @@ index 0000000000000000000000000000000000000000..646412e2bf63598b2a7e517f87a901a4
 +  }
 +]
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 0b4188726e5e48a30e1d0a3cfbe3f4a51499cabe..85553c3b65362cdbeb2afc6500e5237d314bceee 100644
+index 4f60d83ea2ff83227b7c4286426ec49c13aef0c4..cc90770f3397e8d8f0c67faf44241249fbd7e3d3 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -6,6 +6,7 @@ import {
@@ -1067,7 +1067,7 @@ index 6257dc9cd5a42a6485b00365b7af1e2c4a09c614..13da226c08488b6f1f47894930f8c0ac
        chats: NO_BOT_CHAT_JOURNAL,
        work: { turnNote: async () => null, handedOver: noop, turnEnded: noop },
 diff --git a/src/main/bots/bot-provider-switch-sync.ts b/src/main/bots/bot-provider-switch-sync.ts
-index a2dd8e0a0c0310646efa933b900a82f7e34f1795..2745f4c5251cf7e760d0a51f4d177f075a1194cd 100644
+index e13c71ff2cef380519f318f8539291a36fb7abdd..c443adcf7f939df65027fa1013202328bb62e4cd 100644
 --- a/src/main/bots/bot-provider-switch-sync.ts
 +++ b/src/main/bots/bot-provider-switch-sync.ts
 @@ -5,6 +5,7 @@ import {
@@ -1086,7 +1086,7 @@ index a2dd8e0a0c0310646efa933b900a82f7e34f1795..2745f4c5251cf7e760d0a51f4d177f07
  import type { BotController } from './bot-controller'
  import { botHomeFolder } from './bot-home'
  import { linkBotOwnSkills } from './bot-own-skills'
-@@ -28,15 +30,25 @@ export function createBotProviderSwitchSync(
+@@ -31,15 +33,25 @@ export function createBotProviderSwitchSync(
      botOfRecord: (record: AgentSessionRecord) => Bot | null
      bots: Pick<BotController, 'setHome'>
      onSessionObserved?: (record: AgentSessionRecord) => void
@@ -1114,7 +1114,7 @@ index a2dd8e0a0c0310646efa933b900a82f7e34f1795..2745f4c5251cf7e760d0a51f4d177f07
      const bot = deps.botOfRecord(record)
      if (!bot || !isBotAgent(record.provider)) {
        return
-@@ -139,13 +151,21 @@ export function createConfiguredPermissionMode(deps: {
+@@ -142,13 +154,21 @@ export function createConfiguredPermissionMode(deps: {
  export function createBotProviderSwitchWiring(
    deps: BotProviderSwitchSyncOptions & {
      botOfRecord: (record: AgentSessionRecord) => Bot | null
@@ -1140,7 +1140,7 @@ index a2dd8e0a0c0310646efa933b900a82f7e34f1795..2745f4c5251cf7e760d0a51f4d177f07
      configuredPermissionMode: createConfiguredPermissionMode(deps)
    }
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index 9bb3d4aa77e4663083ebea7b51fa16e982ec7d0f..5a7f40d84d3cda056978f608cc5ffdd610fb9c0b 100644
+index 59d65a852a4dcefb26dfca939c456e1368836b8e..cbd6f7e23ccfb7838a2da49eefcf2ef8fd967539 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
 @@ -68,8 +68,8 @@ export function botStructuredSessionWiring(
@@ -1163,12 +1163,12 @@ index 9bb3d4aa77e4663083ebea7b51fa16e982ec7d0f..5a7f40d84d3cda056978f608cc5ffdd6
      | 'turnContext'
      | 'readOnlySession'
 diff --git a/src/main/native-chat/agent-session-journal/durable-rows/journal-storage-schema.ts b/src/main/native-chat/agent-session-journal/durable-rows/journal-storage-schema.ts
-index 18b04586883a75901b72a2c22b99cc62431a3da4..b2a8acd7ffb054dd6e1ba1948f008c6c21b6f6b0 100644
+index 94493820804d4491dd68b435c925e57991613058..7dd3e635875cb3407fa6ffa7ca5bf613ab0fbc96 100644
 --- a/src/main/native-chat/agent-session-journal/durable-rows/journal-storage-schema.ts
 +++ b/src/main/native-chat/agent-session-journal/durable-rows/journal-storage-schema.ts
-@@ -12,11 +12,9 @@ import type {
-   AgentJournalSubmission
- } from '../../../../shared/agent-session/journal/agent-session-journal-types'
+@@ -17,11 +17,9 @@ import {
+   storedMessageSource
+ } from './journal-storage-message-source'
  import type { StorageDeclaresAll, UndeclaredStorageKeys } from './journal-storage-strict'
 -import {
 -  AgentJournalHarnessSwitchSchema,
@@ -1180,7 +1180,7 @@ index 18b04586883a75901b72a2c22b99cc62431a3da4..b2a8acd7ffb054dd6e1ba1948f008c6c
  import * as botSchema from '../journal-storage-bot-schema'
  
  // What saved outcomes declare beyond the wire's open schemas, which read only the keys their
-@@ -296,15 +294,9 @@ export const storedSubmission = lazyZodSchema(() =>
+@@ -241,15 +239,9 @@ export const storedSubmission = lazyZodSchema(() =>
      rejection: storedFailureFact.optional(),
      acceptedSequence: count,
      origin: z.enum(['client', 'host']).optional(),
@@ -1518,10 +1518,10 @@ index 652d5ce691bb883f7348a5097f02537506ff544b..2d0545e8125d114dbf4a1e6b6fa099aa
    const result = applyJournalDomainSubmission(db, stateDirectory, target, subOp, facts, savedAt)
    const submission = journalDomainSubmission(scope, id)
 diff --git a/src/main/native-chat/agent-session-journal/journal-sql-status-cuts.ts b/src/main/native-chat/agent-session-journal/journal-sql-status-cuts.ts
-index 80a4f1236faf7e367492b030350276c7b1ba9ce6..db45a15079a135d10cefc28dfc29f32c489a76b3 100644
+index 8e424f7402c0a6b6fac7685a177e22154baa7488..dbee5b0977832f1ef896cf230de7f76a8df269e9 100644
 --- a/src/main/native-chat/agent-session-journal/journal-sql-status-cuts.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-sql-status-cuts.ts
-@@ -19,6 +19,7 @@ import {
+@@ -18,6 +18,7 @@ import {
    USAGE_LIMIT_CONTINUE_CHAIN_LIMIT,
    type HostUsageLimitCut
  } from '../agent-session-wire/recovery/structured-agent-session-usage-limit-chain'
@@ -1529,7 +1529,7 @@ index 80a4f1236faf7e367492b030350276c7b1ba9ce6..db45a15079a135d10cefc28dfc29f32c
  import {
    consumeJournalCutRow,
    hasPendingJournalSubmission,
-@@ -147,6 +148,7 @@ function usageLimitCutForTurn(
+@@ -130,6 +131,7 @@ function usageLimitCutForTurn(
      cut: {
        turnItemId: latest.item.itemId,
        chain: chainResult.chain,
@@ -1537,7 +1537,7 @@ index 80a4f1236faf7e367492b030350276c7b1ba9ce6..db45a15079a135d10cefc28dfc29f32c
        ...(fence === undefined ? {} : { fence }),
        ...(launchAccount ? { launchAccount } : {}),
        ...limit,
-@@ -273,10 +275,8 @@ export function readUsageLimitChain(
+@@ -255,10 +257,8 @@ export function readUsageLimitChain(
        input.usageLimitContinuation.turnItemId === previous.item.itemId
          ? input.usageLimitContinuation.resetsAt
          : undefined)
@@ -1675,10 +1675,10 @@ index 82f6763c6c4bd2348b4c12f6279333cf7c47cafd..d0dd393f4bf45edbf0915612cdabfbb4
  
  /** The submission's queue link constitutes the entire handoff. */
 diff --git a/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-mutations.ts b/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-mutations.ts
-index 8e96adf7dc0c29c9026eccfa6dab9a349815585a..b9d60d99cda6c3d51eb032ffb860359319bd793a 100644
+index 39769611d19b32495f241f562408ce398f3cf785..09c1745f109cb41e1cfc27cd9a35d10af2b17914 100644
 --- a/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-mutations.ts
 +++ b/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-mutations.ts
-@@ -35,6 +35,7 @@ import {
+@@ -36,6 +36,7 @@ import {
    type StructuredAgentSessionMutationContext
  } from '../operations/structured-agent-session-mutation-context'
  import type { StructuredAgentSessionCaller } from '../host/structured-agent-session-host-types'
@@ -1686,7 +1686,7 @@ index 8e96adf7dc0c29c9026eccfa6dab9a349815585a..b9d60d99cda6c3d51eb032ffb8603593
  import {
    openForWrite,
    structuredAgentSessionSendBlock
-@@ -171,7 +172,7 @@ export async function sendQueuedStructuredAgentMessage(
+@@ -165,7 +166,7 @@ export async function sendQueuedStructuredAgentMessage(
              payloadFingerprint: row.fingerprint,
              body: row.body,
              ...(prepared.options ? { options: prepared.options } : {}),
@@ -1723,20 +1723,20 @@ index 0000000000000000000000000000000000000000..ea8f7d1490fbc38f3a817827b3003332
 +  return clientTargetFields(targetSelection, record?.provider, picked)
 +}
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-index f02bea45db8eac45cb4d28b21704ff845cbdab47..3b39668665c139ef78fe265b7ad963b327e32362 100644
+index d19a4104e651261084139851d7cbdb812385e06c..439908cf58701e2767ccd77777e01044484e47e0 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-@@ -352,7 +352,7 @@ export type StructuredAgentSessionHostDeps = {
-   nameProviderConversation?: (record: AgentSessionRecord) => void
+@@ -353,7 +353,7 @@ export type StructuredAgentSessionHostDeps = {
    /** Host-installed checkpoint coordinator, attached by StructuredAgentSessionHost for recovery paths. */
    rewindCheckpoints?: StructuredAgentSessionRewindCheckpoints
+   sidecarPromptSuggestions?: StructuredSidecarPromptSuggestionsHostHook
 -}
 +} & usageLimitAccounts.UsageLimitProviderFallbackDeps
  
  /** Whether a turn of this session that ended with this outcome is no news. */
  /** `usageLimited`: the turn ended at the agent's usage limit. */
 diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queue-batch.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queue-batch.test.ts
-index b3852e22a094306aab99bd3d5b0412dc7dc03ea8..6a5d30b4fbd33f17e32f06f12660cbefd6b9af17 100644
+index a2c2f09935e4e3b95727a80dd3d3d1dc3a91e969..e243cebd47cdcd5460c0c0b8ae7d1390ae3f8a4d 100644
 --- a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queue-batch.test.ts
 +++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queue-batch.test.ts
 @@ -578,3 +578,35 @@ it.each('ended,changed,provider changed,replacement,refused,lost,Pi settling,Pi
@@ -1776,31 +1776,18 @@ index b3852e22a094306aab99bd3d5b0412dc7dc03ea8..6a5d30b4fbd33f17e32f06f12660cbef
 +  expect(submission).not.toHaveProperty('defaultTarget')
 +})
 diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-send-now-target.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-send-now-target.test.ts
-index 085c6af46374dfe5e907648709e9ad3b3652c20d..f1a0c3a57488bda6b960d7c2795c4a401ff45417 100644
+index 16a6a011e513339290774086507603852c9a3c85..fa5c7bc58c6d7aaf7b5de21fc73fda8afe5fc47e 100644
 --- a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-send-now-target.test.ts
 +++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-send-now-target.test.ts
-@@ -7,7 +7,8 @@ import {
- } from './structured-agent-session-queued-message-rig.test-fixture'
- import {
-   HOST_TEST_NOW as NOW,
--  HOST_TEST_SESSION as SESSION
-+  HOST_TEST_SESSION as SESSION,
-+  hostTestOperationId
- } from './structured-agent-session-host-test-data.test-fixture'
- import { eventually } from './structured-agent-session-queued-message-rig-provider.test-fixture'
- import { stageTarget } from './structured-agent-session-staged-target.test-fixture'
-@@ -54,7 +55,8 @@ function runtimeFence(current: QueuedMessageTestRig) {
+@@ -75,12 +75,14 @@ async function restClaudeWithOpenFailure(): Promise<QueuedMessageTestRig> {
+ }
  
- // A non-modelUnavailable open failure on a rested Claude session returns the card for Retry.
  async function returnFailedClaudeSend(
 -  text: string
 +  text: string,
 +  targetSelection?: { agent: 'claude' }
  ): Promise<{ current: QueuedMessageTestRig; id: string }> {
-   const current = await createQueuedMessageTestRig({
-     agent: 'claude',
-@@ -74,7 +76,8 @@ async function returnFailedClaudeSend(
-   vi.spyOn(current.adapter, 'open').mockRejectedValueOnce(new Error('temporary open failure'))
+   const current = await restClaudeWithOpenFailure()
    const { id } = current.send(text, undefined, {
      carried: { model: 'claude-opus-4-8' },
 -    fence: runtimeFence(current)
@@ -1809,7 +1796,7 @@ index 085c6af46374dfe5e907648709e9ad3b3652c20d..f1a0c3a57488bda6b960d7c2795c4a40
    })
    await eventually(async () => expect(await card(current, id)).toMatchObject({ state: 'returned' }))
    return { current, id }
-@@ -263,3 +266,15 @@ it('refuses retrying a returned Codex card after a model switch while a turn is
+@@ -288,3 +290,15 @@ it('refuses retrying a returned Codex card after a model switch while a turn is
    await eventually(() => expect(current.dispatch.mock.calls).toHaveLength(before + 1))
    expect(current.dispatch.mock.calls[before]![0].executionOptions?.model).toBe('gpt-6.3-luna')
  })
@@ -3192,10 +3179,10 @@ index b441970f651148ae432fb754fb7e316a2d611f6f..f4dbcedc593cc5346e2a0273b014d956
      sanitizedUpdates.nativeChatAppearance = normalizeNativeChatAppearanceSettings(
        updates.nativeChatAppearance
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-index bbc895f7ef24ac8c1d0c2b93d28312266cea6c01..8b636f5ae3653b6b8d14f2e9e4154c4b36f2692f 100644
+index 069e0f7fc52cded20790fe4c38c31b8aa3c7eb6c..a104606c1d29282eb93a0d116ec2b8e2ee9ae3de 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -130,9 +130,8 @@ export async function installOnJournal(
+@@ -132,9 +132,8 @@ export async function installOnJournal(
      ...(deps.onUserClosedProvider ? { onUserClosedProvider: deps.onUserClosedProvider } : {}),
      ...(deps.onProviderSwitched ? { onProviderSwitched: deps.onProviderSwitched } : {}),
      ...(deps.onContextCleared ? { onContextCleared: deps.onContextCleared } : {}),
@@ -3208,10 +3195,10 @@ index bbc895f7ef24ac8c1d0c2b93d28312266cea6c01..8b636f5ae3653b6b8d14f2e9e4154c4b
        ? { configuredPermissionMode: deps.configuredPermissionMode }
        : {}),
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index 740238e4ba4b68fc9d446ad9c72cc806277f51ac..a1250a844bc0f2ee24974017092a5cbe91bdc255 100644
+index 4d157f35e2abb12c70b917c03336180f08540bf3..47c2b597dd04f664fe57476c2933d161ec83f729 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-@@ -197,6 +197,7 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
+@@ -206,6 +206,7 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
      | 'onProviderSwitched'
      | 'onContextCleared'
      | 'resolveDefaultTargetSelection'
@@ -5061,10 +5048,10 @@ index 113cca142e03b071fff9f3bab1565fff65d5dfe6..0a36394ec178da53fb088ecb1d59a15c
              wslAvailable={terminal.localWindowsRuntimeCapabilities.wslAvailable}
              wslDistros={terminal.localWindowsRuntimeCapabilities.wslDistros}
 diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
-index f2bc6b31809599aa7b20195a7d6009311cb88870..1ed7c388b58a2d250d215940bf8245e362d35fe6 100644
+index ac393c20acc12017c86ee96c38c622a9224e5fdc..77f01cf2c4cc177022abda80721c158e72dfe66f 100644
 --- a/src/renderer/src/i18n/locales/en.json
 +++ b/src/renderer/src/i18n/locales/en.json
-@@ -2465,6 +2465,16 @@
+@@ -2527,6 +2527,16 @@
        "noDiscordBots": "No bots on Discord yet",
        "noTelegramBots": "No bots on Telegram yet",
        "noLarkBots": "No bots on Feishu / Lark yet",
@@ -5081,7 +5068,7 @@ index f2bc6b31809599aa7b20195a7d6009311cb88870..1ed7c388b58a2d250d215940bf8245e3
        "askAgentSwitch": "Ask before switching a bot’s agent",
        "askAgentSwitchDescription": "Switching agents in Home Chat also changes the bot’s default agent.",
        "queueFollowUps": "Queue follow-ups while a bot works",
-@@ -3492,6 +3502,38 @@
+@@ -3572,6 +3582,38 @@
      "openIn": {
        "labelRequired": "Enter a menu label to save this app.",
        "commandRequired": "Enter a terminal command to save this app."
@@ -5120,7 +5107,7 @@ index f2bc6b31809599aa7b20195a7d6009311cb88870..1ed7c388b58a2d250d215940bf8245e3
      }
    },
    "menu": {
-@@ -31284,7 +31326,8 @@
+@@ -31487,7 +31529,8 @@
        "folderNotOwned": "Couldn't verify this bot's folder.",
        "avatarInvalid": "That picture could not be used. Pick a PNG or JPG image.",
        "avatarTooBusy": "That image has too much detail to send. Try a simpler one.",
@@ -5548,7 +5535,7 @@ index 0000000000000000000000000000000000000000..f652134868b2c4f9c8c0fd9878e403ad
 +  }
 +}
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 6363d461be0f6f7ded90f2d91d8095846c2bd2b9..423131e08476a4e03b59249ac9315cce62bf62bf 100644
+index 91fe53f28c35e305d6f2ab0b79495c72abc7e0a9..adc248aa00201af39a00216d5ea97fd80089f913 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -19,6 +19,8 @@ import {
@@ -5600,7 +5587,7 @@ index 6363d461be0f6f7ded90f2d91d8095846c2bd2b9..423131e08476a4e03b59249ac9315cce
      /** Look around, once changed; absent is on with the defaults. Older hosts drop it. */
      // A malformed value reads as unset rather than losing the whole bot.
      lookAround: BotLookAroundSchema.optional().catch(undefined),
-@@ -306,6 +334,7 @@ export const BotSchema = lazyZodSchema(() =>
+@@ -309,6 +337,7 @@ export const BotSchema = lazyZodSchema(() =>
  
  export type BotAgent = (typeof BOT_AGENTS)[number]
  export type BotMember = z.infer<typeof BotMemberSchema>
@@ -5609,7 +5596,7 @@ index 6363d461be0f6f7ded90f2d91d8095846c2bd2b9..423131e08476a4e03b59249ac9315cce
  export type BotSlackApp = z.infer<typeof BotSlackAppSchema>
  export type BotLinear = z.infer<typeof BotLinearSchema>
 diff --git a/src/shared/bots/bot-wake-connection.test.ts b/src/shared/bots/bot-wake-connection.test.ts
-index 02385ae67eeac739c14170dd0d6e214e375fc7e5..d5b6e7c65c8487c67482a2f71db3de129e8d7865 100644
+index 0bdeee97c8acf7745367688981bd4fc091de610d..26071d1e902bda17e6a0d0cd795e6a3d3d5f26fb 100644
 --- a/src/shared/bots/bot-wake-connection.test.ts
 +++ b/src/shared/bots/bot-wake-connection.test.ts
 @@ -28,6 +28,10 @@ const BOT_FIELD_WAKE_CLASSIFICATION: Record<keyof Bot, 'wake' | 'other'> = {
@@ -5651,7 +5638,7 @@ index 4b11860f71a8cbe10ec5fe00a0385f92b976a97a..7047473be01f436f9b6e94846b72a1c0
          /** The mascot revision visible when its color or outfit was picked. */
          lookAtEpoch: z.uuid().optional(),
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 5e00146fac6ed7a3299042d0ec5e09598d094e12..3cb53c9f7a36d882c3a96eeda59e54e125974b6e 100644
+index ab52a28c5b708c0d15ea41f216de538475937d66..1436d736204be9dd9f7fc8dd16f57e5fa8e634e7 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -13,6 +13,7 @@ import {
@@ -5671,7 +5658,7 @@ index 5e00146fac6ed7a3299042d0ec5e09598d094e12..3cb53c9f7a36d882c3a96eeda59e54e1
    Pick<
      Bot,
      | 'acceptedOffers'
-@@ -248,6 +249,18 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -249,6 +250,18 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (claudeAccountId !== undefined) {
      next.claudeAccountId = claudeAccountId
    }
@@ -6189,10 +6176,10 @@ index 0000000000000000000000000000000000000000..1c24c6b11065e77fd11d3ae705ed22f7
 +  return `${entry.agent}:${entry.model}${tail}`
 +}
 diff --git a/src/shared/settings/global-settings-base.ts b/src/shared/settings/global-settings-base.ts
-index 228b30f260d67b25cb8441957b21306e02175c4d..f44eae3c2582f6b2fef6b57966ac2e9ced2f9cd5 100644
+index 2b869367e41a1326440f45f739b5317de028ef94..2dd2e74c9a417862d5a4217706c15910311ae759 100644
 --- a/src/shared/settings/global-settings-base.ts
 +++ b/src/shared/settings/global-settings-base.ts
-@@ -158,6 +158,12 @@ export type GlobalSettingsBase = AntigravityChatAuthSettings &
+@@ -168,6 +168,12 @@ export type GlobalSettingsBase = AntigravityChatAuthSettings &
      showThreadsSection?: boolean
      /** New profiles wait for the first upgrade before showing the sidebar shortcut. */
      sidebarSectionsIntro?: SidebarSectionsIntro
@@ -6206,7 +6193,7 @@ index 228b30f260d67b25cb8441957b21306e02175c4d..f44eae3c2582f6b2fef6b57966ac2e9c
      pausedAccounts?: PausedAccounts
      /** Why: a Claude rate-limit reset spends a saved reset grant on the live account; applies only when one kind fits. */
 diff --git a/src/shared/settings/host-owned-settings.ts b/src/shared/settings/host-owned-settings.ts
-index ec27161a85cff3712696b2024d83f9fcb19891c7..d4d209c4363768138121b26ebbd649696ad953d3 100644
+index 20d9c224bb43b22c31093565ddb3ad82a7696cd4..aa340639d0f82d0de2bd198331ee9eac9714dfab 100644
 --- a/src/shared/settings/host-owned-settings.ts
 +++ b/src/shared/settings/host-owned-settings.ts
 @@ -13,6 +13,7 @@ import {
@@ -6215,9 +6202,9 @@ index ec27161a85cff3712696b2024d83f9fcb19891c7..d4d209c4363768138121b26ebbd64969
  import { PausedAccountsSchema } from './paused-accounts'
 +import { SHARED_FALLBACK_SETTINGS } from './shared-fallback-agents'
  import { DEFAULT_NATIVE_CHAT_IDLE_STOP_MINUTES } from '../native-chat/settings/native-chat-idle-stop'
+ import * as promptSuggestionsHost from '../native-chat/prompt-suggestions/prompt-suggestion-predictor-schema'
  import { NESTED_WORKER_MAX_DEPTH_DEFAULT } from '../orchestration/workers/nested-worker-depth'
- import {
-@@ -152,6 +153,7 @@ const HostOwnedSettingsSchema = z.object({
+@@ -153,6 +154,7 @@ const HostOwnedSettingsSchema = z.object({
    nativeChatAutoName: z.boolean(),
    antigravityChatNaming: z.boolean(),
    nativeChatAutoContinueAfterUsageLimit: z.boolean(),
@@ -6225,7 +6212,7 @@ index ec27161a85cff3712696b2024d83f9fcb19891c7..d4d209c4363768138121b26ebbd64969
    nativeChatIdleStopMinutes: z.number().min(0),
    nativeChatIdleCompaction: z.boolean(),
    nativeChatBackgroundCompaction: z.boolean(),
-@@ -200,6 +202,7 @@ const HOST_OWNED_SETTING_FALLBACKS: HostOwnedSettings = {
+@@ -202,6 +204,7 @@ const HOST_OWNED_SETTING_FALLBACKS: HostOwnedSettings = {
    nativeChatAutoName: true,
    antigravityChatNaming: false,
    nativeChatAutoContinueAfterUsageLimit: true,
@@ -6233,7 +6220,7 @@ index ec27161a85cff3712696b2024d83f9fcb19891c7..d4d209c4363768138121b26ebbd64969
    nativeChatIdleStopMinutes: DEFAULT_NATIVE_CHAT_IDLE_STOP_MINUTES,
    nativeChatIdleCompaction: true,
    nativeChatBackgroundCompaction: false,
-@@ -237,17 +240,7 @@ export type ReportedHostOwnedSettings = Omit<HostOwnedSettings, WithholdableHost
+@@ -240,17 +243,7 @@ export type ReportedHostOwnedSettings = Omit<HostOwnedSettings, WithholdableHost
      hostSettingWrites: HostWriteKey[]
    }
  
