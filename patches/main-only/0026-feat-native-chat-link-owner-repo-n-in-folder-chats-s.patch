@@ -1,0 +1,511 @@
+From 948a85721c5057d3e618c89af1c7f29bcc64a19f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Mon, 21 Dec 2026 09:52:32 +0000
+Subject: [PATCH] feat(native-chat): link owner/repo#n in folder chats for
+ projects you can reach
+
+A bot chats in a folder workspace, which knows no project and no host, so
+GitHub and GitLab references a bot wrote stayed plain text. In such a chat,
+owner/repo#12 (and group/project!12) now links when the project is one the
+signed-in gh or glab account owns, collaborates on or reaches through an
+organization or group: to github.com or gitlab.com, whichever has it. Any
+other reference, and a bare #12, stays text, since its host or project
+would be a guess. The list is read from `gh api user/repos` and `glab api
+projects?membership=true`, kept for 15 minutes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../backend-integration-ipc-registration.ts   |  1 +
+ .../github/client/fetch/accessible-repos.ts   | 76 +++++++++++++++++++
+ .../source-control/github-account-handlers.ts |  2 +
+ .../lazy-github-secondary-handlers.ts         |  1 +
+ .../gh-bridge-mutations-and-projects.ts       |  2 +
+ src/preload/api/github/github-account-api.ts  |  3 +
+ .../native-chat-link-peek-context.tsx         |  6 ++
+ .../NativeChatReferencePills.fixture.tsx      | 14 +++-
+ ...iveChatMarkdown.folder-references.test.tsx | 44 +++++++++++
+ .../native-chat-markdown-bare-references.ts   | 10 ++-
+ .../markdown/use-accessible-repo-forges.ts    | 48 ++++++++++++
+ .../backend-integration-ipc-channels.ts       |  1 +
+ .../references/bare-forge-references.ts       | 32 +++++++-
+ 13 files changed, 231 insertions(+), 9 deletions(-)
+ create mode 100644 src/main/github/client/fetch/accessible-repos.ts
+ create mode 100644 src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx
+ create mode 100644 src/renderer/src/components/native-chat/markdown/use-accessible-repo-forges.ts
+
+diff --git a/src/main/backend/backend-integration-ipc-registration.ts b/src/main/backend/backend-integration-ipc-registration.ts
+index 2c945ca0cc088dc7487a0f189f3192abc8cb44c0..962a854627759cd5622655f0bc59143ce26d6fe6 100644
+--- a/src/main/backend/backend-integration-ipc-registration.ts
++++ b/src/main/backend/backend-integration-ipc-registration.ts
+@@ -81,6 +81,7 @@ const GITHUB_ISSUE_MUTATION_CHANNELS = [
+ 
+ const GITHUB_ACCOUNT_CHANNELS = [
+   'gh:viewer',
++  'gh:accessibleRepos',
+   'gh:checkOrcaStarred',
+   'gh:starOrca',
+   'gh:rateLimit',
+diff --git a/src/main/github/client/fetch/accessible-repos.ts b/src/main/github/client/fetch/accessible-repos.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8413cf7852fb410bdf27018bc1e5d1b8de029160
+--- /dev/null
++++ b/src/main/github/client/fetch/accessible-repos.ts
+@@ -0,0 +1,76 @@
++import type { AccessibleRepos } from '../../../../shared/native-chat/references/bare-forge-references'
++import { ghExecFileAsync } from '../../../git/command-runner/hosted-cli/gh-exec-file'
++import { glabExecFileAsync } from '../../../git/command-runner/hosted-cli/glab-exec-file'
++import { acquire, release } from '../../execution/github-operation-slots'
++import {
++  acquire as acquireGlab,
++  release as releaseGlab
++} from '../../../gitlab/requests/glab-request-admission'
++
++const TTL_MS = 15 * 60_000
++let cached: { at: number; request: Promise<AccessibleRepos> } | null = null
++
++async function readLines(read: () => Promise<{ stdout: string }>): Promise<string[]> {
++  try {
++    const { stdout } = await read()
++    return stdout
++      .split('\n')
++      .map((line) => line.trim())
++      .filter(Boolean)
++  } catch {
++    return []
++  }
++}
++
++async function githubRepos(): Promise<string[]> {
++  await acquire()
++  try {
++    return await readLines(() =>
++      ghExecFileAsync(
++        [
++          'api',
++          '--paginate',
++          'user/repos?affiliation=owner,collaborator,organization_member&per_page=100',
++          '--jq',
++          '.[].full_name'
++        ],
++        { encoding: 'utf-8' }
++      )
++    )
++  } finally {
++    release()
++  }
++}
++
++async function gitlabProjects(): Promise<string[]> {
++  await acquireGlab()
++  try {
++    const pages = await readLines(() =>
++      glabExecFileAsync(['api', '--paginate', 'projects?membership=true&simple=true&per_page=100'])
++    )
++    // `--paginate` prints one JSON array per page.
++    return pages.join('').match(/(?<="path_with_namespace":")[^"]+/g) ?? []
++  } finally {
++    releaseGlab()
++  }
++}
++
++/** The github.com and gitlab.com projects the signed-in `gh` and `glab` accounts own, collaborate on
++ *  or reach through an organization or group. Read again after 15 minutes. */
++export function listAccessibleRepos(): Promise<AccessibleRepos> {
++  if (cached && Date.now() - cached.at < TTL_MS) {
++    return cached.request
++  }
++  const request = Promise.all([githubRepos(), gitlabProjects()]).then(([github, gitlab]) => ({
++    github,
++    gitlab
++  }))
++  cached = { at: Date.now(), request }
++  void request.then(({ github, gitlab }) => {
++    // A failed read is asked again after a minute, not after the whole TTL.
++    if (cached?.request === request && github.length + gitlab.length === 0) {
++      cached.at = Date.now() - TTL_MS + 60_000
++    }
++  })
++  return request
++}
+diff --git a/src/main/ipc/source-control/github-account-handlers.ts b/src/main/ipc/source-control/github-account-handlers.ts
+index 1de59b35ef55a474cdf566637a7bb95eacc546cd..bf41f598749ea01be6993c429e9941845e8f5d6c 100644
+--- a/src/main/ipc/source-control/github-account-handlers.ts
++++ b/src/main/ipc/source-control/github-account-handlers.ts
+@@ -4,6 +4,7 @@ import { resolveGhAccountRequiredHost } from '../../github/accounts/account-bind
+ import { diagnoseGhAuth } from '../../github/accounts/auth-diagnose'
+ import { checkOrcaStarred, starOrca } from '../../github/client/fetch/orca-star'
+ import { getAuthenticatedViewer } from '../../github/client/fetch/authenticated-viewer'
++import { listAccessibleRepos } from '../../github/client/fetch/accessible-repos'
+ import {
+   listGhAccountBindingInventory,
+   validateGhAccountBinding
+@@ -16,6 +17,7 @@ import { assertRegisteredGitHubRepo, getGitHubLocalGitOptionArgs } from './githu
+ 
+ export function registerGitHubAccountHandlers(store: Store, ipc: IpcHandleRegistrar): void {
+   ipc.handle('gh:viewer', () => getAuthenticatedViewer())
++  ipc.handle('gh:accessibleRepos', () => listAccessibleRepos())
+   ipc.handle('gh:checkOrcaStarred', () => checkOrcaStarred())
+   ipc.handle('gh:starOrca', async (_event, source: unknown) => {
+     const sourceParse = appStarSourceSchema.safeParse(source)
+diff --git a/src/main/ipc/source-control/lazy-github-secondary-handlers.ts b/src/main/ipc/source-control/lazy-github-secondary-handlers.ts
+index 9a2dad4465f2fa6de31bb09375d424f4d66e19b8..15101e030406a86206eca6c4c2641a76efb60ab6 100644
+--- a/src/main/ipc/source-control/lazy-github-secondary-handlers.ts
++++ b/src/main/ipc/source-control/lazy-github-secondary-handlers.ts
+@@ -48,6 +48,7 @@ const GITHUB_ISSUE_MUTATION_CHANNELS = [
+ 
+ const GITHUB_ACCOUNT_CHANNELS = [
+   'gh:viewer',
++  'gh:accessibleRepos',
+   'gh:checkOrcaStarred',
+   'gh:starOrca',
+   'gh:rateLimit',
+diff --git a/src/preload/api/github/gh-bridge-mutations-and-projects.ts b/src/preload/api/github/gh-bridge-mutations-and-projects.ts
+index c2d1aedd83da64d151d179286760e00369d8fc0c..ea3b06135b53d9b37bb2dc04042bac1173f40f8a 100644
+--- a/src/preload/api/github/gh-bridge-mutations-and-projects.ts
++++ b/src/preload/api/github/gh-bridge-mutations-and-projects.ts
+@@ -7,6 +7,7 @@ import type { GitHubRepositoryIdentity as GitHubOwnerRepo } from '../../../share
+ import type { GitHubLabelListItem } from '../../../shared/github/work-items/label-colors'
+ import type { GitHubPRReviewEvent } from '../../../shared/github/pull-requests/pr-review-submission'
+ import type { GetRateLimitResult } from '../../../shared/github/api/rate-limit-types'
++import type { AccessibleRepos } from '../../../shared/native-chat/references/bare-forge-references'
+ import type {
+   GhAccountBindingInventory,
+   GhAccountBindingValidationResult,
+@@ -178,6 +179,7 @@ export const ghMutationsAndProjectsApi = {
+     return subscribeToIpc('gh:workItemMutated', listener)
+   },
+   checkOrcaStarred: (): Promise<boolean | null> => ipcRenderer.invoke('gh:checkOrcaStarred'),
++  accessibleRepos: (): Promise<AccessibleRepos> => ipcRenderer.invoke('gh:accessibleRepos'),
+   starOrca: (source: AppStarSource): Promise<boolean> => ipcRenderer.invoke('gh:starOrca', source),
+   rateLimit: (args?: { force?: boolean }): Promise<GetRateLimitResult> =>
+     ipcRenderer.invoke('gh:rateLimit', args),
+diff --git a/src/preload/api/github/github-account-api.ts b/src/preload/api/github/github-account-api.ts
+index 04f843c0c2f7ab775b4f86f90c894f4cd559f1e5..96b7207ee3e71edbbe0f622650d7892a2bdb6546 100644
+--- a/src/preload/api/github/github-account-api.ts
++++ b/src/preload/api/github/github-account-api.ts
+@@ -2,8 +2,11 @@ import type {
+   GhAccountBindingInventory,
+   GhAccountBindingValidationResult
+ } from '../../../shared/github/accounts/auth-types'
++import type { AccessibleRepos } from '../../../shared/native-chat/references/bare-forge-references'
+ 
+ export type GithubAccountApi = {
++  /** Absent on clients that can't read the signed-in accounts' projects. */
++  accessibleRepos?: () => Promise<AccessibleRepos>
+   listBindableAccounts: (args: {
+     repoPath: string
+     repoId?: string
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
+index 5de9f0b0ee9199535008a73cea51c887fd951fb2..ce64d7e913e1a79eeb55ebe7bb19e6b4d48f28e7 100644
+--- a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
+@@ -9,6 +9,7 @@ import {
+   type NativeChatGitHubRepo
+ } from './native-chat-github-repo'
+ import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
++import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
+ import {
+   authorityKey,
+   type HostAuthorityKey
+@@ -21,6 +22,8 @@ export type NativeChatLinkPeek = {
+   githubRoutingAuthorityKey: HostAuthorityKey | null
+   /** The gitlab.com project the chat's workspace is a checkout of. */
+   gitlabProjectPath?: string | null
++  /** A chat in a folder, such as a bot's, which has no project for its references. */
++  isFolderChat?: boolean
+   /** Null while web link previews are turned off. */
+   webPreviews: { runtimeEnvironmentId: string | null } | null
+ }
+@@ -48,6 +51,7 @@ export function NativeChatLinkPeekProvider({
+   const repo = useNativeChatRepo(fileLinkContext?.worktreeId, hostId)
+   const githubRepo = useNativeChatGitHubRepo(repo, isVisible)
+   const gitlabProjectPath = gitLabProjectPathOf(repo)
++  const isFolderChat = parseWorkspaceKey(fileLinkContext?.worktreeId ?? '')?.type === 'folder'
+   const webPreviewsEnabled = useAppStoreKey(
+     'settings',
+     (settings) => settings?.nativeChatLinkPreviews !== false
+@@ -64,12 +68,14 @@ export function NativeChatLinkPeekProvider({
+       githubRepo,
+       githubRoutingAuthorityKey,
+       gitlabProjectPath,
++      isFolderChat,
+       webPreviews: webPreviewsEnabled ? { runtimeEnvironmentId } : null
+     }),
+     [
+       githubRepo,
+       githubRoutingAuthorityKey,
+       gitlabProjectPath,
++      isFolderChat,
+       runtimeEnvironmentId,
+       webPreviewsEnabled
+     ]
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+index bbdb860e3f9e1ba90029b15f5511f4c8d00506f6..c9922bcccd189d85947ef06d4f14f5cc51841644 100644
+--- a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+@@ -4,7 +4,10 @@ import { githubRepoIdentityKey } from '../../../../../../shared/github/repositor
+ import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
+ import type { Repo } from '../../../../../../shared/repository/repo-types'
+ import { NativeChatMarkdown } from '../../markdown/NativeChatMarkdown'
+-import { NativeChatLinkPeekContext } from '../previews/native-chat-link-peek-context'
++import {
++  NativeChatLinkPeekContext,
++  type NativeChatLinkPeek
++} from '../previews/native-chat-link-peek-context'
+ 
+ const repo = (id: string, remoteUrl: string): Repo => ({
+   id,
+@@ -68,12 +71,16 @@ const LAYOUT = `The new demo data (!2) is merged and live, and [the faster check
+ | Share | ${gh(2)} |
+ | Cart | ${gl(6, 'issues')} |`
+ 
++// A bot's folder chat: `owner/repo#12` is a pill only for a project the owner's accounts reach.
++const FOLDER_CHAT = `The share fix is ready as acme/app#1, after Acme/App#2 and acme/web/shop!2. Someone else's other/lib#5 and a bare #3 stay text.`
++
+ function seed(): void {
+   const key = repoSlugCacheKey(GITHUB)
+   if (key) {
+     rememberRepoSlug(key, githubRepoIdentityKey({ owner: 'acme', repo: 'app' }))
+   }
+   const shared = { labels: [], updatedAt: new Date().toISOString(), author: 'sam-dev' }
++  window.api.gh.accessibleRepos = async () => ({ github: ['acme/app'], gitlab: ['acme/web/shop'] })
+   window.api.gh.workItemByOwnerRepo = async ({ number, owner, repo: name }) => {
+     const item = GITHUB_ITEMS[number]
+     return item
+@@ -123,13 +130,13 @@ const PEEK = {
+   webPreviews: null
+ } as const
+ 
+-const reply = (content: string, width = 760) =>
++const reply = (content: string, width = 760, peek: NativeChatLinkPeek = PEEK) =>
+   defineFixture({
+     width,
+     store: { repos: [GITHUB, GITLAB] },
+     setup: seed,
+     render: () => (
+-      <NativeChatLinkPeekContext.Provider value={PEEK}>
++      <NativeChatLinkPeekContext.Provider value={peek}>
+         <div className="native-chat-appearance p-5 text-sm leading-relaxed text-chat-foreground">
+           <NativeChatMarkdown content={content} variant="document" />
+         </div>
+@@ -143,3 +150,4 @@ const reply = (content: string, width = 760) =>
+ export const states = reply(STATES)
+ export const layout = reply(LAYOUT)
+ export const narrow = reply(LAYOUT, 320)
++export const folderChat = reply(FOLDER_CHAT, 760, { ...PEEK, isFolderChat: true })
+diff --git a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e4d4616f88e81dc4cc2e29f38711ddee197278f
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx
+@@ -0,0 +1,44 @@
++// @vitest-environment happy-dom
++import { cleanup, render, waitFor } from '@testing-library/react'
++import { afterEach, beforeEach, expect, it } from 'vitest'
++import { NativeChatLinkPeekProvider } from '../links/previews/native-chat-link-peek-context'
++import { NativeChatMarkdown } from './NativeChatMarkdown'
++
++const originalApi: unknown = window.api
++
++beforeEach(() => {
++  Reflect.set(window, 'api', {
++    gh: {
++      accessibleRepos: async () => ({
++        github: ['Azoreon/AZOREON_FINAL'],
++        gitlab: ['pjchmura/med-tracker']
++      })
++    }
++  })
++})
++
++afterEach(() => {
++  cleanup()
++  Reflect.set(window, 'api', originalApi)
++})
++
++// A bot chats in a folder, which knows no host: only projects the owner's accounts reach are linked.
++it('links owner/repo#n in a folder chat only for a project the owner can reach', async () => {
++  const { container } = render(
++    <NativeChatLinkPeekProvider
++      fileLinkContext={{ worktreeId: 'folder:bot-home', runtimeEnvironmentId: null }}
++    >
++      <NativeChatMarkdown
++        content="Ready as azoreon/azoreon_final#3927 and pjchmura/med-tracker!40, not acme/app#7 or #3758."
++        variant="document"
++      />
++    </NativeChatLinkPeekProvider>
++  )
++  await waitFor(() =>
++    expect(Array.from(container.querySelectorAll('a'), (a) => a.getAttribute('href'))).toEqual([
++      'https://github.com/azoreon/azoreon_final/issues/3927',
++      'https://gitlab.com/pjchmura/med-tracker/-/merge_requests/40'
++    ])
++  )
++  expect(container.textContent).toContain('not acme/app#7 or #3758.')
++})
+diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
+index 0867c91a7d5676f2e854c0d0b1f4faa70b93ea41..13cb502c8a1bccc09eceb3f943c38ae0645524f2 100644
+--- a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
++++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
+@@ -5,6 +5,7 @@ import {
+   mentionedForgeAddresses
+ } from '../../../../../shared/native-chat/references/bare-forge-references'
+ import { NativeChatLinkPeekContext } from '../links/previews/native-chat-link-peek-context'
++import { useAccessibleRepoForges } from './use-accessible-repo-forges'
+ 
+ /** On links the writer made, so one Orca makes of a bare `#12` can be told apart. */
+ const WRITTEN_LINK_PROPERTY = 'dataWrittenLink'
+@@ -35,8 +36,9 @@ export function useBareForgeReferences(
+   variant: 'compact' | 'document' | undefined,
+   isGrowing: boolean
+ ): CommentMarkdownExtension {
+-  const { gitlabProjectPath = null } = useContext(NativeChatLinkPeekContext)
++  const { gitlabProjectPath = null, isFolderChat = false } = useContext(NativeChatLinkPeekContext)
+   const isDocument = variant === 'document'
++  const accessible = useAccessibleRepoForges(isDocument && isFolderChat)
+   const mentions = useMemo(
+     () => (isDocument && !isGrowing ? JSON.stringify([...mentionedForgeAddresses(content)]) : '[]'),
+     [content, isDocument, isGrowing]
+@@ -46,8 +48,8 @@ export function useBareForgeReferences(
+       return extension
+     }
+     const entries: [string, string][] = JSON.parse(mentions)
+-    const targets = { mentioned: new Map(entries), gitlabProjectPath }
+-    const isCertain = entries.length > 0 || gitlabProjectPath !== null
++    const targets = { mentioned: new Map(entries), gitlabProjectPath, accessible }
++    const isCertain = entries.length > 0 || gitlabProjectPath !== null || accessible.size > 0
+     return {
+       ...extension,
+       sanitizeAttributes: {
+@@ -60,5 +62,5 @@ export function useBareForgeReferences(
+         ...(isCertain ? [() => (tree: MarkdownNode) => linkBareForgeReferences(tree, targets)] : [])
+       ]
+     }
+-  }, [extension, gitlabProjectPath, isDocument, mentions])
++  }, [accessible, extension, gitlabProjectPath, isDocument, mentions])
+ }
+diff --git a/src/renderer/src/components/native-chat/markdown/use-accessible-repo-forges.ts b/src/renderer/src/components/native-chat/markdown/use-accessible-repo-forges.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e18cd403b51c75799ff08ea1cc849a3c590815c7
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/markdown/use-accessible-repo-forges.ts
+@@ -0,0 +1,48 @@
++import { useEffect, useState } from 'react'
++import {
++  accessibleRepoForges,
++  type AccessibleRepos
++} from '../../../../../shared/native-chat/references/bare-forge-references'
++
++const TTL_MS = 15 * 60_000
++const NONE: ReadonlyMap<string, 'github' | 'gitlab'> = new Map()
++let cached: { at: number; request: Promise<ReadonlyMap<string, 'github' | 'gitlab'>> } | null = null
++// The last answer, so a message mounted later starts with it instead of changing once it arrives.
++let latest = NONE
++
++function readAccessibleRepoForges(): Promise<ReadonlyMap<string, 'github' | 'gitlab'>> {
++  if (cached && Date.now() - cached.at < TTL_MS) {
++    return cached.request
++  }
++  // A client without this call, such as the web one, links none.
++  const read: (() => Promise<AccessibleRepos>) | undefined = window.api.gh.accessibleRepos
++  const request = read ? read().then(accessibleRepoForges, () => latest) : Promise.resolve(NONE)
++  void request.then((forges) => {
++    latest = forges
++  })
++  cached = { at: Date.now(), request }
++  return request
++}
++
++/** The forge of each `owner/repo` this computer's `gh` and `glab` accounts can reach, by lowercase
++ *  path; empty until read, and while `enabled` is off. */
++export function useAccessibleRepoForges(
++  enabled: boolean
++): ReadonlyMap<string, 'github' | 'gitlab'> {
++  const [forges, setForges] = useState(() => latest)
++  useEffect(() => {
++    if (!enabled) {
++      return
++    }
++    let cancelled = false
++    void readAccessibleRepoForges().then((next) => {
++      if (!cancelled) {
++        setForges(next)
++      }
++    })
++    return () => {
++      cancelled = true
++    }
++  }, [enabled])
++  return enabled ? forges : NONE
++}
+diff --git a/src/shared/backend/backend-integration-ipc-channels.ts b/src/shared/backend/backend-integration-ipc-channels.ts
+index 5b31fdd4038d3069c53725a14a623d7a60b8d6bf..5769b5ad80b6bb7fb48507ef072b99069931c8f9 100644
+--- a/src/shared/backend/backend-integration-ipc-channels.ts
++++ b/src/shared/backend/backend-integration-ipc-channels.ts
+@@ -54,6 +54,7 @@ export const BACKEND_INTEGRATION_IPC_INVOKE_CHANNELS = [
+   'gh:listLabels',
+   'gh:listAssignableUsers',
+   'gh:viewer',
++  'gh:accessibleRepos',
+   'gh:checkOrcaStarred',
+   'gh:starOrca',
+   'gh:rateLimit',
+diff --git a/src/shared/native-chat/references/bare-forge-references.ts b/src/shared/native-chat/references/bare-forge-references.ts
+index 2deb299055f838c8a52d0db94b47a4dca4cfee6d..853535a8b518e6b861a93c68deacfa0b0fd65c14 100644
+--- a/src/shared/native-chat/references/bare-forge-references.ts
++++ b/src/shared/native-chat/references/bare-forge-references.ts
+@@ -16,6 +16,30 @@ export type BareForgeTargets = {
+   mentioned: ReadonlyMap<string, string>
+   /** The chat's own gitlab.com project. */
+   gitlabProjectPath: string | null
++  /** In a chat with no project, as a bot's: the forge of each `owner/repo` its owner can reach. */
++  accessible?: ReadonlyMap<string, 'github' | 'gitlab'>
++}
++
++/** The github.com and gitlab.com projects the owner's accounts can reach, as `owner/repo`. */
++export type AccessibleRepos = { github: readonly string[]; gitlab: readonly string[] }
++
++/** By lowercase path; a path on both forges is left out, as it could mean either. */
++export function accessibleRepoForges({
++  github,
++  gitlab
++}: AccessibleRepos): Map<string, 'github' | 'gitlab'> {
++  const onGitLab = new Set(gitlab.map((path) => path.toLowerCase()))
++  const forges = new Map<string, 'github' | 'gitlab'>()
++  for (const path of github) {
++    const key = path.toLowerCase()
++    if (!onGitLab.delete(key)) {
++      forges.set(key, 'github')
++    }
++  }
++  for (const key of onGitLab) {
++    forges.set(key, 'gitlab')
++  }
++  return forges
+ }
+ 
+ const ADDRESS = /https?:\/\/[^\s<>()[\]"'`|]+/g
+@@ -83,14 +107,18 @@ function gitLabAddress(path: string, sign: string, number: string): string {
+ 
+ function addressOf(
+   [, path, sign, number]: RegExpMatchArray,
+-  { mentioned, gitlabProjectPath }: BareForgeTargets
++  { mentioned, gitlabProjectPath, accessible }: BareForgeTargets
+ ): string | null {
+   if (!sign || !number) {
+     return null
+   }
+   if (path) {
+     // Beside a GitLab project, a full project path means GitLab too.
+-    return gitlabProjectPath ? gitLabAddress(path, sign, number) : null
++    const forge = gitlabProjectPath ? 'gitlab' : accessible?.get(path.toLowerCase())
++    if (forge === 'gitlab') {
++      return gitLabAddress(path, sign, number)
++    }
++    return forge === 'github' && sign === '#' ? `https://github.com/${path}/issues/${number}` : null
+   }
+   return (
+     mentioned.get(`${sign}${number}`) ??
+-- 
+2.43.0
+

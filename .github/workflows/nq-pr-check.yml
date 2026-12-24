@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           # Upstream main already carries the patches in patches/upstream-merged; the release still needs them.
           mapfile -t main_patches < <(.nq/scripts/nq-main-patches.sh "$PWD/.nq/patches")
-          mac_patches=("$PWD"/.nq/patches/mac/*.patch)
+          mapfile -t main_mac_patches < <(.nq/scripts/nq-main-patches.sh "$PWD/.nq/patches/mac")
           tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
           failed=0
           for ref in main "refs/tags/$tag"; do
@@ -88,8 +88,13 @@ jobs:
             cat ../report.txt
             if [ "$rc" = 0 ]; then
               echo "All patches apply on upstream ${ref#refs/tags/} ($(git rev-parse --short FETCH_HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
-              if ! git -c user.name=nq-check -c user.email=nq-check@users.noreply.github.com am -q --3way "${mac_patches[@]}"; then
-                git am --abort || true
+              rc=0
+              if [ "$ref" = main ]; then
+                ../.nq/scripts/nq-apply-patches.sh "${main_mac_patches[@]}" || rc=$?
+              else
+                ../.nq/scripts/nq-apply-series.sh ../.nq/patches/mac || rc=$?
+              fi
+              if [ "$rc" != 0 ]; then
                 if [ "$ref" = main ]; then
                   echo "::warning::patches/mac/ does not apply on upstream main; the next Mac app will need a rebase"
                 else
