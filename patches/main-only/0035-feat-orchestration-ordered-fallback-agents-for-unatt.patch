@@ -1,4 +1,4 @@
-From 56a0fc65c0965efa8dd0fe856acc2ec47f2dd1ef Mon Sep 17 00:00:00 2001
+From 67a0f416601e4f43cec7f264c27612dfdca7ae31 Mon Sep 17 00:00:00 2001
 From: rimusz <rimusz@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 11:15:16 +0000
 Subject: [PATCH] feat(orchestration): ordered fallback agents for unattended
@@ -27,6 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../start/worker-agent-fallback-move.ts       | 298 +++++++++++
  .../worker/start/worker-start-input.ts        |   3 +
  .../runtime-worktree-lineage-operations.ts    |   9 +
+ .../agents/behavior/fallback-agents-copy.ts   |  16 +-
  .../orchestration-runtime-capabilities.ts     |   8 +
  .../workers/worker-agent-fallback.test.ts     | 145 +++++
  .../workers/worker-agent-fallback.ts          | 167 ++++++
@@ -34,7 +35,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../orchestration-worker-start-params.ts      |  15 +
  src/shared/settings/fallback-agent-entries.ts |  38 +-
  .../settings/fallback-agent-entry-spec.ts     |   5 +-
- 25 files changed, 1861 insertions(+), 174 deletions(-)
+ 26 files changed, 1869 insertions(+), 182 deletions(-)
  create mode 100644 src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts
  create mode 100644 src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
@@ -134,7 +135,7 @@ index 0000000000000000000000000000000000000000..9e46a91414120bfdeae72fdba1f02b24
 +  })
 +})
 diff --git a/src/cli/orchestration/workers/worker-launch-handler.ts b/src/cli/orchestration/workers/worker-launch-handler.ts
-index 7011929e0b2ea2396c0ddd04c5d1079fc8ab99f9..a29f81a8a364daaf0d35d69f255f18ab8b8b2e88 100644
+index ef31720f2b1ce64294110ed47ee39cb3ab5d4932..8208844fb32c277ee75fcd3373966be2137ef6a8 100644
 --- a/src/cli/orchestration/workers/worker-launch-handler.ts
 +++ b/src/cli/orchestration/workers/worker-launch-handler.ts
 @@ -3,13 +3,22 @@ import { printResult } from '../../output/command-result-output'
@@ -175,7 +176,7 @@ index 7011929e0b2ea2396c0ddd04c5d1079fc8ab99f9..a29f81a8a364daaf0d35d69f255f18ab
        effort,
 +      ...fallbackAgents,
        terminal,
-       retryOf: getOptionalStringFlag(flags, 'retry-of'),
+       retryOf: getPresentNonBlankStringFlag(flags, 'retry-of'),
        timeoutMs: getOptionalPositiveIntegerValueFlag(flags, 'timeout-ms'),
 @@ -165,6 +176,50 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
    }
@@ -229,10 +230,10 @@ index 7011929e0b2ea2396c0ddd04c5d1079fc8ab99f9..a29f81a8a364daaf0d35d69f255f18ab
  function startsInNewWorkspace(flags: Map<string, string | boolean>): boolean {
    const worktree = getOptionalStringFlag(flags, 'worktree')
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index ed92ec4fdde48930593c73cc594ae834fc901a39..1a507510b08b77ec17d63bba59e2b1eb454a02cc 100644
+index b1fe45e92ed6e2ccdc8f897b7cd4af3ad8833608..fd786a75f8a8299d69553636cc188b58fb76e933 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -5407,6 +5407,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
+@@ -5428,6 +5428,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
    "changes; the same start against an unchanged failure (an unreachable host)",
    "fails the same way, so report it instead.",
    "",
@@ -252,7 +253,7 @@ index ed92ec4fdde48930593c73cc594ae834fc901a39..1a507510b08b77ec17d63bba59e2b1eb
    "stopped; check `worker-show` before acting again.",
    "",
 diff --git a/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md b/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
-index 08bc1b2b8b7a292d9c28bea346d49518a4db5223..1aa231cd002f4f7b80944a4a0663a24751dea6d6 100644
+index 184c982b8cace076c3889fcb78fc1e0c1e4a6166..f9bc22dcc38d67632943f16c97f9922e52685ba6 100644
 --- a/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
 +++ b/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
 @@ -20,6 +20,18 @@ the user named earlier. A retry or a fresh start here carries
@@ -275,19 +276,19 @@ index 08bc1b2b8b7a292d9c28bea346d49518a4db5223..1aa231cd002f4f7b80944a4a0663a247
  stopped; check `worker-show` before acting again.
  
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 3ef7f0f7e93ffb2614f592d439d0a544f75ddb2e..8068b2abf0fdffe98be59d6d1bb531cc6e42018b 100644
+index 41762c173e9991c54b838e4ab7bfe6d299f83863..0ea00eb353ae8804b9f62a49586b3882916279af 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
-@@ -6,7 +6,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
-     path: ['orchestration', 'worker-start'],
-     summary: 'Start one supervised worker on the Run home or a connected Orca server',
+@@ -10,7 +10,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+       summary: 'Start a supervised worker locally or on a connected Orca server'
+     },
      usage:
 -      'orca orchestration worker-start (--task <task_id> | --spec <text> | --spec-file <path|->) [--keep-open] [--on <saved-environment>] [--worktree <current|selector|new-child|new-top-level>] (--agent <agent> | --terminal <handle>) [--task-title <text>] [--deps <json_array>] [--parent <task_id>] [--model <id>] [--effort <level>] [--name <name>] [--repo <selector>] [--base-branch <ref>] [--display-name <text>] [--comment <text>] [--setup <run|skip|inherit>] [--retry-of <dispatch_id>] [--timeout-ms <n>] [--run <run_id>] [--from <handle>] [--retry-request <id>] [--item <n>] [--for <message_id>] [--json]',
 +      'orca orchestration worker-start (--task <task_id> | --spec <text> | --spec-file <path|->) [--keep-open] [--on <saved-environment>] [--worktree <current|selector|new-child|new-top-level>] (--agent <agent> | --terminal <handle>) [--task-title <text>] [--deps <json_array>] [--parent <task_id>] [--model <id>] [--effort <level>] [--fallback-agent <agent[:model[@effort]][,…]>] [--name <name>] [--repo <selector>] [--base-branch <ref>] [--display-name <text>] [--comment <text>] [--setup <run|skip|inherit>] [--retry-of <dispatch_id>] [--timeout-ms <n>] [--run <run_id>] [--from <handle>] [--retry-request <id>] [--item <n>] [--for <message_id>] [--json]',
      allowedFlags: [
        ...GLOBAL_FLAGS,
        'task',
-@@ -27,6 +27,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+@@ -31,6 +31,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
        'agent',
        'model',
        'effort',
@@ -295,7 +296,7 @@ index 3ef7f0f7e93ffb2614f592d439d0a544f75ddb2e..8068b2abf0fdffe98be59d6d1bb531cc
        'terminal',
        'retry-of',
        'timeout-ms',
-@@ -36,6 +37,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+@@ -40,6 +41,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
        'item',
        'for'
      ],
@@ -303,7 +304,7 @@ index 3ef7f0f7e93ffb2614f592d439d0a544f75ddb2e..8068b2abf0fdffe98be59d6d1bb531cc
      identityFlagRoles: { from: 'caller', terminal: 'target' },
      notes: [
        "--item <n> (from a bot's own chat) links the worker to that item and moves your own item to In progress, unless it still asks your owner a question (it stays Needs you); another bot's item keeps its status. It can't be combined with --on. Link every worker you start for an item, reviewers included.",
-@@ -47,6 +49,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+@@ -51,6 +53,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
        'A terminal the user kept open takes --terminal work and stays kept open.',
        '--agent takes an Orca agent id enabled on the worker server, such as claude, codex, copilot, cursor, antigravity, dsh, muse, zcode, opencode, or opencode2.',
        '--model supports Claude, Codex, Copilot, Cursor, Antigravity, Grok, and Muse opaque provider model ids; --effort requires --model. OMP also takes its model roles and selectors (such as @worker or provider/model:level), with --effort as its thinking level. Neither can combine with --terminal. OpenCode model selection requires an existing worktree, a verified execution-host CLI, and an available model, with optional --effort (none, minimal, low, medium, high, xhigh, max, default; terminal non-default effort requires OpenCode 2.x). Pi takes a provider/id --model and maps --effort to its --thinking level (off, minimal, low, medium, high, xhigh, max). DeepSeek Harness (dsh) takes a provider/model or bare model id and optional --effort in Chat mode. Other agents, including zcode, launch with the model from their own config.',
@@ -312,7 +313,7 @@ index 3ef7f0f7e93ffb2614f592d439d0a544f75ddb2e..8068b2abf0fdffe98be59d6d1bb531cc
        'New worktrees use agent-first creation; without --setup, setup runs only when the project runs it by default, and setup that includes shared orca.yaml commands is skipped until they are approved for the repository (approve them in Orca or pass --setup run). Repository start-immediately runs setup beside the agent; wait-for-setup gates agent readiness and task input.',
        'New worktrees without --name get the name Orca gives an unnamed workspace; the receipt names it. Servers older than this change still require --name.',
 diff --git a/src/main/runtime/construction/runtime-service-state.ts b/src/main/runtime/construction/runtime-service-state.ts
-index 3bcec3d7a3827688aef3a448a79ff0533f02697c..497796a1974a7c24b64dfbcd72e9f50874ccc895 100644
+index 196023a6939e73373c7bea6d2aa76f94177d273e..4803bb3ce90ca5758cf95d2068b7300231ce6c65 100644
 --- a/src/main/runtime/construction/runtime-service-state.ts
 +++ b/src/main/runtime/construction/runtime-service-state.ts
 @@ -310,7 +310,7 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends OrcaRuntimeWith
@@ -325,7 +326,7 @@ index 3bcec3d7a3827688aef3a448a79ff0533f02697c..497796a1974a7c24b64dfbcd72e9f508
  
    /** This machine's own setting: it runs the worker, so it decides whether an agent may allow its prompts. */
 diff --git a/src/main/runtime/construction/runtime-store-contract.ts b/src/main/runtime/construction/runtime-store-contract.ts
-index ae87830137abb16bf0ce33eb1eaf08b4822753da..ec28b331c31fef32eb1d8a1e73e43a037609e1ac 100644
+index 806e571336a54f6991dbdddf2ab41d454e944573..2bfa3af81a6170add14991a5416fa49731c6e276 100644
 --- a/src/main/runtime/construction/runtime-store-contract.ts
 +++ b/src/main/runtime/construction/runtime-store-contract.ts
 @@ -147,155 +147,156 @@ export type RuntimeStore = {
@@ -1981,6 +1982,39 @@ index 5989280c5eaffb5933a428a3b5c60b8797db1d2d..6b84a92e92d2a72d197a1b102924dc3f
    listWorktreeLineage(): Promise<Record<string, WorktreeLineage>> {
      return this.worktreeLineage.listWorktreeLineage()
    }
+diff --git a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts b/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
+index a8c0fd4364eec960dd0fc6ed1412d5da9e123239..2a1e8a47945272dc1490ae8f5e5123a7d25a1520 100644
+--- a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
++++ b/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
+@@ -1,7 +1,7 @@
+ import { translate } from '@/i18n/i18n'
+ import type { Translate } from '@/i18n/use-translate'
+ import type { SettingsSearchEntry } from '../../search/settings-search'
+-import { translateSearchKeyword } from '../../search/settings-search-keywords'
++import { searchKeywords } from '../../search/settings-search-keywords'
+ 
+ /** The Agents pane section holding the shared fallback-agent list. */
+ export const AGENT_FALLBACK_AGENTS_SECTION_ID = 'agents-fallback-agents'
+@@ -33,12 +33,12 @@ export function getFallbackAgentsSearchEntry(): SettingsSearchEntry {
+     targetSectionId: AGENT_FALLBACK_AGENTS_SECTION_ID,
+     title: getFallbackAgentsTitle(),
+     description: getFallbackAgentsDescription(),
+-    keywords: [
+-      ...translateSearchKeyword('settings.fallbackAgents.searchLimit', 'usage limit'),
+-      ...translateSearchKeyword('settings.fallbackAgents.searchBackup', 'backup agent'),
+-      ...translateSearchKeyword('settings.fallbackAgents.searchQuota', 'quota'),
+-      ...translateSearchKeyword('settings.fallbackAgents.searchWorkers', 'workers'),
+-      ...translateSearchKeyword('settings.fallbackAgents.searchBots', 'bots')
+-    ]
++    keywords: searchKeywords([
++      ['settings.fallbackAgents.searchLimit', 'usage limit'],
++      ['settings.fallbackAgents.searchBackup', 'backup agent'],
++      ['settings.fallbackAgents.searchQuota', 'quota'],
++      ['settings.fallbackAgents.searchWorkers', 'workers'],
++      ['settings.fallbackAgents.searchBots', 'bots']
++    ])
+   }
+ }
 diff --git a/src/shared/orchestration/orchestration-runtime-capabilities.ts b/src/shared/orchestration/orchestration-runtime-capabilities.ts
 index 4c688f8cb3f2b0a11623ac6672445e1f3778d587..76d25ee58e549e50a5d4d95cb4502a93ea4c9b7b 100644
 --- a/src/shared/orchestration/orchestration-runtime-capabilities.ts
