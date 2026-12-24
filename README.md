@@ -1068,22 +1068,30 @@ app's build fetch it whole but without history, where an old version is missing 
 A file that an earlier patch also changes can still fail like this on main, because upstream does not
 have the version in between.
 
-When upstream main merges its own version of a patch, list the patch file in
-`patches/upstream-merged` with the upstream PR: `pr-check` and the sync's main check then skip it, while
-the release tag still gets it. Do the same for a hunk of ours in code that upstream rewrote: split it into
-a patch of its own. Once an upstream release includes the change, delete the patch and its line.
+**Two sets.** The release gets `patches/*.patch`. Upstream main gets the same list, changed by two things
+that never touch the release (`scripts/nq-main-patches.sh`):
 
-The next release is cut from main, so the release patches may not fit it. Then the sync, and
-`pr-check`, try the set for upstream main on it (`scripts/nq-apply-series.sh`), and that release goes
-out without a change here. `nq-mac-app.yml` does not do this yet: its build of such a release fails
-until the set is folded into the series as below. Fold it soon also because a change to `main-only/` or
-`upstream-merged` does not count in the series hash, so it makes no release.
+- `patches/main-only/<number>-*.patch` stands in for the patch with that number, when main changed the
+  code too much for one patch to fit both. One with a new number is added at the end, for upstream
+  files the release does not have.
+- `patches/upstream-merged` lists patches that main no longer needs, each with the upstream PR.
 
-When a patch must change an upstream file that only main has, put that change in
-`patches/main-only/`: `pr-check` and the sync's main check apply it after the series, and a release
-gets it only with the whole set for main. Once an upstream release has the file, fold the change into its patch and delete
-it from `main-only/`. Now: none (all three went into the series as 0029, 0031 and 0032
-with v1.4.320).
+The Mac patches have the same: `patches/main-only/mac/`, and `mac/<file name>` in the list.
+
+To make a stand-in, apply the set for main on upstream main, resolve the conflict, and export that one
+commit under the name of the patch it stands in for:
+
+```sh
+bash ../path/to/nq/automation/scripts/nq-main-patches.sh ../path/to/nq/automation/patches | xargs git am --3way
+git format-patch --full-index -1 --start-number 12 --stdout <commit> > .../patches/main-only/0012-....patch
+```
+
+**The next release is cut from main**, so the release patches may not fit it. Then the sync, and
+`pr-check`, use the set for main on it (`scripts/nq-apply-series.sh`), and that release goes out without a
+change here. Soon after, make that set the only one: move each stand-in over its patch, and delete the
+patches in `upstream-merged` with their lines. A change to `main-only/` or `upstream-merged` does not
+count in the series hash, so it makes no release by itself. Until they are folded, a change to a patch
+that has a stand-in must be made in both.
 
 A hunk with one line of context can land in the wrong function when upstream adds lines above it,
 and `git am` reports no error: on v1.4.317 a line of 0008 moved from `openPluginsPage` into
