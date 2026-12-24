@@ -1,0 +1,1213 @@
+From 2690a4a89715dfa379e94125d061818f73735af5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Wed, 23 Dec 2026 11:25:59 +0000
+Subject: [PATCH] feat(bots): let the next saved Claude account stand in for a
+ bot's own
+
+A bot with a Claude account of its own (0013) no longer stops with it. At its
+limit, or once it is signed out or removed, the bot, its runs and its workers go
+on with the next saved Claude account that has room, and new turns return to the
+bot's own account once that has room again. The host's selection and every other
+bot stay where they are. Each chat says so when it moves.
+
+Reuses upstream's automatic account switching, one adapter per bot, so its order,
+cooldowns and paused accounts apply. Needs "Switch accounts automatically"; with
+it off, a bot stops with its own account as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/cli/bots/bot-set.ts                       |   2 +-
+ src/cli/specs/bot.ts                          |   2 +-
+ src/main/bots/bot-claude-account-note.ts      |  42 ++++
+ src/main/bots/bot-claude-account.test.ts      | 103 +++++++++
+ src/main/bots/bot-claude-account.ts           |  80 ++++++-
+ src/main/bots/bot-claude-stand-in-host.ts     |  22 ++
+ src/main/bots/bot-claude-stand-in.ts          | 217 ++++++++++++++++++
+ .../profiles/routing/claude-account-pins.ts   |  51 +++-
+ .../routing/claude-profile-launch-errors.ts   |   2 +-
+ .../routing/claude-profile-pinned-router.ts   |   6 +-
+ .../claude-structured-launch-resolution.ts    |   4 +-
+ ...agent-session-account-switch-controller.ts |  36 ++-
+ ...ctured-agent-session-switch-eligibility.ts |  19 +-
+ ...-agent-session-usage-limit-account-hold.ts |   3 +-
+ ...d-agent-session-usage-limit-disposition.ts |   2 -
+ .../accounts/automatic-switch-adapter.ts      |  11 +
+ .../automatic-switch-host-adapters.ts         |  19 +-
+ .../claude-account-lane-adapters.ts           |  63 +++++
+ .../structured-agent-runtime-metadata.ts      |   4 +-
+ .../runtime/orca-runtime-bot-session-host.ts  |   8 +-
+ src/main/runtime/rpc/methods/bots.ts          |   6 +-
+ .../claude/claude-profile-routing.ts          |   2 +-
+ src/shared/bots/bot-claude-account.ts         |  14 +-
+ 23 files changed, 666 insertions(+), 52 deletions(-)
+ create mode 100644 src/main/bots/bot-claude-account-note.ts
+ create mode 100644 src/main/bots/bot-claude-stand-in-host.ts
+ create mode 100644 src/main/bots/bot-claude-stand-in.ts
+ create mode 100644 src/main/runtime/agent-session/installation/claude-account-lane-adapters.ts
+
+diff --git a/src/cli/bots/bot-set.ts b/src/cli/bots/bot-set.ts
+index 624924dddae08b92a1689950f10a30850d2705e5..87ee12074154b95c6a3a5cb722d3499891f465ba 100644
+--- a/src/cli/bots/bot-set.ts
++++ b/src/cli/bots/bot-set.ts
+@@ -111,6 +111,6 @@ function setupLine(updated: Bot): string {
+ 
+ function accountLine(updated: Bot, account: string | undefined): string {
+   return updated.claudeAccountId
+-    ? `${updated.name} and its workers now run Claude on ${account === CLAUDE_SYSTEM_SIGN_IN ? "this computer's own sign-in" : account}, whatever this computer selects. Open chats and workers move with the next message they get after finishing their work in progress.`
++    ? `${updated.name} and its workers now run Claude on ${account === CLAUDE_SYSTEM_SIGN_IN ? "this computer's own sign-in" : account}, whatever this computer selects; at its limit they go on with the next saved account that has room, if this computer switches accounts automatically. Open chats and workers move with the next message they get after finishing their work in progress.`
+     : `${updated.name} and its workers follow this computer's Claude account selection again.`
+ }
+diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
+index 5a4948cdf721a3b693dc30500218116ef6300e19..45ee377eb5f4db38e2b810af47dc0903b06d8b54 100644
+--- a/src/cli/specs/bot.ts
++++ b/src/cli/specs/bot.ts
+@@ -67,7 +67,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
+       'Pass --model default to reset the saved model and options back to defaults (applying any --effort passed in the same call), or --effort default to clear only the saved effort.',
+       'The bot’s host validates the target agent, model, and effort before saving. Use `orca agent models --agent <agent>` to list valid model IDs.',
+       'Changes the bot’s default agent, model, or reasoning effort for future chats and automations. On hosts that sync bot settings to open chats, chats using the bot’s defaults also switch on their next turn.',
+-      '--claude-account keeps the bot, its automation runs and its workers on one saved Claude account, whatever `orca account select` picks; `system` is this computer’s own sign-in and `none` follows the selection again. If that account is removed, signed out or at its limit, they stop with a message and never use another one.'
++      '--claude-account keeps the bot, its automation runs and its workers on one saved Claude account, whatever `orca account select` picks; `system` is this computer’s own sign-in and `none` follows the selection again. It is their preferred account: at its limit, or once it is signed out or removed, they go on with the next saved Claude account that has room, and they return when it has room again. Nobody else’s account changes, and the chat says so at each switch. This needs Settings > AI Provider Accounts > Switch accounts automatically on that computer; with it off they stop with a message.'
+     ]
+   },
+   {
+diff --git a/src/main/bots/bot-claude-account-note.ts b/src/main/bots/bot-claude-account-note.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9399dafac4ffcf2b8c62d7624ad61555676ebf43
+--- /dev/null
++++ b/src/main/bots/bot-claude-account-note.ts
+@@ -0,0 +1,42 @@
++// The line a bot's chat shows when it goes on with another Claude account.
++import { randomUUID } from 'node:crypto'
++import {
++  automaticSwitchMovedToSentence,
++  automaticSwitchNoteClientMessageId
++} from '../../shared/agent-session/journal/automatic-switch-note'
++import { AGENT_SESSION_TURN_NOTICE_PRESENTATION } from '../../shared/agent-session/journal/agent-session-turn-notice'
++import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
++import { writeStructuredAgentSessionOrcaNote } from '../native-chat/agent-session-wire/structured-agent-session-orca-note'
++import { automaticAccountSwitchOnwardMovedText } from '../providers/accounts/automatic-switch-reason'
++
++/** A chat being created has no conversation to write into yet. */
++const RETRY_MS = [0, 1_000, 5_000, 15_000]
++
++/** Never awaited: a launch that waited for its own chat's journal could wait for itself. */
++export function noteBotAccountMove(sessionId: string, move: { from?: string; to: string }): void {
++  const text = move.from
++    ? automaticAccountSwitchOnwardMovedText(move.from, move.to)
++    : automaticSwitchMovedToSentence(move.to)
++  const id = automaticSwitchNoteClientMessageId(`bot-account:${randomUUID()}`)
++  const write = (attempt: number): void => {
++    setTimeout(() => {
++      const host = getStructuredAgentSessionHost()
++      const written = host
++        ? writeStructuredAgentSessionOrcaNote(host, sessionId, id, {
++            kind: 'status',
++            text,
++            tone: 'notice',
++            presentation: AGENT_SESSION_TURN_NOTICE_PRESENTATION
++          })
++        : Promise.reject(new Error('no chat host'))
++      written.catch((error: unknown) => {
++        if (attempt + 1 < RETRY_MS.length) {
++          write(attempt + 1)
++        } else {
++          console.warn('[bots] an account notice could not be written', sessionId, error)
++        }
++      })
++    }, RETRY_MS[attempt]).unref()
++  }
++  write(0)
++}
+diff --git a/src/main/bots/bot-claude-account.test.ts b/src/main/bots/bot-claude-account.test.ts
+index acf2e499473f7f2cc5682bee1197a11299febc0a..68442fd4dde3982a363ab269490e779b4addd2c2 100644
+--- a/src/main/bots/bot-claude-account.test.ts
++++ b/src/main/bots/bot-claude-account.test.ts
+@@ -250,3 +250,106 @@ describe('the account itself', () => {
+     expect(JSON.stringify(botShareListedBots(bots, scope))).not.toContain('work')
+   })
+ })
++
++describe('the account standing in for a bot’s own', () => {
++  const NOW = 1_000_000
++  const HOUR = 60 * 60_000
++  let now: number
++  let spent: Record<string, number>
++  let settings: ReturnType<typeof getDefaultSettings>
++  const start = () => {
++    accounts = new BotClaudeAccounts(
++      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only the database is read.
++      {
++        getOrchestrationDb: () => db,
++        getExistingOrchestrationDb: () => db
++      } as unknown as OrcaRuntimeService,
++      () => bots,
++      () => ({ getBots: () => bots }),
++      {
++        database: () => db.db,
++        settings: () => settings,
++        usage: () => undefined,
++        spentUntil: (account, demand, at) => {
++          const until = spent[`${account}:${demand.scope}`] ?? 0
++          return until > at ? until : undefined
++        },
++        now: () => now
++      }
++    )
++  }
++  const limited = (resetsAt: number, model?: string) =>
++    accounts
++      .laneOf({ workspaceId: 'folder:home-a', sessionId: HOME_CHAT })!
++      .select('next', [{ sessionId: HOME_CHAT, resetsAt, ...(model ? { model } : {}) }])
++
++  beforeEach(() => {
++    now = NOW
++    spent = {}
++    settings = getDefaultSettings('/home/test')
++    settings.automaticAccountSwitching = true
++    settings.claudeManagedAccounts = ['work', 'next'].map((id) => ({
++      id,
++      email: `${id}@example.test`,
++      authMethod: 'subscription-oauth' as const,
++      managedAuthPath: '',
++      createdAt: 1,
++      lastAuthenticatedAt: 1,
++      updatedAt: 1
++    }))
++    start()
++  })
++
++  it('moves the bot with its workers and no other bot, through a restart, until its own resets', () => {
++    worker(by(HOME_CHAT), WORKER)
++    spent['work:ordinary'] = NOW + HOUR
++    limited(NOW + HOUR)
++    expect([HOME_CHAT, WORKER, OTHER_CHAT].map(pinOf)).toEqual(['next', 'next', undefined])
++    start()
++    now = NOW + HOUR - 1
++    expect(pinOf(HOME_CHAT)).toBe('next')
++    now = NOW + HOUR
++    expect([HOME_CHAT, WORKER].map(pinOf)).toEqual(['work', 'work'])
++    // Nothing brings the stand-in back by itself.
++    start()
++    now = NOW
++    expect(pinOf(HOME_CHAT)).toBe('work')
++  })
++
++  it('waits for the reset the limit named when no cooldown was recorded for it', () => {
++    limited(NOW + HOUR)
++    expect(pinOf(HOME_CHAT)).toBe('next')
++    now = NOW + HOUR
++    expect(pinOf(HOME_CHAT)).toBe('work')
++  })
++
++  it('returns by the limit of the model that hit it, not another model’s', () => {
++    spent['work:fable'] = NOW + HOUR
++    limited(NOW + HOUR, 'claude-fable-5')
++    expect(pinOf(HOME_CHAT)).toBe('next')
++    delete spent['work:fable']
++    expect(pinOf(HOME_CHAT)).toBe('work')
++  })
++
++  it('stays off an account that is signed out or removed until it is signed in again', () => {
++    const [own, next] = settings.claudeManagedAccounts
++    settings.claudeManagedAccounts = [{ ...own!, signedOutAt: 5 }, next!]
++    limited(0)
++    expect(pinOf(HOME_CHAT)).toBe('next')
++    settings.claudeManagedAccounts = [next!]
++    expect(pinOf(HOME_CHAT)).toBe('next')
++    settings.claudeManagedAccounts = [{ ...own!, lastAuthenticatedAt: 6, signedOutAt: 5 }, next!]
++    expect(pinOf(HOME_CHAT)).toBe('work')
++  })
++
++  it('ends when the owner picks another account or turns automatic switching off', () => {
++    spent['work:ordinary'] = NOW + HOUR
++    limited(NOW + HOUR)
++    bots[0] = { ...bots[0]!, claudeAccountId: 'other' }
++    expect(pinOf(HOME_CHAT)).toBe('other')
++    bots[0] = { ...bots[0], claudeAccountId: 'work' }
++    limited(NOW + HOUR)
++    settings.automaticAccountSwitching = false
++    expect(pinOf(HOME_CHAT)).toBe('work')
++  })
++})
+diff --git a/src/main/bots/bot-claude-account.ts b/src/main/bots/bot-claude-account.ts
+index 3326389ef8f38e03893f5b6bc2f3bb31072fac01..c73f50d6361f65fb6fc118836f6109bec75dc1fe 100644
+--- a/src/main/bots/bot-claude-account.ts
++++ b/src/main/bots/bot-claude-account.ts
+@@ -1,10 +1,13 @@
+ // Whose Claude account a chat or terminal runs on: the bot it belongs to, however deep below it.
+ import type { Bot } from '../../shared/bot-types'
++import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
++import { BoundedMap } from '../../shared/collections/bounded-map'
+ import { botOfHomeWorkspace } from '../../shared/bots/bot-homes'
+ import { isStructuredWorkerHandle } from '../../shared/orchestration/workers/structured-worker-handle'
+ import { physicalWorkspaceOf } from '../../shared/workspace/identity/person-workspace-key'
+ import {
+   installClaudeAccountPins,
++  type ClaudeAccountLane,
+   type ClaudeAccountPlace
+ } from '../claude-accounts/profiles/routing/claude-account-pins'
+ import { createChatOrcaSessionIdResolver } from '../runtime/orchestration/addressing/session-lineage/canonical-orca-session-id'
+@@ -15,12 +18,14 @@ import { OrchestrationError } from '../runtime/orchestration/orchestration-error
+ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+ import { getActiveRpcAgentSessionId } from '../runtime/rpc/callers/active-call'
+ import { groupHomeMemberBot } from './bot-group-runtime-registry'
++import { BotClaudeStandIns, type BotClaudeStandInHost } from './bot-claude-stand-in'
++import { noteBotAccountMove } from './bot-claude-account-note'
+ import { botOwnerOf, type BotWorkspacePlaceStore } from './bot-workspace-place'
+ 
+ const TERMINAL_REFUSAL =
+-  'This bot runs only on its own Claude account, so its Claude agents start as chats here, not in a terminal. Start it as a chat, or use another agent.'
++  'This bot runs on a Claude account of its own, so its Claude agents start as chats here, not in a terminal. Start it as a chat, or use another agent.'
+ const REMOTE_REFUSAL =
+-  "This bot runs only on its own Claude account, which is saved on this computer. A Claude worker on another server would use that server's account. Start it here, or name another agent with --agent. No effects were applied."
++  "This bot runs on a Claude account of its own, which is saved on this computer. A Claude worker on another server would use that server's account. Start it here, or name another agent with --agent. No effects were applied."
+ 
+ type StartedChat = { bot_id: string }
+ 
+@@ -50,12 +55,18 @@ class StartedBotChats {
+ 
+ export class BotClaudeAccounts {
+   private readonly started = new WeakMap<OrchestrationDb, StartedBotChats>()
++  private readonly standIns: BotClaudeStandIns | undefined
++  /** The account each chat was last told it runs on. */
++  private readonly told = new BoundedMap<string, string>({ maxEntries: 2_000 })
+ 
+   constructor(
+     private readonly runtime: OrcaRuntimeService,
+     private readonly bots: () => readonly Bot[],
+-    private readonly store: () => BotWorkspacePlaceStore | null
++    private readonly store: () => BotWorkspacePlaceStore | null,
++    /** Absent, a bot stays on its own account and stops with it. */
++    standInHost?: BotClaudeStandInHost
+   ) {
++    this.standIns = standInHost && new BotClaudeStandIns(standInHost)
+     installClaudeAccountPins(this)
+   }
+ 
+@@ -68,10 +79,71 @@ export class BotClaudeAccounts {
+     return this.active() ? this.accountOf(this.botOfPlace(place)) : undefined
+   }
+ 
+-  private accountOf(botId: string | undefined): string | undefined {
++  private ownAccountOf(botId: string | undefined): string | undefined {
+     return botId ? this.bots().find((bot) => bot.id === botId)?.claudeAccountId : undefined
+   }
+ 
++  /** The bot's own account, or the one standing in for it. */
++  private accountOf(botId: string | undefined): string | undefined {
++    const own = this.ownAccountOf(botId)
++    return botId && own ? (this.standIns?.accountFor(botId, own) ?? own) : undefined
++  }
++
++  /** The account standing in for the bot's own one, for people to read; undefined on its own. */
++  standInLabel(botId: string): string | undefined {
++    const account = this.accountOf(botId)
++    return account && account !== this.ownAccountOf(botId)
++      ? this.standIns?.label(account)
++      : undefined
++  }
++
++  /** How automatic switching moves the bot a place belongs to. */
++  laneOf(place: ClaudeAccountPlace): ClaudeAccountLane | undefined {
++    const botId = this.active() ? this.botOfPlace(place) : undefined
++    const own = this.ownAccountOf(botId)
++    const { standIns } = this
++    if (!botId || !own || !standIns) {
++      return undefined
++    }
++    return {
++      key: botId,
++      accountId: () => {
++        const account = this.accountOf(botId)
++        return account === undefined || account === CLAUDE_SYSTEM_SIGN_IN ? null : account
++      },
++      select: (accountId, limits) => {
++        const last = limits.toSorted((a, b) => b.resetsAt - a.resetsAt)[0]
++        standIns.moveTo(botId, own, accountId, last ?? { resetsAt: 0 })
++        // The switch writes these chats' notes itself.
++        limits.forEach(({ sessionId }) => this.told.set(sessionId, accountId))
++      }
++    }
++  }
++
++  async replaceUnusable(place: ClaudeAccountPlace, pin: string): Promise<string | undefined> {
++    const botId = this.botOfPlace(place)
++    const own = this.ownAccountOf(botId)
++    const next = botId && own ? await this.standIns?.replaceUnusable(botId, own, pin) : undefined
++    if (next && place.sessionId) {
++      this.told.set(place.sessionId, next)
++      const { standIns } = this
++      noteBotAccountMove(place.sessionId, { from: standIns!.label(pin), to: standIns!.label(next) })
++    }
++    return next
++  }
++
++  /** Tells a chat that moves with its bot, or back to the bot's own account. */
++  noteLaunch(sessionId: string, account: string): void {
++    const launched = readAgentSessionRecordStore()?.getRecord(sessionId)?.launchedAccount
++    const before =
++      this.told.get(sessionId) ??
++      (launched?.route === 'system' ? CLAUDE_SYSTEM_SIGN_IN : launched?.accountId)
++    this.told.set(sessionId, account)
++    if (this.standIns && before !== undefined && before !== account) {
++      noteBotAccountMove(sessionId, { to: this.standIns.label(account) })
++    }
++  }
++
+   private startedIn(db: OrchestrationDb): StartedBotChats {
+     const known = this.started.get(db) ?? new StartedBotChats(db.db)
+     this.started.set(db, known)
+diff --git a/src/main/bots/bot-claude-stand-in-host.ts b/src/main/bots/bot-claude-stand-in-host.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0b234ea4336c5c3a4b0017d6ed8084e77d74318
+--- /dev/null
++++ b/src/main/bots/bot-claude-stand-in-host.ts
+@@ -0,0 +1,22 @@
++// What this runtime knows of its Claude accounts, for the ones standing in for bots' own.
++import type { OrcaRuntimeService } from '../runtime/orca-runtime'
++import type { RateLimitService } from '../rate-limits/service/rate-limit-service'
++import type { BotClaudeStandInHost } from './bot-claude-stand-in'
++
++export function botClaudeStandInHost(
++  runtime: () => OrcaRuntimeService,
++  rateLimits: () => RateLimitService | null
++): BotClaudeStandInHost {
++  return {
++    database: (create) =>
++      (create ? runtime().getOrchestrationDb() : runtime().getExistingOrchestrationDb())?.db ??
++      null,
++    settings: () => runtime().peekStore()?.getSettings(),
++    usage: () => rateLimits()?.cachedAccountUsage('claude', true),
++    spentUntil: (account, demand, now) =>
++      runtime()
++        .getAutomaticSwitchRuntime()
++        .adapters.get('claude')
++        ?.targetHold?.(account, demand, now)
++  }
++}
+diff --git a/src/main/bots/bot-claude-stand-in.ts b/src/main/bots/bot-claude-stand-in.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7edcecb80dd3e3b8cfa2f5c0eab486fc04f86166
+--- /dev/null
++++ b/src/main/bots/bot-claude-stand-in.ts
+@@ -0,0 +1,217 @@
++// The saved Claude account that stands in for a bot's own one while that one is out of usage or signed out.
++import {
++  deriveAccountQuotaDemand,
++  type AccountQuotaDemand
++} from '../../shared/agent-accounts/next-account-in-order'
++import { getManagedAccountDisplayName } from '../../shared/agent-accounts/managed-account-display-names'
++import { getObservedAccountUsage } from '../../shared/agent-usage/rate-limits/account-usage-observations'
++import { usageSignedOutAt } from '../../shared/agent-usage/rate-limits/usage-sign-out'
++import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
++import { getClaudeProfileRouter } from '../claude-accounts/profiles/routing/claude-profile-installed-router'
++import { assertClaudePinUsable } from '../claude-accounts/profiles/routing/claude-profile-pinned-router'
++import type { AccountSwitchSettings } from '../providers/accounts/automatic-switch-reason'
++import type { RateLimitService } from '../rate-limits/service/rate-limit-service'
++import type { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
++
++type Database = OrchestrationDb['db']
++
++export type BotClaudeStandInHost = {
++  /** The database if it is open; `create` opens it. */
++  database(create: boolean): Database | null
++  settings(): AccountSwitchSettings | undefined
++  usage(): ReturnType<RateLimitService['cachedAccountUsage']> | undefined
++  /** Undefined while the account has room or is unknown; else when it frees, null when unknown. */
++  spentUntil(
++    account: string | null,
++    demand: AccountQuotaDemand,
++    now: number
++  ): number | null | undefined
++  now?: () => number
++}
++
++type StandIn = {
++  own: string
++  account: string
++  /** The own account's reset, kept only where no cooldown records it. */
++  until: number
++  model: string | null
++}
++type StandInRow = StandIn & { bot_id: string }
++
++const RECHECK_LOGIN_MS = 30_000
++const accountIdOf = (account: string) => (account === CLAUDE_SYSTEM_SIGN_IN ? null : account)
++
++/** Kept per bot, so its chats, runs and workers move together and nobody else's do. */
++export class BotClaudeStandIns {
++  private standIns: Map<string, StandIn> | undefined
++  /** Accounts a launch found without a usable login, by when that was last checked. */
++  private readonly unusable = new Map<string, number>()
++
++  constructor(private readonly host: BotClaudeStandInHost) {}
++
++  private now = (): number => this.host.now?.() ?? Date.now()
++
++  private load(): Map<string, StandIn> {
++    if (this.standIns) {
++      return this.standIns
++    }
++    const db = this.host.database(false)
++    if (!db) {
++      return new Map()
++    }
++    db.exec(
++      'CREATE TABLE IF NOT EXISTS claude_account_bot_stand_ins (bot_id TEXT PRIMARY KEY, own TEXT NOT NULL, account TEXT NOT NULL, until INTEGER NOT NULL, model TEXT)'
++    )
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the table above pins every column.
++    const rows = db
++      .prepare('SELECT bot_id, own, account, until, model FROM claude_account_bot_stand_ins')
++      .all() as StandInRow[]
++    this.standIns = new Map(rows.map(({ bot_id, ...row }) => [bot_id, row]))
++    return this.standIns
++  }
++
++  /** The account the bot's next launch runs on: its own as soon as that one can take it. */
++  accountFor(botId: string, own: string): string {
++    const settings = this.host.settings()
++    const standIn = this.load().get(botId)
++    if (!standIn || !settings) {
++      return standIn?.account ?? own
++    }
++    if (
++      standIn.own !== own ||
++      settings.automaticAccountSwitching !== true ||
++      this.ownIsBack(standIn, settings)
++    ) {
++      this.load().delete(botId)
++      this.host
++        .database(true)
++        ?.prepare('DELETE FROM claude_account_bot_stand_ins WHERE bot_id = ?')
++        .run(botId)
++      return own
++    }
++    return standIn.account
++  }
++
++  private ownIsBack({ own, until, model }: StandIn, settings: AccountSwitchSettings): boolean {
++    const now = this.now()
++    return (
++      now >= until && !this.isOut(own, settings) && this.spentUntil(own, model, now) === undefined
++    )
++  }
++
++  private spentUntil(account: string, model: string | null, now: number) {
++    const demand = deriveAccountQuotaDemand({ provider: 'claude', ...(model ? { model } : {}) })
++    return this.host.spentUntil(accountIdOf(account), demand, now)
++  }
++
++  /** Removed, or signed out since it last signed in. */
++  private isOut(account: string, settings: AccountSwitchSettings): boolean {
++    if (this.unusable.has(account)) {
++      this.recheckLogin(account)
++      return true
++    }
++    if (account === CLAUDE_SYSTEM_SIGN_IN) {
++      return false
++    }
++    const saved = settings.claudeManagedAccounts?.find(({ id }) => id === account)
++    const usage = this.host.usage()
++    const reading =
++      usage &&
++      getObservedAccountUsage(usage, { accountId: account, runtime: 'host', wslDistro: null })
++    const signedOutAt = Math.max(
++      saved?.signedOutAt ?? -Infinity,
++      (reading && usageSignedOutAt(reading)) ?? -Infinity
++    )
++    return !saved || saved.lastAuthenticatedAt <= signedOutAt
++  }
++
++  private recheckLogin(account: string): void {
++    const router = getClaudeProfileRouter()
++    if (router && this.now() - (this.unusable.get(account) ?? 0) >= RECHECK_LOGIN_MS) {
++      this.unusable.set(account, this.now())
++      void assertClaudePinUsable(router, account).then(
++        () => this.unusable.delete(account),
++        () => {}
++      )
++    }
++  }
++
++  /** The switch moved the bot off the account it ran on. */
++  moveTo(
++    botId: string,
++    own: string,
++    account: string,
++    limit: { resetsAt: number; model?: string | undefined }
++  ): void {
++    const standIns = this.load()
++    if (account === own) {
++      standIns.delete(botId)
++      return
++    }
++    const now = this.now()
++    const model = limit.model ?? null
++    const away = standIns.get(botId)
++    const next: StandIn =
++      away?.own === own
++        ? { ...away, account }
++        : {
++            own,
++            account,
++            until: this.spentUntil(own, model, now) === undefined ? limit.resetsAt : 0,
++            model
++          }
++    this.host
++      .database(true)
++      ?.prepare(
++        'INSERT OR REPLACE INTO claude_account_bot_stand_ins (bot_id, own, account, until, model) VALUES (?, ?, ?, ?, ?)'
++      )
++      .run(botId, own, account, next.until, next.model)
++    this.load().set(botId, next)
++  }
++
++  /** The account to launch on in place of `failed`, which has no usable login; undefined when none. */
++  async replaceUnusable(botId: string, own: string, failed: string): Promise<string | undefined> {
++    const settings = this.host.settings()
++    const router = getClaudeProfileRouter()
++    if (settings?.automaticAccountSwitching !== true || !router) {
++      return undefined
++    }
++    this.unusable.set(failed, this.now())
++    const { resolveNextHostAccount } = await import('../providers/accounts/next-account-resolution')
++    const next = await resolveNextHostAccount({
++      provider: 'claude',
++      settings,
++      observations: this.host.usage(),
++      cooldowns: settings.accountCooldowns?.claude,
++      launchEnv: process.env,
++      activeAccount: {
++        id: accountIdOf(failed),
++        home:
++          failed === CLAUDE_SYSTEM_SIGN_IN ? router.systemDefaultHome() : router.accountHome(failed)
++      },
++      affectedChats: [],
++      skipHistoryCheck: true,
++      now: this.now()
++    })
++    const current = this.accountFor(botId, own)
++    if (current !== failed) {
++      return current
++    }
++    if ('reason' in next) {
++      return undefined
++    }
++    this.moveTo(botId, own, next.candidate.id, { resetsAt: 0 })
++    return next.candidate.id
++  }
++
++  label(account: string): string {
++    const settings = this.host.settings()
++    const saved = settings?.claudeManagedAccounts?.find(({ id }) => id === account)
++    return saved
++      ? (getManagedAccountDisplayName(settings?.managedAccountDisplayNames, 'claude', account) ??
++          saved.email)
++      : account === CLAUDE_SYSTEM_SIGN_IN
++        ? "this computer's own sign-in"
++        : "the bot's own account"
++  }
++}
+diff --git a/src/main/claude-accounts/profiles/routing/claude-account-pins.ts b/src/main/claude-accounts/profiles/routing/claude-account-pins.ts
+index 38f21ef09dfcaa11fd946a5cc131385ac44fabbf..34174fed4f614d6b20425ee37430f36794a8295d 100644
+--- a/src/main/claude-accounts/profiles/routing/claude-account-pins.ts
++++ b/src/main/claude-accounts/profiles/routing/claude-account-pins.ts
+@@ -3,7 +3,7 @@ import type { CommitMessageAgentEnvironmentResolvers } from '../../../text-gener
+ import type { ClaudeProfileRouter } from './claude-profile-router'
+ import { getClaudeProfileRouter } from './claude-profile-installed-router'
+ import { claudeBotAccountUnavailable } from './claude-profile-launch-errors'
+-import { pinClaudeProfileRouter } from './claude-profile-pinned-router'
++import { assertClaudePinUsable, pinClaudeProfileRouter } from './claude-profile-pinned-router'
+ 
+ /** A chat with its session, or only a workspace. */
+ export type ClaudeAccountPlace = { workspaceId: string; sessionId?: string }
+@@ -13,9 +13,26 @@ type PinnableChat = {
+   location: { workspaceId: string; wslDistro: string | null }
+ }
+ 
++/** One bot with an account of its own, as automatic switching moves it: apart from the host. */
++export type ClaudeAccountLane = {
++  key: string
++  /** The saved account it runs on now; null is this computer's own sign-in. */
++  accountId: () => string | null
++  /** Moves the bot, and no one else, to `accountId` after `limits` stopped its chats. */
++  select: (
++    accountId: string,
++    limits: readonly { sessionId: string; resetsAt: number; model?: string }[]
++  ) => void
++}
++
+ type ClaudeAccountPins = {
+   pinOf(place: ClaudeAccountPlace): string | undefined
+   noteStarted(sessionId: string): void
++  laneOf?(place: ClaudeAccountPlace): ClaudeAccountLane | undefined
++  /** The account that takes over from `pin`, whose login is gone; undefined when none can. */
++  replaceUnusable?(place: ClaudeAccountPlace, pin: string): Promise<string | undefined>
++  /** The chat is about to launch on `account`. */
++  noteLaunch?(sessionId: string, account: string): void
+ }
+ let installed: ClaudeAccountPins | undefined
+ 
+@@ -44,6 +61,31 @@ export function claudeChatPin(chat: PinnableChat | null | undefined): string | u
+     : undefined
+ }
+ 
++export function claudeChatLane(
++  chat: PinnableChat | null | undefined
++): ClaudeAccountLane | undefined {
++  return chat && (chat.provider ?? 'claude') === 'claude'
++    ? installed?.laneOf?.({ workspaceId: chat.location.workspaceId, sessionId: chat.sessionId })
++    : undefined
++}
++
++/** `claudeRouterFor` once an account without a usable login has been replaced by the next one. */
++export async function readyClaudeRouterFor(
++  chat: PinnableChat
++): Promise<ClaudeProfileRouter | undefined> {
++  const pin = claudeChatPin(chat)
++  const router = getClaudeProfileRouter()
++  if (pin !== undefined && router && !chat.location.wslDistro) {
++    await assertClaudePinUsable(router, pin).catch(() =>
++      installed?.replaceUnusable?.(
++        { workspaceId: chat.location.workspaceId, sessionId: chat.sessionId },
++        pin
++      )
++    )
++  }
++  return claudeRouterFor(chat)
++}
++
+ /** The router a Claude chat launches, resumes and reads its account through. */
+ export function claudeRouterFor(
+   chat: PinnableChat | null | undefined
+@@ -57,7 +99,12 @@ export function claudeRouterFor(
+   if (!router || chat?.location.wslDistro) {
+     throw claudeBotAccountUnavailable()
+   }
+-  return pinClaudeProfileRouter(router, pin)
++  const sessionId = chat?.sessionId
++  return pinClaudeProfileRouter(router, pin, () => {
++    if (sessionId) {
++      installed?.noteLaunch?.(sessionId, pin)
++    }
++  })
+ }
+ 
+ /** The router of a bot's own account, for `claude` outside a chat; undefined follows the host. */
+diff --git a/src/main/claude-accounts/profiles/routing/claude-profile-launch-errors.ts b/src/main/claude-accounts/profiles/routing/claude-profile-launch-errors.ts
+index fc6a7bb110e0014044193f4ea3aa651dd3a0a515..d3eeb9866657925b329aba1e0b2761268c39459e 100644
+--- a/src/main/claude-accounts/profiles/routing/claude-profile-launch-errors.ts
++++ b/src/main/claude-accounts/profiles/routing/claude-profile-launch-errors.ts
+@@ -18,7 +18,7 @@ export function claudeProfileSetupFailed(): AgentSessionPreSpawnError {
+   })
+ }
+ 
+-/** A bot's own account cannot launch; it never falls back to another one. */
++/** A bot's own account cannot launch and no other saved one takes over. */
+ export function claudeBotAccountUnavailable(): AgentSessionPreSpawnError {
+   return new AgentSessionPreSpawnError(new Error(CLAUDE_BOT_ACCOUNT_UNAVAILABLE_MESSAGE), {
+     reason: 'claudeBotAccountUnavailable'
+diff --git a/src/main/claude-accounts/profiles/routing/claude-profile-pinned-router.ts b/src/main/claude-accounts/profiles/routing/claude-profile-pinned-router.ts
+index 40d70f37066c202dff53ddb1a51858605deb17a2..b167db6f36a2dac86e4c3d620126665a517ecce4 100644
+--- a/src/main/claude-accounts/profiles/routing/claude-profile-pinned-router.ts
++++ b/src/main/claude-accounts/profiles/routing/claude-profile-pinned-router.ts
+@@ -5,7 +5,7 @@ import { isClaudeFolderLoginForAccount } from '../../selection/observed-claude-m
+ import type { ClaudeProfileRouter } from './claude-profile-router'
+ import { claudeBotAccountUnavailable } from './claude-profile-launch-errors'
+ 
+-/** Refuses a removed, signed-out or re-used account: a bot never falls back to another one. */
++/** Refuses a removed, signed-out or re-used account. */
+ export async function assertClaudePinUsable(
+   router: ClaudeProfileRouter,
+   pin: string
+@@ -32,7 +32,8 @@ export async function assertClaudePinUsable(
+  *  state (setups, login shell env), and has its own pointer file, so a nested `claude` stays too. */
+ export function pinClaudeProfileRouter(
+   router: ClaudeProfileRouter,
+-  pin: string
++  pin: string,
++  onLaunch?: () => void
+ ): ClaudeProfileRouter {
+   const pinned: ClaudeProfileRouter = Object.create(router)
+   return Object.assign(pinned, {
+@@ -44,6 +45,7 @@ export function pinClaudeProfileRouter(
+       const preparation = await router.prepareLaunch.call(pinned)
+       // The login can go while the account folder refreshes.
+       await assertClaudePinUsable(router, pin)
++      onLaunch?.()
+       return preparation
+     }
+   })
+diff --git a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
+index 0df20296f3197bc1a5204b769745784844a839d9..c6f0beb87619c93ce273ba77a9d3e2a3a6215f15 100644
+--- a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
++++ b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
+@@ -9,7 +9,7 @@ import {
+ } from './claude-launch-account'
+ import { assertStructuredAgentResolutionCurrent } from '../../../native-chat/agent-launch/structured-agent-command-resolution'
+ import { activeProviderContext } from '../../../../shared/agent-session/conversation-context/agent-session-provider-context'
+-import { claudeRouterFor } from '../../../claude-accounts/profiles/routing/claude-account-pins'
++import { readyClaudeRouterFor } from '../../../claude-accounts/profiles/routing/claude-account-pins'
+ import { requireLegacyAgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
+ import { keptClaudeAgentAccountHome } from '../../relay/claude-kept-agent-account'
+ import { claudeStructuredPermissionOptions } from './claude-structured-permission-options'
+@@ -123,7 +123,7 @@ export function claudeStructuredLaunchPart(
+     const { record } = basis
+     const keptAccountHome = keptClaudeAgentAccountHome(record)
+     const accountHome = keptAccountHome ?? requireLegacyAgentSessionAccountHome(record.accountHome)
+-    const router = claudeRouterFor(record)
++    const router = await readyClaudeRouterFor(record)
+     const active = activeProviderContext(record)
+     const head = active.head?.handle ?? null
+     if (
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
+index f3b199ab181df360ae4fb415a705b5a400771ec9..5774b47b6ab0c7d7f46156fa908458c3d076338e 100644
+--- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
+@@ -1,4 +1,3 @@
+-import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
+ import { isDeepStrictEqual } from 'node:util'
+ import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
+ import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
+@@ -12,10 +11,11 @@ import {
+   isUsageLimitChatOpen
+ } from './structured-agent-session-usage-limit-disposition'
+ import { sameAccountHome } from './structured-agent-session-usage-limit-relaunch'
+-import type {
+-  AutomaticAccountSwitchCut,
+-  AutomaticSwitchAdapter,
+-  AutomaticSwitchProvider
++import {
++  automaticSwitchAdapterFor,
++  type AutomaticAccountSwitchCut,
++  type AutomaticSwitchAdapter,
++  type AutomaticSwitchProvider
+ } from '../../../providers/accounts/automatic-switch-adapter'
+ import { createAutomaticSwitchNoteWriter } from '../structured-agent-session-orca-note'
+ import {
+@@ -29,6 +29,12 @@ import {
+   takeDeferredSwitchCuts
+ } from './structured-agent-session-switch-eligibility'
+ 
++/** A cut's own adapter, unless the chat's account passed between its bot and the host since. */
++const decidedBy = (
++  adapters: ReadonlyMap<AutomaticSwitchProvider, AutomaticSwitchAdapter>,
++  record: AutomaticAccountSwitchCut['record']
++) => record && automaticSwitchAdapterFor(adapters, record)
++
+ /** One batch per adapter: agents that share an account pool (OpenCode and OpenCode 2) map to one
+  *  adapter, so their cuts are decided together and one limit can't rotate past another's choice. */
+ export function switchBatches(
+@@ -37,7 +43,11 @@ export function switchBatches(
+ ) {
+   const batches = new Map<AutomaticSwitchAdapter, AutomaticAccountSwitchCut[]>()
+   for (const [key, adapter] of adapters) {
+-    batches.set(adapter, [...(batches.get(adapter) ?? []), ...(cuts.get(key) ?? [])])
++    batches.set(adapter, batches.get(adapter) ?? [])
++    for (const cut of cuts.get(key) ?? []) {
++      const own = decidedBy(adapters, cut.record) ?? adapter
++      batches.set(own, [...(batches.get(own) ?? []), cut])
++    }
+   }
+   return [...batches].map(([adapter, list]) => ({
+     provider: adapter.provider,
+@@ -58,7 +68,7 @@ export function createAccountSwitchController(
+   // Skip re-probing unchanged cuts across 10s sweeps until state changes or backoff elapses.
+   const UNCHANGED_SKIP_MS = 300_000
+   const FAILURE_SKIP_MS = 60_000
+-  const skipped = new Map<AutomaticSwitchProvider, { stamp: string; until: number }>()
++  const skipped = new Map<AutomaticSwitchAdapter, { stamp: string; until: number }>()
+   const verdicts = createAccountSwitchVerdicts(context, reobserveTurnEnd, warn, readLoadedCut)
+   const notes = createAutomaticSwitchNoteWriter(host, (id) => isUsageLimitChatOpen(store, id), warn)
+   const begin = (
+@@ -98,7 +108,9 @@ export function createAccountSwitchController(
+         !verdicts.cancelling(id, cut) &&
+         (acquireCommit?.provider !== record.provider || !acquireCommit.signal?.aborted) &&
+         live !== null &&
+-        claudeChatPin(live) === undefined &&
++        (!auto?.automaticSwitchAdapters ||
++          decidedBy(auto.automaticSwitchAdapters, live) ===
++            decidedBy(auto.automaticSwitchAdapters, record)) &&
+         live.provider === record.provider &&
+         live.location.executionHostId === record.location.executionHostId &&
+         live.location.workspaceId === record.location.workspaceId &&
+@@ -159,7 +171,7 @@ export function createAccountSwitchController(
+             (candidate) => candidate.cut.turnEndedAt > currentAfter && isCurrent(candidate)
+           )
+           if (!candidates.length || !active()) {
+-            skipped.delete(provider)
++            skipped.delete(adapter)
+             continue
+           }
+           const candidateKeys = candidates.map((c) => switchVerdictCutKey(c.id, c.cut))
+@@ -186,7 +198,7 @@ export function createAccountSwitchController(
+             )
+             movedAny ||= changed
+           }
+-          const prior = skipped.get(provider)
++          const prior = skipped.get(adapter)
+           if (prior && prior.stamp === stamp && now < prior.until) {
+             record(candidates)
+             continue
+@@ -247,14 +259,14 @@ export function createAccountSwitchController(
+               ? await notes.writeResult(result, adapter.label, canNote)
+               : true
+           if (moved) {
+-            skipped.delete(provider)
++            skipped.delete(adapter)
+             record(candidates, moved)
+             if (active()) {
+               await notes.writeResult(moved, adapter.label, canNote)
+             }
+           } else {
+             if (wroteReasons && adapter.idle() && (failed || adapter.after() === currentAfter)) {
+-              skipped.set(provider, {
++              skipped.set(adapter, {
+                 stamp,
+                 until: now + (failed ? FAILURE_SKIP_MS : UNCHANGED_SKIP_MS)
+               })
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
+index 1ac19954fb6ba60cb1708a8d7ea23fddf816c689..0221f3997f5ba43ee14fa77453d8e4c6e4ecb0f1 100644
+--- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
+@@ -11,10 +11,11 @@ import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-rela
+ import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
+ import { automaticSwitchCutIdentity } from '../../../providers/accounts/automatic-account-switch'
+ import { buildOnwardSwitchCut } from '../../../providers/accounts/automatic-switch-onward-cuts'
+-import type {
+-  AutomaticAccountSwitchCut,
+-  AutomaticAccountSwitchResult,
+-  AutomaticSwitchProvider
++import {
++  automaticSwitchAdapterFor,
++  type AutomaticAccountSwitchCut,
++  type AutomaticAccountSwitchResult,
++  type AutomaticSwitchProvider
+ } from '../../../providers/accounts/automatic-switch-adapter'
+ 
+ export function eligibleAccountSwitchCut(
+@@ -38,13 +39,15 @@ export function eligibleAccountSwitchCut(
+     !record ||
+     (record.provider === 'antigravity' && cut.chain !== 0) ||
+     record.location.executionHostId !== store.hostId ||
+-    record.location.wslDistro !== null ||
+-    // Its bot's own account: the host's selection never moves for it.
+-    claudeChatPin(record) !== undefined
++    record.location.wslDistro !== null
+   ) {
+     return null
+   }
+-  const adapter = auto.automaticSwitchAdapters.get(record.provider)
++  const adapter = automaticSwitchAdapterFor(auto.automaticSwitchAdapters, record)
++  // A bot's own account moves only through the bot's own adapter, never the host's selection.
++  if (claudeChatPin(record) !== undefined && adapter?.ownFor) {
++    return null
++  }
+   const floor = afterByProvider ? afterByProvider.get(record.provider) : adapter?.after()
+   if (floor === undefined || !Number.isFinite(floor) || turnEndedAt <= floor) {
+     return null
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
+index 8ff5b94fceff94531e72ca0211e61a452a320d6a..cda96093a74958656a4561a350be2fbe8314c9b7 100644
+--- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
+@@ -1,3 +1,4 @@
++import { automaticSwitchAdapterFor } from '../../../providers/accounts/automatic-switch-adapter'
+ import { isUnnamedAgyLogin } from '../../../antigravity/agy-login-key'
+ import {
+   isSignedOutReSignInMove,
+@@ -185,7 +186,7 @@ export class UsageLimitAccountHolds {
+       group: demand ?? group,
+       targetHold:
+         record && !scope?.nonSubscription
+-          ? auto?.automaticSwitchAdapters?.get(record.provider)?.targetHold
++          ? automaticSwitchAdapterFor(auto?.automaticSwitchAdapters, record)?.targetHold
+           : undefined,
+       label: (account) => (record ? auto?.accountLabel?.(record.provider, account) : undefined)
+     })
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
+index 6e6bf2b7af0438d10ec8c03f17e82b9b79a61cda..65cc9106a66bae6c166712f76dc62f13a5d1b364 100644
+--- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
+@@ -1,4 +1,3 @@
+-import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
+ import type {
+   HostUsageLimitCut,
+   MigratedUsageLimitCutRead,
+@@ -209,7 +208,6 @@ export function resolvePublishedUsageLimitState(args: {
+     canSwitch &&
+     !hold.unknownReset &&
+     args.record?.location.wslDistro === null &&
+-    claudeChatPin(args.record) === undefined &&
+     args.now !== undefined
+       ? args.auto?.earliestSwitchResetAt?.(args.record, args.now, cut.turnEndedAt)
+       : undefined
+diff --git a/src/main/providers/accounts/automatic-switch-adapter.ts b/src/main/providers/accounts/automatic-switch-adapter.ts
+index 5362172ed6b792217e14c86dc7fdfc17f77d3c2f..f02aab32436e7d98c67de1ad1d93b9161cfac5e7 100644
+--- a/src/main/providers/accounts/automatic-switch-adapter.ts
++++ b/src/main/providers/accounts/automatic-switch-adapter.ts
+@@ -225,8 +225,19 @@ export type AutomaticSwitchTerminalAdapter = {
+   ): void
+ }
+ 
++/** The adapter that decides for a chat: its bot's own, else the host's for its provider. */
++export const automaticSwitchAdapterFor = (
++  adapters: ReadonlyMap<AutomaticSwitchProvider, AutomaticSwitchAdapter> | undefined,
++  record: AgentSessionRecord
++): AutomaticSwitchAdapter | undefined => {
++  const adapter = adapters?.get(record.provider)
++  return adapter?.ownFor?.(record) ?? adapter
++}
++
+ export type AutomaticSwitchAdapter = {
+   provider: AutomaticSwitchProvider
++  /** The adapter of a chat that has an account of its own, which moves it and not the host. */
++  ownFor?: (record: AgentSessionRecord) => AutomaticSwitchAdapter | undefined
+   /** Undefined when available, null when spent with no known reset. */
+   targetHold?(
+     account: string | null | undefined,
+diff --git a/src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts b/src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts
+index 0eaf8dc4a476a79700aeacd1298ea690b8722419..4e319b705c80f34684fb3e0b4396f812d95feafd 100644
+--- a/src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts
++++ b/src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts
+@@ -1,3 +1,5 @@
++import type { ClaudeAccountLane } from '../../../claude-accounts/profiles/routing/claude-account-pins'
++import { switchedSelection, withLaneAdapters } from './claude-account-lane-adapters'
+ import { hostSelectionId } from '../../../providers/accounts/host-account-mutation-queue'
+ import type { RuntimeStore } from '../../construction/runtime-store-contract'
+ import { switchTargetHold } from './switch-target-hold'
+@@ -123,7 +125,9 @@ export function createHostAutomaticSwitchAdapters(
+ 
+   const managedAdapter = (
+     provider: OrderedAccountProvider,
+-    label: string
++    label: string,
++    /** A bot with an account of its own: its adapter reads and moves that bot's account alone. */
++    lane?: ClaudeAccountLane
+   ): AutomaticSwitchAdapter => {
+     const terminal = provider === 'claude' ? claudeTerminal : codexTerminal
+     const otherSavedAccount = createOtherSavedAccountCheck(provider)
+@@ -134,15 +138,15 @@ export function createHostAutomaticSwitchAdapters(
+         provider,
+         deps.settings,
+         deps.usageRateLimits,
+-        terminal.hostAccount
++        lane?.accountId ?? terminal.hostAccount
+       ),
+       label,
+       after: () => automaticAccountSwitchAfter(deps.settings(), provider),
+       idle: () => deps.hostAccountSelection(provider)?.accountMutationIdle() ?? true,
+-      stateKey: (now) => deps.stateKey(provider, now),
++      stateKey: (now) => deps.stateKey(provider, now, lane && `:${lane.accountId()}`),
+       hasOtherAccount: () => otherSavedAccount(deps.settings()),
+       ...onwardAdapterMethods(provider, deps.settings),
+-      ...(terminal ? { terminal } : {}),
++      ...(terminal && !lane ? { terminal } : {}),
+       ...(provider === 'codex'
+         ? {
+             advanceBlockedSelectionForResume: (input) =>
+@@ -184,7 +188,7 @@ export function createHostAutomaticSwitchAdapters(
+           return await switchAccountAfterLimit(
+             { ...input, provider },
+             {
+-              lane: MANAGED_ACCOUNT_LANES[provider],
++              ...switchedSelection(lane, MANAGED_ACCOUNT_LANES[provider], input.cuts, selection),
+               settings: deps.settings,
+               saveState: (patch) => {
+                 store.updateSettings?.(patch)
+@@ -212,8 +216,7 @@ export function createHostAutomaticSwitchAdapters(
+                 })
+                 return recovery.transcriptPath
+               },
+-              canPrepare: selection.accountMutationIdle,
+-              select: (id, beforeCommit) => selection.selectHostAccountIfIdle(id, beforeCommit)
++              canPrepare: selection.accountMutationIdle
+             }
+           )
+         } finally {
+@@ -294,7 +297,7 @@ export function createHostAutomaticSwitchAdapters(
+   })
+   return new Map<AutomaticSwitchProvider, AutomaticSwitchAdapter>([
+     ...[
+-      managedAdapter('claude', 'Claude'),
++      withLaneAdapters((lane) => managedAdapter('claude', 'Claude', lane)),
+       managedAdapter('codex', 'Codex'),
+       antigravityAdapter
+     ].map((adapter) => [adapter.provider, adapter] as const),
+diff --git a/src/main/runtime/agent-session/installation/claude-account-lane-adapters.ts b/src/main/runtime/agent-session/installation/claude-account-lane-adapters.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fcd17855202ce85f4c4cc0445a0fb2e2958df93
+--- /dev/null
++++ b/src/main/runtime/agent-session/installation/claude-account-lane-adapters.ts
+@@ -0,0 +1,63 @@
++// Automatic switching for a bot with a Claude account of its own: it moves that bot, never the host.
++import { effectiveCutCooldownResetAt } from '../../../../shared/agent-accounts/account-cooldown-codec'
++import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
++import {
++  claudeChatLane,
++  type ClaudeAccountLane
++} from '../../../claude-accounts/profiles/routing/claude-account-pins'
++import type { ManagedAccountLane } from '../../../providers/accounts/automatic-switch-reason'
++import type { switchAccountAfterLimit } from '../../../providers/accounts/automatic-account-switch'
++import type {
++  AutomaticAccountSwitchCut,
++  AutomaticSwitchAdapter
++} from '../../../providers/accounts/automatic-switch-adapter'
++
++/** The host's Claude adapter with one of its own per bot, kept so a bot's switches never overlap. */
++export function withLaneAdapters(
++  create: (lane?: ClaudeAccountLane) => AutomaticSwitchAdapter
++): AutomaticSwitchAdapter {
++  const adapters = new Map<string, AutomaticSwitchAdapter>()
++  const ownFor = (record: AgentSessionRecord): AutomaticSwitchAdapter | undefined => {
++    const lane = claudeChatLane(record)
++    if (!lane) {
++      return undefined
++    }
++    const adapter = adapters.get(lane.key) ?? create(lane)
++    adapters.set(lane.key, adapter)
++    return adapter
++  }
++  return { ...create(), ownFor }
++}
++
++type SwitchDeps = Parameters<typeof switchAccountAfterLimit>[1]
++
++/** Whose selection a switch reads and moves: the bot's in `lane`, else the host's. */
++export function switchedSelection(
++  lane: ClaudeAccountLane | undefined,
++  accounts: ManagedAccountLane,
++  cuts: readonly AutomaticAccountSwitchCut[],
++  host: {
++    accountMutationIdle: () => boolean
++    selectHostAccountIfIdle: SwitchDeps['select']
++  }
++): Pick<SwitchDeps, 'lane' | 'select'> {
++  if (!lane) {
++    return {
++      lane: accounts,
++      select: (id, beforeCommit) => host.selectHostAccountIfIdle(id, beforeCommit)
++    }
++  }
++  return {
++    lane: { ...accounts, hostId: lane.accountId },
++    select: async (id, beforeCommit) => {
++      beforeCommit(host.accountMutationIdle)
++      const limits = cuts.map(({ id: sessionId, record, cut }) => ({
++        sessionId,
++        resetsAt: effectiveCutCooldownResetAt(cut, Date.now()),
++        ...(record?.options?.model ? { model: record.options.model } : {})
++      }))
++      lane.select(id, limits)
++      return { activeAccountId: id }
++    }
++  }
++}
+diff --git a/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts b/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
+index d52e2d4fe271af2917e1e443bd85b92bf6f9a0f4..80ef97ad1dda2050cfd3f1a821b667ff64b41376 100644
+--- a/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
++++ b/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
+@@ -22,7 +22,7 @@ import { isNativeLocalLocation as supportsCodexStructuredLocation } from '../../
+ import { supportsClaudeStructuredLocation } from '../../../claude/structured/launch/claude-structured-location-support'
+ import { supportsAcpStructuredLocation } from '../../../acp/session/acp-structured-location-support'
+ import { PI_RPC_RUNTIME_METADATA } from '../../../pi/rpc-runtime-metadata'
+-import { claudeRouterFor } from '../../../claude-accounts/profiles/routing/claude-account-pins'
++import { readyClaudeRouterFor } from '../../../claude-accounts/profiles/routing/claude-account-pins'
+ import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
+ import {
+   resolveStructuredClaudeAccountHomePath,
+@@ -227,7 +227,7 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
+             launchEnv,
+             wslDistro: location?.wslDistro ?? null,
+             ...(purpose === 'launch' || purpose === 'identity' ? { purpose: 'identity' } : {}),
+-            ...(location ? { router: claudeRouterFor({ location, sessionId }) } : {}),
++            ...(location ? { router: await readyClaudeRouterFor({ location, sessionId }) } : {}),
+             getClaudeConfigDirectory: services.getClaudeConfigDirectory
+           })
+         )
+diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
+index 8fd4a0b08a209fcb936179dd7832b7c0b8681125..bc7de2ef031aae79d34ba2cb7afd9a141f0afc72 100644
+--- a/src/main/runtime/orca-runtime-bot-session-host.ts
++++ b/src/main/runtime/orca-runtime-bot-session-host.ts
+@@ -29,6 +29,7 @@ import type { BotWorkspacePlace } from '../../shared/bots/bot-spawned-agent-mute
+ import { listeningClients } from './orchestration/federation/client-asks/client-ask-listeners'
+ import { OrcaRuntimeWithBots } from './orca-runtime-bots'
+ import { BotClaudeAccounts } from '../bots/bot-claude-account'
++import { botClaudeStandInHost } from '../bots/bot-claude-stand-in-host'
+ 
+ /** The bot side of the structured chat host and phone attention, layered on the bots it reads. */
+ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots {
+@@ -36,7 +37,12 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots
+     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this abstract base is only ever instantiated as OrcaRuntimeService.
+     this as unknown as OrcaRuntimeService,
+     () => this.store?.getBots?.() ?? [],
+-    () => this.store
++    () => this.store,
++    botClaudeStandInHost(
++      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: as above.
++      () => this as unknown as OrcaRuntimeService,
++      () => this.accounts.usageRateLimits()
++    )
+   )
+ 
+   protected abstract scrubBotToolSecrets(bot: WiredBot, agent?: BotAgent): Promise<void>
+diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
+index a25f5fcb8afd013e3bce7db3f4a1bf8f4471df59..2268d6a21d0fc8e3821d6fbf463eb9fe89cab913 100644
+--- a/src/main/runtime/rpc/methods/bots.ts
++++ b/src/main/runtime/rpc/methods/bots.ts
+@@ -99,7 +99,11 @@ export const BOT_METHODS = [
+       }
+       const own: BotRosterEntry[] = []
+       const store = runtime.peekStore()
+-      const claudeAccounts = botClaudeAccountFields(store?.getBots?.() ?? [], store?.getSettings())
++      const claudeAccounts = botClaudeAccountFields(
++        store?.getBots?.() ?? [],
++        store?.getSettings(),
++        (botId) => runtime.botClaudeAccounts?.standInLabel(botId)
++      )
+       for (const rosterEntry of roster) {
+         const bot = records?.get(rosterEntry.id)
+         let chats: BotRosterEntry['chats'] | null = null
+diff --git a/src/shared/agent-accounts/claude/claude-profile-routing.ts b/src/shared/agent-accounts/claude/claude-profile-routing.ts
+index ea4d84dc5d1e24b7dff48295ff9639a19a90be8f..650b90b07b2cf68f349527fe528f40664ec0dc7d 100644
+--- a/src/shared/agent-accounts/claude/claude-profile-routing.ts
++++ b/src/shared/agent-accounts/claude/claude-profile-routing.ts
+@@ -14,4 +14,4 @@ export const CLAUDE_PROFILE_SETUP_FAILED_MESSAGE =
+   'The selected Claude account could not be set up. Try again or choose another account.'
+ 
+ export const CLAUDE_BOT_ACCOUNT_UNAVAILABLE_MESSAGE =
+-  'This bot runs only on its own Claude account, which is signed out or was removed. Sign in to that account again, or pick another with `orca bot set --bot <name> --claude-account <id|email|label|system|none>`.'
++  "This bot's own Claude account is signed out or was removed, and no other saved account can take over now. Sign in to it again, pick another with `orca bot set --bot <name> --claude-account <id|email|label|system|none>`, or turn on Settings > AI Provider Accounts > Switch accounts automatically."
+diff --git a/src/shared/bots/bot-claude-account.ts b/src/shared/bots/bot-claude-account.ts
+index 6bf6f9a744a9e32ecbbeb4e563687240f6ddd005..10eac77ed1fa78f818518ecf76b0996e164639c1 100644
+--- a/src/shared/bots/bot-claude-account.ts
++++ b/src/shared/bots/bot-claude-account.ts
+@@ -24,9 +24,17 @@ export function botClaudeAccountField(
+ /** Each bot's `botClaudeAccountField` by bot id. */
+ export function botClaudeAccountFields(
+   bots: readonly Pick<Bot, 'id' | 'claudeAccountId'>[],
+-  settings?: Accounts
++  settings?: Accounts,
++  /** The account standing in for a bot's own one now. */
++  standIn?: (botId: string) => string | undefined
+ ): Map<string, { claudeAccount?: string }> {
+-  return new Map(bots.map((bot) => [bot.id, botClaudeAccountField(bot, settings)]))
++  return new Map(
++    bots.map((bot) => {
++      const field = botClaudeAccountField(bot, settings)
++      const now = field.claudeAccount && standIn?.(bot.id)
++      return [bot.id, now ? { claudeAccount: `${field.claudeAccount}, now on ${now}` } : field]
++    })
++  )
+ }
+ 
+ function label(bot: Pick<Bot, 'claudeAccountId'>, settings: Accounts): string | null {
+@@ -40,5 +48,5 @@ function label(bot: Pick<Bot, 'claudeAccountId'>, settings: Accounts): string |
+         email: account.email,
+         displayName: getManagedAccountDisplayName(settings.managedAccountDisplayNames, 'claude', id)
+       })
+-    : `removed account ${id}; its Claude chats do not start`
++    : `removed account ${id}`
+ }
+-- 
+2.43.0
+

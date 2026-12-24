@@ -1,0 +1,1220 @@
+From 495810ad4a153c4d770bbafaa2bca9f50b77c046 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Wed, 23 Dec 2026 12:10:39 +0000
+Subject: [PATCH 36/36] feat(bots): use every Claude account before the next
+ agent, and come back
+
+On top of the ports of stablyai/orca#75866 and #75867, which move a chat to its
+next agent before another account of the same agent is tried and never bring it
+back:
+
+- A move to the next agent waits for the account switch's own verdict, so every
+  saved account with room goes first. It also follows when the account a chat was
+  switched to fails as well.
+- A new turn goes back to the bot's own agent once that has room, and goes
+  straight to the next agent while every account is known to be spent. A turn is
+  never moved while it runs, and a chat a person moved stays there.
+- With everything spent the chat says so, with the earliest reset, and goes on
+  with whichever resets first.
+- A bot's workers use the bot's list by default, not the host's shared one.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/cli/specs/bot-show.ts                     |   2 +-
+ src/cli/specs/orchestration-worker-specs.ts   |   2 +-
+ src/main/bots/bot-agent-fallback.ts           |  90 ++++++--
+ src/main/bots/bot-agent-room.ts               | 134 ++++++++++++
+ src/main/bots/bot-agent-routing-host.ts       |  31 +++
+ src/main/bots/bot-agent-routing.test.ts       | 153 +++++++++++++
+ src/main/bots/bot-agent-routing.ts            | 203 ++++++++++++++++++
+ src/main/bots/bot-claude-account-note.ts      |  11 +-
+ src/main/bots/bot-claude-account.ts           |  25 ++-
+ src/main/bots/bot-claude-stand-in.ts          |   9 +-
+ src/main/bots/bot-provider-switch-sync.ts     |  11 +-
+ src/main/bots/bot-worker-fallback.ts          |  18 ++
+ ...agent-session-account-switch-controller.ts |   6 +
+ ...session-usage-limit-fallback-order.test.ts |  76 +++++++
+ ...gent-session-usage-limit-fallback-types.ts |   7 +
+ ...ured-agent-session-usage-limit-fallback.ts |  23 +-
+ .../runtime/orca-runtime-bot-session-host.ts  |   6 +
+ .../start/local-worker-start-dispatch.ts      |  15 +-
+ 18 files changed, 779 insertions(+), 43 deletions(-)
+ create mode 100644 src/main/bots/bot-agent-room.ts
+ create mode 100644 src/main/bots/bot-agent-routing-host.ts
+ create mode 100644 src/main/bots/bot-agent-routing.test.ts
+ create mode 100644 src/main/bots/bot-agent-routing.ts
+ create mode 100644 src/main/bots/bot-worker-fallback.ts
+ create mode 100644 src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-order.test.ts
+
+diff --git a/src/cli/specs/bot-show.ts b/src/cli/specs/bot-show.ts
+index 646412e2bf63598b2a7e517f87a901a42f656dcd..1861aa3994ec4998a4677c9db5906276bd75770f 100644
+--- a/src/cli/specs/bot-show.ts
++++ b/src/cli/specs/bot-show.ts
+@@ -5,7 +5,7 @@ export const BOT_SET_FLAGS = ['bot', 'agent', 'model', 'effort', 'claude-account
+ 
+ export const BOT_SET_RUN_NOTES = [
+   '--claude-account keeps the bot, its automation runs and its workers on one saved Claude account, whatever `orca account select` picks; `system` is this computer’s own sign-in and `none` follows the selection again. It is their preferred account: at its limit, or once it is signed out or removed, they go on with the next saved Claude account that has room, and they return when it has room again. Nobody else’s account changes, and the chat says so at each switch. This needs Settings > AI Provider Accounts > Switch accounts automatically on that computer; with it off they stop with a message.',
+-  '--fallback picks what happens when the agent a bot’s chat runs on hits a usage, quota or rate limit. `shared` (the default) follows the shared Fallback agents list in Orca Settings, `none` turns it off, and an ordered, comma-separated list of up to five entries gives the bot its own list. Each entry is `agent[:model[@effort]]` with the model id `orca agent models --agent <agent>` lists, for example `claude:opus@high,claude:sonnet,codex`; no model is the agent’s default. Only a last `@` followed by an effort word splits off the effort, so a model id that holds `:` or `@` (`qwen3:8b`, `model@20250514`) still works. The same agent may appear again with another model. The chat continues on the next entry in the list; an entry that is the bot’s primary agent on its model is skipped, and an entry with no model skips that agent on any model. With none, the usual recovery, such as waiting for the reset, still applies. Other errors, sign-in problems and an agent picked in the message that hit the limit never move the chat.'
++  '--fallback picks what happens when the agent a bot’s chat runs on hits a usage, quota or rate limit. `shared` (the default) follows the shared Fallback agents list in Orca Settings, `none` turns it off, and an ordered, comma-separated list of up to five entries gives the bot its own list. Each entry is `agent[:model[@effort]]` with the model id `orca agent models --agent <agent>` lists, for example `claude:opus@high,claude:sonnet,codex`; no model is the agent’s default. Only a last `@` followed by an effort word splits off the effort, so a model id that holds `:` or `@` (`qwen3:8b`, `model@20250514`) still works. The same agent may appear again with another model. With Settings > AI Provider Accounts > Switch accounts automatically on, every other saved account of that agent that has room goes first. Then the chat continues on the next entry in the list, says so, and returns to the bot’s own agent once that has room; the bot’s workers use the same list; an entry that is the bot’s primary agent on its model is skipped, and an entry with no model skips that agent on any model. With none, the usual recovery, such as waiting for the reset, still applies. Other errors, sign-in problems and an agent picked in the message that hit the limit never move the chat.'
+ ]
+ 
+ export const BOT_SHOW_COMMAND_SPECS: CommandSpec[] = [
+diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
+index 1cb6c82349925ca7f75c9183000e3740bd00a8a1..eb07f9bd6c149315f4f1fbfab8656205b0d024a5 100644
+--- a/src/cli/specs/orchestration-worker-specs.ts
++++ b/src/cli/specs/orchestration-worker-specs.ts
+@@ -49,7 +49,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+       'A terminal the user kept open takes --terminal work and stays kept open.',
+       '--agent takes an Orca agent id enabled on the worker server, such as claude, codex, copilot, cursor, antigravity, dsh, muse, zcode, opencode, or opencode2.',
+       '--model supports Claude, Codex, Copilot, Cursor, Antigravity, Grok, and Muse opaque provider model ids; --effort requires --model. OMP also takes its model roles and selectors (such as @worker or provider/model:level), with --effort as its thinking level. Neither can combine with --terminal. OpenCode model selection requires an existing worktree, a verified execution-host CLI, and an available model, with optional --effort (none, minimal, low, medium, high, xhigh, max, default; terminal non-default effort requires OpenCode 2.x). Pi takes a provider/id --model and maps --effort to its --thinking level (off, minimal, low, medium, high, xhigh, max). DeepSeek Harness (dsh) takes a provider/model or bare model id and optional --effort in Chat mode. Other agents, including zcode, launch with the model from their own config.',
+-      "--fallback-agent <agent[:model[@effort]][,…]> (repeat it or comma-separate) gives the worker an ordered list of other agents, each optionally on a model and effort, for example claude:opus@high,claude:sonnet,codex; no model is the agent's default. The model id is the one --model takes; only a last @ followed by an effort word splits off the effort, so ids holding : or @ still work. The same agent may appear again on another model. The worker starts and stays on --agent. When that agent hits a confirmed usage, quota or rate limit, or cannot start because it waits on an interactive sign-in, Orca stops it and starts the same Task on the next agent in the list, in the same workspace, and tells the coordinator; worker-show names the agent that actually ran. An ordinary error, a failed build, a review comment or a worker started with --model (a model belongs to one agent) never moves it. Without the flag the worker uses the host's shared Fallback agents list from Settings; --fallback-agent a,b replaces it for this worker, and --fallback-agent none (or an empty shared list) keeps the worker on --agent. The agent and model it starts on, and an entry with no model for that agent, are dropped from the list. A move to an entry with a model is Orca's, so that worker may move on again. An explicit list can't be combined with --terminal or --on; those starts and --model starts ignore the shared list.",
++      "--fallback-agent <agent[:model[@effort]][,…]> (repeat it or comma-separate) gives the worker an ordered list of other agents, each optionally on a model and effort, for example claude:opus@high,claude:sonnet,codex; no model is the agent's default. The model id is the one --model takes; only a last @ followed by an effort word splits off the effort, so ids holding : or @ still work. The same agent may appear again on another model. The worker starts and stays on --agent. When that agent hits a confirmed usage, quota or rate limit, or cannot start because it waits on an interactive sign-in, Orca stops it and starts the same Task on the next agent in the list, in the same workspace, and tells the coordinator; worker-show names the agent that actually ran. An ordinary error, a failed build, a review comment or a worker started with --model (a model belongs to one agent) never moves it. Without the flag a worker that a bot starts uses that bot's list (orca bot set --fallback), and any other uses the host's shared Fallback agents list from Settings; --fallback-agent a,b replaces it for this worker, and --fallback-agent none (or an empty shared list) keeps the worker on --agent. The agent and model it starts on, and an entry with no model for that agent, are dropped from the list. A move to an entry with a model is Orca's, so that worker may move on again. An explicit list can't be combined with --terminal or --on; those starts and --model starts ignore the shared list.",
+       'Finished workers close on their own unless started with --keep-open; a worker started in a new worktree (new-child or new-top-level) is kept open when the receipt says keepOpenByDefault, so release it when no one will use its chat.',
+       'New worktrees use agent-first creation; without --setup, setup runs only when the project runs it by default, and setup that includes shared orca.yaml commands is skipped until they are approved for the repository (approve them in Orca or pass --setup run). Repository start-immediately runs setup beside the agent; wait-for-setup gates agent readiness and task input.',
+       'New worktrees without --name get the name Orca gives an unnamed workspace; the receipt names it. Servers older than this change still require --name.',
+diff --git a/src/main/bots/bot-agent-fallback.ts b/src/main/bots/bot-agent-fallback.ts
+index b89366f84d5365d22b1bedc55b5792cdee8b004f..25d132e9c352c9070e3c347fa5a3c51cfcf18690 100644
+--- a/src/main/bots/bot-agent-fallback.ts
++++ b/src/main/bots/bot-agent-fallback.ts
+@@ -9,6 +9,8 @@ import type {
+   UsageLimitFallbackFrom,
+   UsageLimitProviderFallback
+ } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-types'
++import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
++import type { BotAgentRouting } from './bot-agent-routing'
+ import type { BotController } from './bot-controller'
+ import type { BotLookAroundStore } from './bot-look-around-store'
+ 
+@@ -20,6 +22,10 @@ export type BotAgentFallbackDeps = {
+   /** The host's settings, for the shared list a bot in `shared` mode follows. */
+   getSettings?: () => SharedFallbackAgentsSettings
+   now?: () => number
++  /** Which agents have usage left, and what the chat is told; absent, a chat only moves forward. */
++  agentRouting?: BotAgentRouting
++  /** The bot's own agent with its launch choices, where a chat returns to. */
++  ownTarget?: (bot: Bot) => StructuredAgentSessionTargetSelection
+ }
+ 
+ type PendingMove = {
+@@ -55,23 +61,50 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
+     await deps.bots.update(bot.id, { lastFallback })
+     return true
+   }
++  const { agentRouting: routing, ownTarget } = deps
++  const movableBot = (session: AgentSessionRecord): Bot | null => {
++    const bot = deps.botOfRecord(session)
++    return !bot ||
++      bot.paused ||
++      deps.lookAround?.botOfLook(session.sessionId) ||
++      deps.lookAround?.botOfTidyUp(session.sessionId)
++      ? null
++      : bot
++  }
++  const remaining = (session: AgentSessionRecord, bot: Bot) =>
++    remainingBotFallbackEntries(
++      bot,
++      {
++        agent: session.provider,
++        model: session.options?.model,
++        effort: session.options?.effort
++      },
++      deps.getSettings?.()
++    )
+   const fallback: UsageLimitProviderFallback = {
+     candidates: (session) => {
+-      const bot = deps.botOfRecord(session)
+-      return !bot ||
+-        bot.paused ||
+-        deps.lookAround?.botOfLook(session.sessionId) ||
+-        deps.lookAround?.botOfTidyUp(session.sessionId)
+-        ? []
+-        : remainingBotFallbackEntries(
+-            bot,
+-            {
+-              agent: session.provider,
+-              model: session.options?.model,
+-              effort: session.options?.effort
+-            },
+-            deps.getSettings?.()
+-          )
++      const bot = movableBot(session)
++      if (!bot) {
++        return []
++      }
++      const entries = remaining(session, bot)
++      return routing && ownTarget ? routing.open(session, bot, entries, ownTarget(bot)) : entries
++    },
++    limited: (session, cut) => {
++      const bot = movableBot(session)
++      if (bot && routing?.explains(bot)) {
++        routing.noteLimit(session, cut)
++      }
++    },
++    waits: (session, cut) => {
++      const bot = movableBot(session)
++      if (bot) {
++        routing?.waits(session, bot, cut)
++      }
++    },
++    explains: (session) => {
++      const bot = movableBot(session)
++      return bot !== null && routing?.explains(bot) === true
+     },
+     begin: (sessionId, to, clientMessageId, from) => {
+       pending.set(sessionId, { to, clientMessageId, ...(from ? { from } : {}) })
+@@ -100,6 +133,13 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
+   }
+   return {
+     fallback,
++    /** Where the chat's next own turn goes when its agent has no usage left, or its bot's has again. */
++    nextTurn(session: AgentSessionRecord): StructuredAgentSessionTargetSelection | undefined {
++      const bot = session.defaultSwitchDismissedAt === undefined ? movableBot(session) : null
++      return bot && routing && ownTarget
++        ? routing.nextTurn(session, bot, remaining(session, bot), ownTarget(bot))
++        : undefined
++    },
+     /** The chat just switched agent: whether a usage limit caused it, which is then recorded on the
+      *  bot as the agent that ran. The bot's own agent is never changed by it. */
+     async switched(
+@@ -108,14 +148,30 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
+       clientMessageId?: string
+     ): Promise<boolean> {
+       const move = pending.get(session.sessionId)
++      const bot = deps.botOfRecord(session)
++      const named = routing?.takeNamed(session) === true
+       if (!move || clientMessageId === undefined || move.clientMessageId !== clientMessageId) {
+-        return false
++        if (bot) {
++          routing?.switched(session, bot, named)
++        }
++        return (
++          named &&
++          bot !== null &&
++          previousProvider !== undefined &&
++          isBotAgent(session.provider) &&
++          record(
++            session.sessionId,
++            bot,
++            { to: { agent: session.provider, ...session.options }, clientMessageId: '' },
++            previousProvider
++          )
++        )
+       }
+       pending.delete(session.sessionId)
+-      const bot = deps.botOfRecord(session)
+       if (move.to.agent !== session.provider || !bot || previousProvider === undefined) {
+         return false
+       }
++      routing?.switched(session, bot, true)
+       return record(session.sessionId, bot, move, previousProvider)
+     }
+   }
+diff --git a/src/main/bots/bot-agent-room.ts b/src/main/bots/bot-agent-room.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c9a2ea6fff06f9cde1b9789edb5d746bb02dcee9
+--- /dev/null
++++ b/src/main/bots/bot-agent-room.ts
+@@ -0,0 +1,134 @@
++// Which of a bot's agents has usage left: every saved account of an agent counts before the next agent does.
++import { deriveAccountQuotaDemand } from '../../shared/agent-accounts/next-account-in-order'
++import type { AccountQuotaDemand } from '../../shared/agent-accounts/next-account-in-order'
++import * as cooldowns from '../../shared/agent-accounts/account-cooldown-codec'
++import type { OrderedAccountProvider } from '../../shared/agent-accounts/provider-account-order'
++import { switchDestinationBlock } from '../../shared/agent-accounts/switch-destination'
++import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
++import type { Bot } from '../../shared/bot-types'
++import { BoundedMap } from '../../shared/collections/bounded-map'
++import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
++import { applyManagedCooldownUpdates } from '../../shared/settings/account-fallback-cooldowns'
++import { readPausedAccountIds } from '../../shared/settings/paused-accounts'
++import {
++  attemptIdentity,
++  type HostUsageLimitCut
++} from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-chain'
++import { usageLimitCutLaunch } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-relaunch'
++import type { AccountSwitchStatePatch } from '../providers/accounts/automatic-account-switch'
++import type { AccountSwitchSettings } from '../providers/accounts/automatic-switch-reason'
++import { hostSelectionId } from '../providers/accounts/host-account-mutation-queue'
++
++export type BotAgentRoomHost = {
++  settings(): AccountSwitchSettings | undefined
++  saveCooldowns(patch: AccountSwitchStatePatch): void
++  /** Undefined while the account has room or is unknown; else when it frees, null when unknown. */
++  spentUntil(
++    provider: OrderedAccountProvider,
++    account: string | null,
++    demand: AccountQuotaDemand,
++    now: number
++  ): number | null | undefined
++  /** The Claude account the bot runs on when it has one of its own. */
++  claudeAccountOf(botId: string): string | undefined
++  /** A Claude account a launch found signed out, beyond what its saved record says. */
++  claudeAccountIsOut?(account: string): boolean
++  now?: () => number
++}
++
++/** `freesAt`: when a spent agent has room again, null when no reset is known. */
++export type AgentRoom = { room: true } | { room: false; freesAt: number | null }
++
++const isMetered = (agent: string): agent is OrderedAccountProvider =>
++  agent === 'claude' || agent === 'codex'
++
++export class BotAgentRoom {
++  /** Cuts already recorded: a reading that shows room again must not be overruled by them. */
++  private readonly recorded = new BoundedMap<string, string>({ maxEntries: 2_000 })
++
++  constructor(private readonly host: BotAgentRoomHost) {}
++
++  now = (): number => this.host.now?.() ?? Date.now()
++
++  /** `next`: only the account the bot's next turn would use. `any`: every account Orca may switch to. */
++  of(
++    bot: Pick<Bot, 'id'>,
++    agent: string,
++    model: string | undefined,
++    scope: 'next' | 'any'
++  ): AgentRoom {
++    const settings = this.host.settings()
++    if (!settings || !isMetered(agent)) {
++      return { room: true }
++    }
++    const roster =
++      (agent === 'claude' ? settings.claudeManagedAccounts : settings.codexManagedAccounts) ?? []
++    const own = agent === 'claude' ? this.host.claudeAccountOf(bot.id) : undefined
++    const current =
++      own === undefined
++        ? hostSelectionId(agent, settings)
++        : own === CLAUDE_SYSTEM_SIGN_IN
++          ? null
++          : own
++    const paused = readPausedAccountIds(settings, agent)
++    const others =
++      scope === 'any' && settings.automaticAccountSwitching === true
++        ? roster.filter((account) => !switchDestinationBlock(account, paused)).map(({ id }) => id)
++        : []
++    const demand = deriveAccountQuotaDemand({ provider: agent, ...(model ? { model } : {}) })
++    const resets: number[] = []
++    for (const id of new Set([current, ...others])) {
++      const saved = roster.find((account) => account.id === id)
++      const signedOut =
++        id !== null &&
++        (!saved ||
++          saved.lastAuthenticatedAt <= (saved.signedOutAt ?? -Infinity) ||
++          (agent === 'claude' && this.host.claudeAccountIsOut?.(id) === true))
++      const until = signedOut ? null : this.host.spentUntil(agent, id, demand, this.now())
++      if (until === undefined) {
++        return { room: true }
++      }
++      if (until !== null) {
++        resets.push(until)
++      }
++    }
++    return { room: false, freesAt: resets.length ? Math.min(...resets) : null }
++  }
++
++  /** Keeps a chat's limit as its account's cooldown, so the chat does not return before it is over. */
++  noteLimit(record: AgentSessionRecord, cut: HostUsageLimitCut): void {
++    const settings = this.host.settings()
++    const { provider, sessionId } = record
++    const { signedOut } = cut
++    const identity = attemptIdentity(cut)
++    if (
++      !settings ||
++      !isMetered(provider) ||
++      this.recorded.get(sessionId) === identity ||
++      (signedOut && signedOut.cause !== 'quota')
++    ) {
++      return
++    }
++    this.recorded.set(sessionId, identity)
++    const hit = signedOut
++      ? usageLimitCutLaunch(record, signedOut.fence)
++      : usageLimitCutLaunch(record, cut.fence, cut.launchAccount)
++    const payer = hit.accountId
++      ? cooldowns.hostCooldownPayer(provider, hit.accountId)
++      : hit.route === 'system' || hostSelectionId(provider, settings) === null
++        ? cooldowns.hostCooldownPayer(provider, null)
++        : undefined
++    if (!payer) {
++      return
++    }
++    const now = this.now()
++    const limit = signedOut
++      ? { resetsAt: signedOut.resetsAt, turnEndedAt: signedOut.at }
++      : { ...cut, turnEndedAt: cut.turnEndedAt ?? now }
++    const { explicit, guessed } = cooldowns.cooldownUpdatesFromCut(provider, payer, limit, now)
++    const patch = applyManagedCooldownUpdates(settings, provider, explicit, guessed, now)
++    if (patch) {
++      this.host.saveCooldowns(patch)
++    }
++  }
++}
+diff --git a/src/main/bots/bot-agent-routing-host.ts b/src/main/bots/bot-agent-routing-host.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1e93b3ef1544391fd78423d65f4246343c24185
+--- /dev/null
++++ b/src/main/bots/bot-agent-routing-host.ts
+@@ -0,0 +1,31 @@
++// What this runtime knows of its agents' usage, for where its bots' chats run next.
++import type { OrcaRuntimeService } from '../runtime/orca-runtime'
++import { BotAgentRoom } from './bot-agent-room'
++import { BotAgentRouting, setBotAgentRouting } from './bot-agent-routing'
++import { noteBotChat } from './bot-claude-account-note'
++
++export function installBotAgentRouting(runtime: () => OrcaRuntimeService): BotAgentRouting {
++  const settings = () => runtime().peekStore()?.getSettings()
++  const routing = new BotAgentRouting({
++    room: new BotAgentRoom({
++      settings,
++      saveCooldowns: (patch) => {
++        runtime().peekStore()?.updateSettings?.(patch)
++      },
++      spentUntil: (provider, account, demand, now) =>
++        runtime()
++          .getAutomaticSwitchRuntime()
++          .adapters.get(provider)
++          ?.targetHold?.(account, demand, now),
++      claudeAccountOf: (botId) => runtime().botClaudeAccounts.accountOf(botId),
++      claudeAccountIsOut: (account) => runtime().botClaudeAccounts.isOut(account)
++    }),
++    database: (create) =>
++      (create ? runtime().getOrchestrationDb() : runtime().getExistingOrchestrationDb())?.db ??
++      null,
++    tell: noteBotChat,
++    settings
++  })
++  setBotAgentRouting(routing)
++  return routing
++}
+diff --git a/src/main/bots/bot-agent-routing.test.ts b/src/main/bots/bot-agent-routing.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa5ffcf504750f4a6c6e508771feb2a043295b02
+--- /dev/null
++++ b/src/main/bots/bot-agent-routing.test.ts
+@@ -0,0 +1,153 @@
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
++import type { Bot } from '../../shared/bot-types'
++import { getDefaultSettings } from '../../shared/orca-profiles/constants'
++import type { HostUsageLimitCut } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-chain'
++import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
++import { BotAgentRoom } from './bot-agent-room'
++import { BotAgentRouting } from './bot-agent-routing'
++
++const NOW = Date.UTC(2026, 11, 23, 12)
++const HOUR = 60 * 60_000
++const CODEX = [{ agent: 'codex' as const }]
++const OWN = { agent: 'claude' as const }
++
++let db: OrchestrationDb
++let settings: ReturnType<typeof getDefaultSettings>
++let spent: Record<string, number | null>
++let own: string | undefined
++let now: number
++let told: string[]
++let routing: BotAgentRouting
++
++const start = () => {
++  routing = new BotAgentRouting({
++    room: new BotAgentRoom({
++      settings: () => settings,
++      saveCooldowns: (patch) => Object.assign(settings, patch),
++      spentUntil: (provider, account, _demand, at) => {
++        const until = spent[`${provider}:${account}`]
++        return until === undefined || (until !== null && until <= at) ? undefined : until
++      },
++      claudeAccountOf: () => own,
++      now: () => now
++    }),
++    database: () => db.db,
++    tell: (_sessionId, _id, text) => told.push(text),
++    settings: () => settings
++  })
++}
++
++beforeEach(() => {
++  db = new OrchestrationDb(':memory:')
++  settings = getDefaultSettings('/home/test')
++  settings.automaticAccountSwitching = true
++  settings.claudeManagedAccounts = ['work', 'next'].map((id) => ({
++    id,
++    email: `${id}@example.test`,
++    authMethod: 'subscription-oauth' as const,
++    managedAuthPath: '',
++    createdAt: 1,
++    lastAuthenticatedAt: 1,
++    updatedAt: 1
++  }))
++  settings.activeClaudeManagedAccountId = 'next'
++  spent = {}
++  own = 'work'
++  now = NOW
++  told = []
++  start()
++})
++afterEach(() => db.close())
++
++// oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: routing reads only these bot fields.
++const bot = {
++  id: 'a',
++  name: 'a',
++  agent: 'claude',
++  fallbackMode: 'own',
++  fallbackAgents: ['codex']
++} as unknown as Bot
++const chat = (provider: string, extra: object = {}) =>
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: routing reads only these record fields.
++  ({ sessionId: 'chat', provider, ...extra }) as unknown as AgentSessionRecord
++const next = (provider: string) =>
++  routing.nextTurn(chat(provider), bot, provider === 'claude' ? CODEX : [], OWN)?.agent
++const open = (provider: string) =>
++  routing.open(chat(provider), bot, provider === 'claude' ? CODEX : [], OWN).map((e) => e.agent)
++
++describe('where a bot’s chat runs next', () => {
++  it('leaves Claude only once every Claude account is spent', () => {
++    spent['claude:work'] = NOW + HOUR
++    expect(next('claude')).toBeUndefined()
++    spent['claude:next'] = null
++    expect(next('claude')).toBe('codex')
++    delete spent['claude:next']
++    settings.pausedAccounts = { claude: ['next'] }
++    expect(next('claude')).toBe('codex')
++    settings.pausedAccounts = {}
++    settings.claudeManagedAccounts = settings.claudeManagedAccounts.map((account) =>
++      account.id === 'next' ? { ...account, signedOutAt: 2 } : account
++    )
++    expect(next('claude')).toBe('codex')
++  })
++
++  it('goes nowhere that is spent too, and says what it waits for', () => {
++    spent = {
++      'claude:work': NOW + 2 * HOUR,
++      'claude:next': NOW + HOUR,
++      'codex:null': NOW + 3 * HOUR
++    }
++    expect([next('claude'), open('claude')]).toEqual([undefined, []])
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only the turn is read.
++    routing.waits(chat('claude'), bot, { turnItemId: 'turn' } as HostUsageLimitCut)
++    expect(told).toHaveLength(1)
++    expect(told[0]).toMatch(/^Claude and Codex are out of usage\..*, when Claude resets first\.$/)
++  })
++
++  it('returns to the bot’s own account when that has room, also after a restart', () => {
++    spent = { 'claude:work': NOW + HOUR, 'claude:next': NOW + 2 * HOUR }
++    routing.switched(chat('codex'), bot, true)
++    start()
++    expect([next('codex'), open('codex')]).toEqual([undefined, []])
++    now = NOW + HOUR
++    expect([next('codex'), open('codex')]).toEqual(['claude', ['claude']])
++    routing.switched(chat('claude'), bot, true)
++    start()
++    expect(next('codex')).toBeUndefined()
++  })
++
++  it('never brings back a chat a person moved', () => {
++    routing.switched(chat('codex'), bot, false)
++    expect([next('codex'), open('codex')]).toEqual([undefined, []])
++    routing.switched(chat('codex'), bot, true)
++    routing.switched(chat('codex'), bot, false)
++    expect(next('codex')).toBeUndefined()
++  })
++
++  it('keeps the limit a chat met as that account’s cooldown, once', () => {
++    const record = chat('claude', {
++      launchedAccount: {
++        fence: 3,
++        route: 'managed',
++        accountId: 'next',
++        accountHome: { variable: 'CLAUDE_CONFIG_DIR', path: '/next' }
++      }
++    })
++    const cut = {
++      turnItemId: 'turn',
++      chain: 1,
++      fence: 2,
++      resetsAt: NOW + 3 * HOUR,
++      turnEndedAt: NOW - 1,
++      signedOut: { at: NOW - 1, fence: 3, cause: 'quota' as const, resetsAt: NOW + HOUR }
++    }
++    routing.noteLimit(record, cut)
++    expect(Object.entries(settings.accountCooldowns?.claude ?? {})).toEqual([
++      [expect.stringContaining('next'), NOW + HOUR]
++    ])
++    settings.accountCooldowns = {}
++    routing.noteLimit(record, cut)
++    expect(settings.accountCooldowns).toEqual({})
++  })
++})
+diff --git a/src/main/bots/bot-agent-routing.ts b/src/main/bots/bot-agent-routing.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e060503c1ae0e88b39d2514498b519db6f863405
+--- /dev/null
++++ b/src/main/bots/bot-agent-routing.ts
+@@ -0,0 +1,203 @@
++// Where a bot's chat runs its next turn: its own agent while that has usage, else the next in its list.
++import { agentHostName as nameOf } from '../../shared/agent-launch/catalog/agent-host-name'
++import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
++import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
++import { isBotAgent, type Bot } from '../../shared/bot-types'
++import { BoundedMap } from '../../shared/collections/bounded-map'
++import { effectiveBotFallbackEntries } from '../../shared/bots/bot-fallback-agents'
++import { fallbackEntryTarget } from '../../shared/settings/fallback-agent-entries'
++import type { SharedFallbackAgentsSettings } from '../../shared/settings/shared-fallback-agents'
++import type { HostUsageLimitCut } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-chain'
++import type { UsageLimitFallbackEntry } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-types'
++import type { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
++import type { BotAgentRoom } from './bot-agent-room'
++
++type Database = OrchestrationDb['db']
++
++export type BotAgentRoutingDeps = {
++  room: BotAgentRoom
++  database(create: boolean): Database | null
++  tell(sessionId: string, id: string, text: string): void
++  settings(): SharedFallbackAgentsSettings | undefined
++}
++
++let installed: BotAgentRouting | undefined
++
++/** Set by the runtime that knows its agents' usage; absent, a chat only moves forward through its list. */
++export function setBotAgentRouting(routing: BotAgentRouting | undefined): void {
++  installed = routing
++}
++
++export const installedBotAgentRouting = (): BotAgentRouting | undefined => installed
++
++function whenText(at: number, now: number): string {
++  const date = new Date(at)
++  const time = date.toLocaleTimeString('en-GB', {
++    hour: '2-digit',
++    minute: '2-digit',
++    timeZoneName: 'short'
++  })
++  return at - now < 20 * 60 * 60_000
++    ? time
++    : `${time} on ${date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}`
++}
++
++export class BotAgentRouting {
++  /** Chats Orca took off their bot's own agent, by the agent they run on; a person's switch is not here. */
++  private moved: Map<string, string> | undefined
++
++  /** The agent `nextTurn` last named for a chat, until its switch commits. */
++  private readonly named = new BoundedMap<string, string>({ maxEntries: 2_000 })
++
++  constructor(private readonly deps: BotAgentRoutingDeps) {}
++
++  noteLimit(record: AgentSessionRecord, cut: HostUsageLimitCut): void {
++    this.deps.room.noteLimit(record, cut)
++  }
++
++  private load(): Map<string, string> {
++    if (this.moved) {
++      return this.moved
++    }
++    const db = this.deps.database(false)
++    if (!db) {
++      return new Map()
++    }
++    db.exec(
++      'CREATE TABLE IF NOT EXISTS bot_chats_on_fallback_agent (session_id TEXT PRIMARY KEY, agent TEXT NOT NULL)'
++    )
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the table above pins both columns.
++    const rows = db.prepare('SELECT session_id, agent FROM bot_chats_on_fallback_agent').all() as {
++      session_id: string
++      agent: string
++    }[]
++    this.moved = new Map(rows.map((row) => [row.session_id, row.agent]))
++    return this.moved
++  }
++
++  private isAway(record: AgentSessionRecord, bot: Bot): boolean {
++    return record.provider !== bot.agent && this.load().get(record.sessionId) === record.provider
++  }
++
++  private list(bot: Bot) {
++    return effectiveBotFallbackEntries(bot, this.deps.settings())
++  }
++
++  /** `candidates` for a limited chat: its bot's own agent once that has room, then those not known spent. */
++  open(
++    record: AgentSessionRecord,
++    bot: Bot,
++    remaining: readonly UsageLimitFallbackEntry[],
++    own: StructuredAgentSessionTargetSelection
++  ): UsageLimitFallbackEntry[] {
++    const { room } = this.deps
++    const open = remaining.filter(
++      (entry) =>
++        entry.agent === record.provider || room.of(bot, entry.agent, entry.model, 'any').room
++    )
++    const { model, effort } = own.options ?? {}
++    return this.isAway(record, bot) && room.of(bot, bot.agent, model, 'any').room
++      ? [{ agent: own.agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, ...open]
++      : open
++  }
++
++  /** The agent a new turn goes to when it is not the one the chat runs on. */
++  nextTurn(...args: Parameters<BotAgentRouting['targetOf']>) {
++    const target = this.targetOf(...args)
++    const { sessionId } = args[0]
++    if (target) {
++      this.named.set(sessionId, target.agent)
++    } else {
++      this.named.delete(sessionId)
++    }
++    return target
++  }
++
++  /** Whether the switch that just committed is the one `nextTurn` asked for. */
++  takeNamed(record: AgentSessionRecord): boolean {
++    const named = this.named.get(record.sessionId)
++    this.named.delete(record.sessionId)
++    return named === record.provider
++  }
++
++  private targetOf(
++    record: AgentSessionRecord,
++    bot: Bot,
++    remaining: readonly UsageLimitFallbackEntry[],
++    own: StructuredAgentSessionTargetSelection
++  ): StructuredAgentSessionTargetSelection | undefined {
++    const { room } = this.deps
++    if (this.isAway(record, bot)) {
++      return room.of(bot, bot.agent, own.options?.model, 'next').room ? own : undefined
++    }
++    if (
++      record.provider !== bot.agent ||
++      room.of(bot, bot.agent, record.options?.model, 'any').room
++    ) {
++      return undefined
++    }
++    const next = remaining.find(
++      (entry) => entry.agent !== bot.agent && room.of(bot, entry.agent, entry.model, 'any').room
++    )
++    return next && fallbackEntryTarget(next)
++  }
++
++  /** The chat now runs on `record.provider`; `byOrca` when a limit or its end caused it. */
++  switched(record: AgentSessionRecord, bot: Bot, byOrca: boolean): void {
++    const { sessionId, provider } = record
++    const away = byOrca && provider !== bot.agent
++    if (!away && !this.load().has(sessionId)) {
++      return
++    }
++    const db = this.deps.database(true)
++    this.load()
++    if (away) {
++      db?.prepare(
++        'INSERT OR REPLACE INTO bot_chats_on_fallback_agent (session_id, agent) VALUES (?, ?)'
++      ).run(sessionId, provider)
++      this.moved?.set(sessionId, provider)
++    } else {
++      db?.prepare('DELETE FROM bot_chats_on_fallback_agent WHERE session_id = ?').run(sessionId)
++      this.moved?.delete(sessionId)
++    }
++    if (byOrca) {
++      const own = nameOf(bot.agent)
++      this.deps.tell(
++        sessionId,
++        `bot-agent:${this.deps.room.now()}`,
++        away
++          ? `No ${own} account can take this now, so this chat goes on with ${nameOf(provider)}. It returns to ${own} once that has room.`
++          : `${own} has room again, so this chat is back on it.`
++      )
++    }
++  }
++
++  /** Whether Orca explains this chat's limits with the bot's whole list, not one agent's accounts. */
++  explains(bot: Bot): boolean {
++    return this.list(bot).length > 0
++  }
++
++  /** Nothing in the bot's list has room: says what the chat waits for, once per limit. */
++  waits(record: AgentSessionRecord, bot: Bot, cut: HostUsageLimitCut): void {
++    const { room } = this.deps
++    const agents = [...new Set([bot.agent, ...this.list(bot).map(({ agent }) => agent)])]
++    const rooms = agents.map((agent) => ({ agent, ...room.of(bot, agent, undefined, 'any') }))
++    const spent = rooms.flatMap((entry) => (entry.room ? [] : [entry]))
++    if (!isBotAgent(record.provider) || spent.length < rooms.length || spent.length < 2) {
++      return
++    }
++    const first = spent
++      .flatMap(({ agent, freesAt }) => (freesAt === null ? [] : [{ agent, freesAt }]))
++      .toSorted((a, b) => a.freesAt - b.freesAt)[0]
++    const names = spent.map(({ agent }) => nameOf(agent))
++    this.deps.tell(
++      record.sessionId,
++      `bot-agent-wait:${cut.turnItemId}`,
++      `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are out of usage. This chat goes on by itself ${
++        first
++          ? `at ${whenText(first.freesAt, room.now())}, when ${nameOf(first.agent)} resets first`
++          : 'once one of them has room'
++      }.`
++    )
++  }
++}
+diff --git a/src/main/bots/bot-claude-account-note.ts b/src/main/bots/bot-claude-account-note.ts
+index 9399dafac4ffcf2b8c62d7624ad61555676ebf43..af56c8023225b267db9b92f58210bde2e5815b27 100644
+--- a/src/main/bots/bot-claude-account-note.ts
++++ b/src/main/bots/bot-claude-account-note.ts
+@@ -1,4 +1,4 @@
+-// The line a bot's chat shows when it goes on with another Claude account.
++// The line a bot's chat shows when it goes on with another account or agent.
+ import { randomUUID } from 'node:crypto'
+ import {
+   automaticSwitchMovedToSentence,
+@@ -12,12 +12,15 @@ import { automaticAccountSwitchOnwardMovedText } from '../providers/accounts/aut
+ /** A chat being created has no conversation to write into yet. */
+ const RETRY_MS = [0, 1_000, 5_000, 15_000]
+ 
+-/** Never awaited: a launch that waited for its own chat's journal could wait for itself. */
+ export function noteBotAccountMove(sessionId: string, move: { from?: string; to: string }): void {
+   const text = move.from
+     ? automaticAccountSwitchOnwardMovedText(move.from, move.to)
+     : automaticSwitchMovedToSentence(move.to)
+-  const id = automaticSwitchNoteClientMessageId(`bot-account:${randomUUID()}`)
++  noteBotChat(sessionId, automaticSwitchNoteClientMessageId(`bot-account:${randomUUID()}`), text)
++}
++
++/** Never awaited: a launch that waited for its own chat's journal could wait for itself. */
++export function noteBotChat(sessionId: string, id: string, text: string): void {
+   const write = (attempt: number): void => {
+     setTimeout(() => {
+       const host = getStructuredAgentSessionHost()
+@@ -33,7 +36,7 @@ export function noteBotAccountMove(sessionId: string, move: { from?: string; to:
+         if (attempt + 1 < RETRY_MS.length) {
+           write(attempt + 1)
+         } else {
+-          console.warn('[bots] an account notice could not be written', sessionId, error)
++          console.warn('[bots] a notice could not be written', sessionId, error)
+         }
+       })
+     }, RETRY_MS[attempt]).unref()
+diff --git a/src/main/bots/bot-claude-account.ts b/src/main/bots/bot-claude-account.ts
+index c73f50d6361f65fb6fc118836f6109bec75dc1fe..70f9a9456b7c14f488ef33ce0825a1c88263c92c 100644
+--- a/src/main/bots/bot-claude-account.ts
++++ b/src/main/bots/bot-claude-account.ts
+@@ -84,11 +84,16 @@ export class BotClaudeAccounts {
+   }
+ 
+   /** The bot's own account, or the one standing in for it. */
+-  private accountOf(botId: string | undefined): string | undefined {
++  accountOf(botId: string | undefined): string | undefined {
+     const own = this.ownAccountOf(botId)
+     return botId && own ? (this.standIns?.accountFor(botId, own) ?? own) : undefined
+   }
+ 
++  /** Whether a saved account is removed or has no usable sign-in, as far as Orca has seen. */
++  isOut(account: string): boolean {
++    return this.standIns?.isOut(account) === true
++  }
++
+   /** The account standing in for the bot's own one, for people to read; undefined on its own. */
+   standInLabel(botId: string): string | undefined {
+     const account = this.accountOf(botId)
+@@ -255,15 +260,23 @@ export class BotClaudeAccounts {
+     }
+   }
+ 
+-  refuseRemoteWorker(creator: DispatchCreator, agent: string | undefined): void {
+-    if ((agent ?? 'claude') !== 'claude' || creator.kind === 'system' || !this.active()) {
+-      return
++  /** The bot whose chat or worker, at any depth, starts a worker. */
++  starterOf(creator: DispatchCreator): string | undefined {
++    if (creator.kind === 'system') {
++      return undefined
+     }
+     const db = this.runtime.getOrchestrationDb()
+-    const botId =
++    return (
+       (creator.orcaSessionId ? this.botOfChat(creator.orcaSessionId) : undefined) ??
+       this.botOfDispatch(db, db.resolveCreatorDispatchId(creator))
+-    if (this.accountOf(botId)) {
++    )
++  }
++
++  refuseRemoteWorker(creator: DispatchCreator, agent: string | undefined): void {
++    if ((agent ?? 'claude') !== 'claude' || creator.kind === 'system' || !this.active()) {
++      return
++    }
++    if (this.accountOf(this.starterOf(creator))) {
+       throw new OrchestrationError('agent_unconfigured', REMOTE_REFUSAL, { effectsApplied: false })
+     }
+   }
+diff --git a/src/main/bots/bot-claude-stand-in.ts b/src/main/bots/bot-claude-stand-in.ts
+index 7edcecb80dd3e3b8cfa2f5c0eab486fc04f86166..2489b6d95950cd4e9d48ff9d89ae61f938955895 100644
+--- a/src/main/bots/bot-claude-stand-in.ts
++++ b/src/main/bots/bot-claude-stand-in.ts
+@@ -105,7 +105,7 @@ export class BotClaudeStandIns {
+   }
+ 
+   /** Removed, or signed out since it last signed in. */
+-  private isOut(account: string, settings: AccountSwitchSettings): boolean {
++  isOut(account: string, settings = this.host.settings()): boolean {
+     if (this.unusable.has(account)) {
+       this.recheckLogin(account)
+       return true
+@@ -113,7 +113,7 @@ export class BotClaudeStandIns {
+     if (account === CLAUDE_SYSTEM_SIGN_IN) {
+       return false
+     }
+-    const saved = settings.claudeManagedAccounts?.find(({ id }) => id === account)
++    const saved = settings?.claudeManagedAccounts?.find(({ id }) => id === account)
+     const usage = this.host.usage()
+     const reading =
+       usage &&
+@@ -198,6 +198,11 @@ export class BotClaudeStandIns {
+       return current
+     }
+     if ('reason' in next) {
++      next.skipped?.forEach(({ id, reason }) => {
++        if (reason === 'notSignedIn') {
++          this.unusable.set(id, this.now())
++        }
++      })
+       return undefined
+     }
+     this.moveTo(botId, own, next.candidate.id, { resetsAt: 0 })
+diff --git a/src/main/bots/bot-provider-switch-sync.ts b/src/main/bots/bot-provider-switch-sync.ts
+index 2745f4c5251cf7e760d0a51f4d177f075a1194cd..5bd02d7047a2594beb09f88c87449ec230544048 100644
+--- a/src/main/bots/bot-provider-switch-sync.ts
++++ b/src/main/bots/bot-provider-switch-sync.ts
+@@ -14,6 +14,7 @@ import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/ag
+ import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
+ import type { ProviderSwitchSource } from '../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
+ import { type BotAgentFallbackDeps, createBotAgentFallback } from './bot-agent-fallback'
++import { installedBotAgentRouting } from './bot-agent-routing'
+ import type { BotController } from './bot-controller'
+ import { botHomeFolder } from './bot-home'
+ import { linkBotOwnSkills } from './bot-own-skills'
+@@ -159,14 +160,20 @@ export function createBotProviderSwitchWiring(
+     lookAround?: BotAgentFallbackDeps['lookAround']
+   }
+ ) {
+-  const agentFallback = createBotAgentFallback(deps)
++  const agentFallback = createBotAgentFallback({
++    ...deps,
++    agentRouting: installedBotAgentRouting(),
++    ownTarget: (bot) => botDefaultTarget(bot, deps.getSettings())
++  })
++  const defaultTarget = createBotDefaultTargetResolver(deps)
+   return {
+     usageLimitProviderFallback: agentFallback.fallback,
+     onProviderSwitched: createBotProviderSwitchSync({
+       ...deps,
+       fallbackSwitched: agentFallback.switched
+     }),
+-    resolveDefaultTargetSelection: createBotDefaultTargetResolver(deps),
++    resolveDefaultTargetSelection: (record: AgentSessionRecord) =>
++      agentFallback.nextTurn(record) ?? defaultTarget(record),
+     configuredPermissionMode: createConfiguredPermissionMode(deps)
+   }
+ }
+diff --git a/src/main/bots/bot-worker-fallback.ts b/src/main/bots/bot-worker-fallback.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a389afc535549a0a54c1dc973d8a731628dc0b9
+--- /dev/null
++++ b/src/main/bots/bot-worker-fallback.ts
+@@ -0,0 +1,18 @@
++// A worker goes on with the agents of the bot that started it, not with the host's shared list.
++import {
++  effectiveBotFallbackEntries,
++  type BotFallbackEntry
++} from '../../shared/bots/bot-fallback-agents'
++import type { DispatchCreator } from '../runtime/orchestration/db/dispatch-depth'
++import type { OrcaRuntimeService } from '../runtime/orca-runtime'
++
++/** Undefined when no bot started the worker. */
++export function botWorkerFallbackEntries(
++  runtime: Partial<Pick<OrcaRuntimeService, 'botClaudeAccounts' | 'peekStore'>>,
++  creator: DispatchCreator
++): BotFallbackEntry[] | undefined {
++  const botId = runtime.botClaudeAccounts?.starterOf(creator)
++  const store = botId ? runtime.peekStore?.() : undefined
++  const bot = store?.getBots?.().find(({ id }) => id === botId)
++  return bot && effectiveBotFallbackEntries(bot, store?.getSettings())
++}
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
+index 5774b47b6ab0c7d7f46156fa908458c3d076338e..5efc8eb6d3cb9eb6fb4bc5a160b0e2259e86d5ec 100644
+--- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
+@@ -253,6 +253,12 @@ export function createAccountSwitchController(
+           const canNote = (cut: AutomaticAccountSwitchCut) =>
+             cut.cut.turnEndedAt > adapter.after() &&
+             isCurrent(cut) &&
++            // A chat that can go on with another agent is told so there; a lost sign-in is said here.
++            !(
++              cut.record &&
++              (cut.onward?.cause ?? (cut.onward ? 'signed-out' : 'quota')) === 'quota' &&
++              context.deps.usageLimitProviderFallback?.explains?.(cut.record)
++            ) &&
+             (!!moved || attributionCurrent(cut.id))
+           const wroteReasons =
+             result && 'reasons' in result && active()
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-order.test.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-order.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b81db1742d818507d9b3f4cc2ad6f9d0d4eff12b
+--- /dev/null
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-order.test.ts
+@@ -0,0 +1,76 @@
++/* oxlint-disable typescript/consistent-type-assertions -- SAFETY: fixtures supply only the fields the fallback runner reads. */
++import { expect, it } from 'vitest'
++import type { HostUsageLimitCut } from './structured-agent-session-usage-limit-chain'
++import { UsageLimitProviderFallbackRunner } from './structured-agent-session-usage-limit-fallback'
++
++const NOW = 1_800_000_000_000
++const limited: HostUsageLimitCut = {
++  turnItemId: 'turn-1',
++  resetsAt: NOW + 1000,
++  turnEndedAt: NOW - 1000,
++  chain: 0,
++  fence: 7
++}
++
++async function sentAgents(cut: HostUsageLimitCut, hold: false | 'pending' | 'moved', on = true) {
++  const sent: string[] = []
++  const record = {
++    sessionId: 'chat',
++    provider: 'claude',
++    lease: { runtimeFence: 7 },
++    location: { workspaceId: 'w', executionHostId: 'local' }
++  }
++  const deps = {
++    sessions: new Map([['chat', {}]]),
++    accountSwitch: { holdsEnd: () => hold },
++    host: {
++      logger: { warn: () => {} },
++      usageLimitAutoContinue: {
++        isWorkspaceAsleep: () => false,
++        isAutomaticAccountSwitchingOn: () => on
++      },
++      usageLimitProviderFallback: {
++        candidates: () => [{ agent: 'codex' }],
++        begin: () => {},
++        abort: () => {}
++      },
++      store: {
++        hostId: 'local',
++        isSessionTabVisible: () => true,
++        isSessionInBackground: () => false,
++        getRecord: () => record
++      }
++    },
++    send: async (params: { targetSelection?: { agent: string } }) => {
++      sent.push(params.targetSelection!.agent)
++      return { ok: true }
++    },
++    publish: () => {},
++    now: () => NOW
++  }
++  const cold = { has: () => true, read: async () => cut, readForSweep: async () => cut }
++  const runner = new UsageLimitProviderFallbackRunner(
++    deps as unknown as ConstructorParameters<typeof UsageLimitProviderFallbackRunner>[0],
++    cold as unknown as ConstructorParameters<typeof UsageLimitProviderFallbackRunner>[1],
++    (_id, read) => read,
++    new Map()
++  )
++  await runner.remaining(['chat'])
++  return sent
++}
++
++it('waits for the switch to another account of the same agent before it moves to the next agent', async () => {
++  expect(await sentAgents(limited, 'pending')).toEqual([])
++  expect(await sentAgents(limited, 'moved')).toEqual([])
++  expect(await sentAgents(limited, false)).toEqual(['codex'])
++})
++
++it('moves on when the account it was switched to failed as well', async () => {
++  const failed = {
++    ...limited,
++    signedOut: { at: NOW - 500, fence: 8, cause: 'signed-out' as const }
++  }
++  expect(await sentAgents(failed, 'pending')).toEqual([])
++  expect(await sentAgents(failed, false)).toEqual(['codex'])
++  expect(await sentAgents(failed, false, false)).toEqual([])
++})
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-types.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-types.ts
+index ccae1543b6e68bb886defb3749778df9e4c3559c..11841b364fda32f7e1596927c88ac612fd44316d 100644
+--- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-types.ts
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-types.ts
+@@ -1,4 +1,5 @@
+ import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
++import type { HostUsageLimitCut } from './structured-agent-session-usage-limit-chain'
+ import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
+ 
+ /** Where a move goes: an agent, and the model and effort it runs when set (else its default). */
+@@ -24,6 +25,12 @@ export type UsageLimitProviderFallback = {
+   sent?: (record: AgentSessionRecord, clientMessageId: string) => void
+   /** That send did not move the chat. */
+   abort: (sessionId: string) => void
++  /** No other account of the chat's agent takes over this limit, so its agent is now out of usage. */
++  limited?: (record: AgentSessionRecord, cut: HostUsageLimitCut) => void
++  /** Nowhere to go for this limit: the chat waits. */
++  waits?: (record: AgentSessionRecord, cut: HostUsageLimitCut) => void
++  /** The chat is told of its limits here, so no note says one agent's accounts decide it. */
++  explains?: (record: AgentSessionRecord) => boolean
+ }
+ 
+ export type UsageLimitProviderFallbackDeps = {
+diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
+index be9c70d9d974f7f028c2125f307a549c732de207..d2c693de13a8777bc869d492189d81206858dbcf 100644
+--- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
++++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
+@@ -15,6 +15,7 @@ import {
+ } from './structured-agent-session-usage-limit-chain'
+ import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
+ import { keepMovedModel, runsOnEntry } from './structured-agent-session-usage-limit-fallback-model'
++import type { UsageLimitSweepDeps } from './structured-agent-session-host-background'
+ import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
+ import { usageLimitContinueMutation } from './structured-agent-session-usage-limit-continue-message'
+ import {
+@@ -88,6 +89,7 @@ export async function sendUsageLimitProviderFallback(args: {
+     if (!prior) {
+       attempts.delete(id)
+     }
++    fallback.waits?.(record, cut)
+     return 'none'
+   }
+   if (args.admit?.(id) === false) {
+@@ -183,6 +185,9 @@ function failedAttempt(
+   return attempt.count >= FALLBACK_MAX_ATTEMPTS ? 'none' : 'waiting'
+ }
+ 
++const switchesAccounts = (deps: UsageLimitContinueDeps) =>
++  deps.host.usageLimitAutoContinue?.isAutomaticAccountSwitchingOn?.() === true
++
+ /** A confirmed usage limit of this chat's own agent, which no person's pick or cancel stands against. */
+ function isMovableCut(
+   deps: UsageLimitContinueDeps,
+@@ -191,7 +196,8 @@ function isMovableCut(
+ ): boolean {
+   const { host } = deps
+   return (
+-    cut.signedOut === undefined &&
++    // A continue that failed on the account it was switched to: that switch ended before this move.
++    (cut.signedOut === undefined || switchesAccounts(deps)) &&
+     cut.switchOnly !== true &&
+     cut.explicitPick !== true &&
+     cut.chain < USAGE_LIMIT_CONTINUE_CHAIN_LIMIT &&
+@@ -216,7 +222,7 @@ export class UsageLimitProviderFallbackRunner {
+   private readonly attempts = new Map<string, UsageLimitFallbackAttempt>()
+ 
+   constructor(
+-    private readonly deps: UsageLimitContinueDeps,
++    private readonly deps: UsageLimitSweepDeps,
+     private readonly cold: UsageLimitColdCuts,
+     private readonly activeCut: (
+       id: string,
+@@ -273,12 +279,19 @@ export class UsageLimitProviderFallbackRunner {
+       return null
+     }
+     const raw = await cold.readForSweep(id)
+-    // A failed continue on a switched account stays out even where its quota reads as a plain limit.
+-    const cut = raw === 'unreadable' || raw?.signedOut ? null : this.activeCut(id, raw)
+-    if (!cut) {
++    const cut = raw === 'unreadable' ? null : this.activeCut(id, raw)
++    const record = deps.host.store.getRecord(id)
++    if (
++      !cut ||
++      !record ||
++      (raw !== 'unreadable' && raw?.signedOut && !switchesAccounts(deps)) ||
++      // Every other account of its agent goes first: that switch answers for this limit before a move.
++      deps.accountSwitch?.holdsEnd(id, cut)
++    ) {
+       attempts.delete(id)
+       return null
+     }
++    deps.host.usageLimitProviderFallback.limited?.(record, cut)
+     const outcome = await sendUsageLimitProviderFallback({
+       deps,
+       cold,
+diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
+index bc7de2ef031aae79d34ba2cb7afd9a141f0afc72..a096b3199de04674058c150adcf30ca0891deb92 100644
+--- a/src/main/runtime/orca-runtime-bot-session-host.ts
++++ b/src/main/runtime/orca-runtime-bot-session-host.ts
+@@ -29,6 +29,7 @@ import type { BotWorkspacePlace } from '../../shared/bots/bot-spawned-agent-mute
+ import { listeningClients } from './orchestration/federation/client-asks/client-ask-listeners'
+ import { OrcaRuntimeWithBots } from './orca-runtime-bots'
+ import { BotClaudeAccounts } from '../bots/bot-claude-account'
++import { installBotAgentRouting } from '../bots/bot-agent-routing-host'
+ import { botClaudeStandInHost } from '../bots/bot-claude-stand-in-host'
+ 
+ /** The bot side of the structured chat host and phone attention, layered on the bots it reads. */
+@@ -45,6 +46,11 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots
+     )
+   )
+ 
++  readonly botAgentRouting = installBotAgentRouting(
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: as above.
++    () => this as unknown as OrcaRuntimeService
++  )
++
+   protected abstract scrubBotToolSecrets(bot: WiredBot, agent?: BotAgent): Promise<void>
+ 
+   protected abstract readonly restoredMailRedrive: RestoredMailRedrive
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
+index aae9645e24f2f6df61ce75e4ae0540389f6e62e3..4a021d92d426e1fe04d02395fd8cf2ab958eaa56 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
+@@ -11,8 +11,10 @@ import {
+   normalizeWorkerFallbackEntries,
+   readWorkerFallbackEntries,
+   resolveWorkerFallbackAgents,
+-  workerFallbackFields
++  workerFallbackFields,
++  type WorkerFallbackEntry
+ } from '../../../../../../../shared/orchestration/workers/worker-agent-fallback'
++import { botWorkerFallbackEntries } from '../../../../../../bots/bot-worker-fallback'
+ import type { WorkerStartInput } from './worker-start-input'
+ import type { startLocalWorker } from './local-worker-start'
+ import { startingDispatchCreator } from '../../runs/dispatch-creator'
+@@ -30,7 +32,9 @@ function fallbackStartOptions(
+     'resolveOrchestrationAgentLauncher' | 'getSharedFallbackAgents'
+   >,
+   params: WorkerStartInput,
+-  agent: string | undefined
++  agent: string | undefined,
++  /** The list of the bot that starts the worker; undefined follows the host's shared list. */
++  ofBot: readonly WorkerFallbackEntry[] | undefined
+ ) {
+   const requested =
+     params.fallbackAgents === undefined
+@@ -38,7 +42,7 @@ function fallbackStartOptions(
+       : readWorkerFallbackEntries(params.fallbackAgents, params.fallbackEntries)
+   const list = resolveWorkerFallbackAgents({
+     requested,
+-    shared: requested === undefined ? runtime.getSharedFallbackAgents() : [],
++    shared: requested === undefined ? (ofBot ?? runtime.getSharedFallbackAgents()) : [],
+     movedByFallback: params.agentFallbackFrom !== undefined,
+     modelPinned: params.model !== undefined,
+     reusedTerminal: Boolean(params.terminal),
+@@ -139,6 +143,7 @@ export function createLocalWorkerStartDispatch(
+         { kind: 'setup', action: 'not_applicable', state: 'not_applicable' }
+       ]
+     : []
++  const creator = startingDispatchCreator(runtime, params.from, callerSession, callerScope)
+   const startOptions = {
+     worktree: requestedWorktree,
+     mode,
+@@ -148,7 +153,7 @@ export function createLocalWorkerStartDispatch(
+     baseBranch: params.baseBranch ?? null,
+     terminal: params.terminal ?? null,
+     agent: agent ?? null,
+-    ...fallbackStartOptions(runtime, params, agent),
++    ...fallbackStartOptions(runtime, params, agent, botWorkerFallbackEntries(runtime, creator)),
+     // Mail from a reuse start that never binds still names the agent already running there.
+     launch: params.terminal
+       ? reusedWorkerLaunchReceipt(
+@@ -166,7 +171,7 @@ export function createLocalWorkerStartDispatch(
+       : 'existing_worktree'
+   }
+   const started = db.createStartingWorkerDispatch({
+-    creator: startingDispatchCreator(runtime, params.from, callerSession, callerScope),
++    creator,
+     maxDepth: runtime.getNestedWorkerMaxDepth(),
+     requiredCreatorDispatchId: helperCreator?.id,
+     taskId: existingTask?.id,
+-- 
+2.43.0
+
