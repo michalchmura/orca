@@ -1,4 +1,4 @@
-From 948a85721c5057d3e618c89af1c7f29bcc64a19f Mon Sep 17 00:00:00 2001
+From 0ed3fe698c6cc26911c4c7cb6bb59a0e8dbf06cd Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Mon, 21 Dec 2026 09:52:32 +0000
 Subject: [PATCH] feat(native-chat): link owner/repo#n in folder chats for
@@ -15,10 +15,8 @@ projects?membership=true`, kept for 15 minutes.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../backend-integration-ipc-registration.ts   |  1 +
  .../github/client/fetch/accessible-repos.ts   | 76 +++++++++++++++++++
  .../source-control/github-account-handlers.ts |  2 +
- .../lazy-github-secondary-handlers.ts         |  1 +
  .../gh-bridge-mutations-and-projects.ts       |  2 +
  src/preload/api/github/github-account-api.ts  |  3 +
  .../native-chat-link-peek-context.tsx         |  6 ++
@@ -26,25 +24,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ...iveChatMarkdown.folder-references.test.tsx | 44 +++++++++++
  .../native-chat-markdown-bare-references.ts   | 10 ++-
  .../markdown/use-accessible-repo-forges.ts    | 48 ++++++++++++
- .../backend-integration-ipc-channels.ts       |  1 +
+ src/shared/github/github-ipc-channels.ts      |  1 +
  .../references/bare-forge-references.ts       | 32 +++++++-
- 13 files changed, 231 insertions(+), 9 deletions(-)
+ 11 files changed, 229 insertions(+), 9 deletions(-)
  create mode 100644 src/main/github/client/fetch/accessible-repos.ts
  create mode 100644 src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx
  create mode 100644 src/renderer/src/components/native-chat/markdown/use-accessible-repo-forges.ts
 
-diff --git a/src/main/backend/backend-integration-ipc-registration.ts b/src/main/backend/backend-integration-ipc-registration.ts
-index 2c945ca0cc088dc7487a0f189f3192abc8cb44c0..962a854627759cd5622655f0bc59143ce26d6fe6 100644
---- a/src/main/backend/backend-integration-ipc-registration.ts
-+++ b/src/main/backend/backend-integration-ipc-registration.ts
-@@ -81,6 +81,7 @@ const GITHUB_ISSUE_MUTATION_CHANNELS = [
- 
- const GITHUB_ACCOUNT_CHANNELS = [
-   'gh:viewer',
-+  'gh:accessibleRepos',
-   'gh:checkOrcaStarred',
-   'gh:starOrca',
-   'gh:rateLimit',
 diff --git a/src/main/github/client/fetch/accessible-repos.ts b/src/main/github/client/fetch/accessible-repos.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..8413cf7852fb410bdf27018bc1e5d1b8de029160
@@ -128,10 +114,10 @@ index 0000000000000000000000000000000000000000..8413cf7852fb410bdf27018bc1e5d1b8
 +  return request
 +}
 diff --git a/src/main/ipc/source-control/github-account-handlers.ts b/src/main/ipc/source-control/github-account-handlers.ts
-index 1de59b35ef55a474cdf566637a7bb95eacc546cd..bf41f598749ea01be6993c429e9941845e8f5d6c 100644
+index ce65ee61ae38a8560282a7484fbf82dd67da7e78..7425fff39f09c7d6ca727c5f1edaec2fd0928b4a 100644
 --- a/src/main/ipc/source-control/github-account-handlers.ts
 +++ b/src/main/ipc/source-control/github-account-handlers.ts
-@@ -4,6 +4,7 @@ import { resolveGhAccountRequiredHost } from '../../github/accounts/account-bind
+@@ -5,6 +5,7 @@ import { resolveGhAccountRequiredHost } from '../../github/accounts/account-bind
  import { diagnoseGhAuth } from '../../github/accounts/auth-diagnose'
  import { checkOrcaStarred, starOrca } from '../../github/client/fetch/orca-star'
  import { getAuthenticatedViewer } from '../../github/client/fetch/authenticated-viewer'
@@ -139,26 +125,14 @@ index 1de59b35ef55a474cdf566637a7bb95eacc546cd..bf41f598749ea01be6993c429e994184
  import {
    listGhAccountBindingInventory,
    validateGhAccountBinding
-@@ -16,6 +17,7 @@ import { assertRegisteredGitHubRepo, getGitHubLocalGitOptionArgs } from './githu
- 
- export function registerGitHubAccountHandlers(store: Store, ipc: IpcHandleRegistrar): void {
-   ipc.handle('gh:viewer', () => getAuthenticatedViewer())
-+  ipc.handle('gh:accessibleRepos', () => listAccessibleRepos())
-   ipc.handle('gh:checkOrcaStarred', () => checkOrcaStarred())
-   ipc.handle('gh:starOrca', async (_event, source: unknown) => {
-     const sourceParse = appStarSourceSchema.safeParse(source)
-diff --git a/src/main/ipc/source-control/lazy-github-secondary-handlers.ts b/src/main/ipc/source-control/lazy-github-secondary-handlers.ts
-index 9a2dad4465f2fa6de31bb09375d424f4d66e19b8..15101e030406a86206eca6c4c2641a76efb60ab6 100644
---- a/src/main/ipc/source-control/lazy-github-secondary-handlers.ts
-+++ b/src/main/ipc/source-control/lazy-github-secondary-handlers.ts
-@@ -48,6 +48,7 @@ const GITHUB_ISSUE_MUTATION_CHANNELS = [
- 
- const GITHUB_ACCOUNT_CHANNELS = [
-   'gh:viewer',
-+  'gh:accessibleRepos',
-   'gh:checkOrcaStarred',
-   'gh:starOrca',
-   'gh:rateLimit',
+@@ -21,6 +22,7 @@ export function registerGitHubAccountHandlers(
+ ): void {
+   registerIpcHandlers(ipc, {
+     'gh:viewer': () => getAuthenticatedViewer(),
++    'gh:accessibleRepos': () => listAccessibleRepos(),
+     'gh:checkOrcaStarred': () => checkOrcaStarred(),
+     'gh:starOrca': async (_event, source: unknown) => {
+       const sourceParse = appStarSourceSchema.safeParse(source)
 diff --git a/src/preload/api/github/gh-bridge-mutations-and-projects.ts b/src/preload/api/github/gh-bridge-mutations-and-projects.ts
 index c2d1aedd83da64d151d179286760e00369d8fc0c..ea3b06135b53d9b37bb2dc04042bac1173f40f8a 100644
 --- a/src/preload/api/github/gh-bridge-mutations-and-projects.ts
@@ -438,13 +412,13 @@ index 0000000000000000000000000000000000000000..e18cd403b51c75799ff08ea1cc849a3c
 +  }, [enabled])
 +  return enabled ? forges : NONE
 +}
-diff --git a/src/shared/backend/backend-integration-ipc-channels.ts b/src/shared/backend/backend-integration-ipc-channels.ts
-index 5b31fdd4038d3069c53725a14a623d7a60b8d6bf..5769b5ad80b6bb7fb48507ef072b99069931c8f9 100644
---- a/src/shared/backend/backend-integration-ipc-channels.ts
-+++ b/src/shared/backend/backend-integration-ipc-channels.ts
-@@ -54,6 +54,7 @@ export const BACKEND_INTEGRATION_IPC_INVOKE_CHANNELS = [
-   'gh:listLabels',
-   'gh:listAssignableUsers',
+diff --git a/src/shared/github/github-ipc-channels.ts b/src/shared/github/github-ipc-channels.ts
+index e293db32230285f793fb438a83a07f0a687c2a66..66141651ccc844fbdda66c5b7aec796a01b146ae 100644
+--- a/src/shared/github/github-ipc-channels.ts
++++ b/src/shared/github/github-ipc-channels.ts
+@@ -79,6 +79,7 @@ export type GitHubIssueMutationChannel = (typeof GITHUB_ISSUE_MUTATION_CHANNELS)
+ 
+ export const GITHUB_ACCOUNT_CHANNELS = [
    'gh:viewer',
 +  'gh:accessibleRepos',
    'gh:checkOrcaStarred',
