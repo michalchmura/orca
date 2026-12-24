@@ -24,6 +24,7 @@ Upstream states are as of 2026-12-20.
 | `orca agent read --messages` leaves out tool calls, and `--before` reads older pages, back to the chat's latest `/clear`. `typedInOrca` marks the messages Orca recorded its user typing. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0011](patches/0011-feat-agent-page-agent-read-back-leave-out-tool-calls.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | Issue [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, pages with `--cursor` |
 | `orca orchestration send --file` also works with `--chat new`, so a new chat with a bot starts with your images. `--no-reply` lets a plugin or script mail a bot on a paired server with `--on`, with files. A server without this patch refuses the whole message ([details](#sending-files-to-a-bot)). | Both | [0012](patches/0012-feat-orchestration-send-files-with-a-new-chat-and-to.patch) | [#32](https://github.com/michalchmura/orca/pull/32) | Issues [#60436](https://github.com/stablyai/orca/issues/60436) and [#57079](https://github.com/stablyai/orca/issues/57079), open; PRs [#60557](https://github.com/stablyai/orca/pull/60557) and [#51348](https://github.com/stablyai/orca/pull/51348) by others, open, refuse `--chat new` |
 | `orca bot set --bot <name> --claude-account <account>` runs one bot and all its workers on one saved Claude account, whatever the server selects. At its limit, or once it is signed out or removed, they go on with the next saved Claude account that has room and return when it has room again; nobody else's account changes ([details](#a-claude-account-for-one-bot)). | Server; on a Mac for bots that run there | [0013](patches/0013-feat-bots-run-a-bot-and-its-workers-on-a-Claude-acco.patch), [0031](patches/0031-feat-bots-prepare-a-chat-s-launch-on-its-bot-s-own-C.patch), [0032](patches/0032-fix-bots-keep-a-bot-s-own-account-when-a-manual-swit.patch) (a manual switch of the host's account leaves its chats alone), [0033](patches/0033-feat-bots-let-the-next-saved-Claude-account-stand-in.patch) (the next account stands in) | [#33](https://github.com/michalchmura/orca/pull/33) | PR [#59811](https://github.com/stablyai/orca/pull/59811) by arkadiyg, open (same command and stored field, without workers); issues [#47020](https://github.com/stablyai/orca/issues/47020) and [#72196](https://github.com/stablyai/orca/issues/72196), open |
+| `orca bot set --bot <name> --fallback codex` lets a bot, its automation runs and its workers go on with Codex once no saved Claude account has room, in the same chat with its history, and return to Claude when it has room again. The list can name more agents, in order ([details](#codex-after-claude)). | Both | [0034](patches/0034-feat-bots-ordered-fallback-agents-that-take-over-a-c.patch) (bots) and [0035](patches/0035-feat-orchestration-ordered-fallback-agents-for-unatt.patch) (workers), ports by rimusz; [0036](patches/0036-feat-bots-use-every-Claude-account-before-the-next-a.patch) (every Claude account first, the way back, and the notices); [mac/0005](patches/mac/0005-nq-give-the-journal-reader-room-for-the-fallback-age.patch) (size limit of the desktop build) | [#111](https://github.com/michalchmura/orca/pull/111) | PRs [#75866](https://github.com/stablyai/orca/pull/75866) and [#75867](https://github.com/stablyai/orca/pull/75867) by rimusz, open; 0036 is fork only, issue [#67390](https://github.com/stablyai/orca/issues/67390) asks for the way back |
 | Cmd+\` shows or hides Orca from any app. Cmd+[ and Cmd+] step back and forward through the screens you viewed, each with its tab, splits, sidebars and open bot item, also on paired servers and after a restart. All three can be changed or turned off in **Settings > Shortcuts** ([details](#shortcuts-to-get-back-to-a-screen)). | Mac app | [0014](patches/0014-feat-navigation-show-or-hide-Orca-from-any-app-and-s.patch) | [#35](https://github.com/michalchmura/orca/pull/35) | Issue [#58595](https://github.com/stablyai/orca/issues/58595), open; PRs [#7203](https://github.com/stablyai/orca/pull/7203), [#58599](https://github.com/stablyai/orca/pull/58599) and [#10002](https://github.com/stablyai/orca/pull/10002) by others, open |
 | `orca repo list --icons --json` adds each project's icon, ready for a web page: a picture, an emoji, one of Orca's drawings as SVG with its color, or letters. It also works for paired servers that run official Orca ([details](#project-icons-for-pages)). | Both | [0015](patches/0015-feat-cli-list-each-project-s-icon-ready-to-draw-with.patch) | [#36](https://github.com/michalchmura/orca/pull/36) | None; issue [#49255](https://github.com/stablyai/orca/issues/49255), open, asks to set icons |
 | A plugin can show a number on its own icon in the left app rail, and on the Dock icon, where it is added to Orca's own unread count. It goes away at zero and when the plugin stops ([details](#plugin-badges)). | Mac app; the rail also on Linux and Windows | [0016](patches/0016-feat-plugins-let-a-plugin-show-a-count-on-its-rail-i.patch) | [#37](https://github.com/michalchmura/orca/pull/37) | Issues [#45812](https://github.com/stablyai/orca/issues/45812) (the same call), [#49269](https://github.com/stablyai/orca/issues/49269), [#47354](https://github.com/stablyai/orca/issues/47354) and [#72211](https://github.com/stablyai/orca/issues/72211), open |
@@ -111,8 +112,10 @@ group makes runs queue instead of overlapping.
    [set for upstream main](#updating-the-patches) fits gets that set), then `pnpm tc:node` and the tests the patches touch. It builds
    the orcad template, packs `orca-server-linux-<arch>.tar.gz`, and runs three smokes: upstream's
    start/pair/terminal smoke, `scripts/nq-plugin-smoke.mjs` and `scripts/nq-claude-account-smoke.mjs`.
-   The last gives one bot an account and checks which account every launched Claude gets, with a stub
-   Claude and made-up accounts. The plugin smoke fails on stock
+   The last gives one bot an account and checks which account every launched Claude gets, also at
+   simulated limits, with a stub Claude and made-up accounts. A second run of it (`--part codex`) checks
+   the order across agents with a real Codex CLI that talks to a made-up model
+   (`scripts/nq-codex-model-stub.mjs`). The plugin smoke fails on stock
    orcad with "Plugin service is not available on this runtime". It then loads a fixture plugin
    and drives the panel gateway over HTTP: single-use link, same-origin POST, path cookie,
    sandboxed frame, and a bridge call that reaches the plugin's worker.
@@ -736,6 +739,48 @@ server opens the bot normally but ignores the account and forgets it, so after g
 server, set it again.
 
 `worker-start --account`, which stablyai/orca#59965 adds, is not part of this patch.
+
+
+## Codex after Claude
+
+Patches 0034 to 0036. They do nothing until a bot has a list. Run this on the computer the bot runs on:
+
+```sh
+orca bot set --bot Azoreanian --claude-account me@example.com --fallback codex   # its own account first
+orca bot set --bot Dev --fallback codex            # the selected account first
+orca bot set --bot Dev --fallback codex,gemini     # more agents, in order
+orca bot set --bot Dev --fallback none             # never another agent
+orca bot show --bot Dev                            # the list, and the last move
+```
+
+A bot without a setting follows the list in *Settings > Agents > Fallback agents*, which is empty at
+first. That list has no command.
+
+| | What happens |
+| --- | --- |
+| Claude account at its limit | The next saved Claude account goes on, as [above](#a-claude-account-for-one-bot). |
+| No Claude account has room | The same chat goes on with Codex and keeps its history. The chat says so. |
+| Next turns | They stay on Codex while Claude is spent, without trying Claude first. |
+| Claude has room again | The next new turn goes back to Claude, on the bot's own account. The chat says so. |
+| Nothing has room | The chat names the time of the earliest reset and goes on by itself with whichever resets first. |
+
+A turn is never moved while it runs. A chat you moved to another agent yourself stays there, and a
+message in which you picked an agent never moves.
+
+**Workers.** A worker a bot starts uses the bot's list, unless `worker-start` names one with
+`--fallback-agent`. Its other Claude accounts go first too. Then Orca stops it and starts the same task
+on Codex in the same workspace. The coordinator gets a status with the new Dispatch, and `worker_done`
+comes from there. A worker started with `--model`, `--terminal` or `--on` never changes its agent, only its
+Claude account.
+
+**With automatic account switching off** the other Claude accounts are not tried. A limit then leads
+straight to Codex.
+
+**Every Claude account signed out.** For a bot with an account of its own, the message that finds out is
+refused with the reason and the next one goes to Codex. After a new sign-in the chat returns within
+about 30 seconds. A bot that follows the selected account goes to Codex only at a limit.
+
+**Not covered.** A bot's Look around and Tidy up runs and a paused bot never change agent.
 
 ## Shortcuts to get back to a screen
 
