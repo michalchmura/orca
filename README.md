@@ -1094,6 +1094,20 @@ patches in `upstream-merged` with their lines. A change to `main-only/` or `upst
 count in the series hash, so it makes no release by itself. Until they are folded, a change to a patch
 that has a stand-in must be made in both.
 
+**A release cut from an older commit.** Upstream often cuts a release from a commit some hours or days
+old, and `patches/` may fit only newer code by then. So whenever the set for main fits and `patches/` has
+changed, the sync saves which `nq/automation` commit fitted which upstream commit
+(`scripts/nq-main-sets.sh`). When neither set fits a release, the newest saved set whose upstream commit is
+in that release gets a try. It must pass all the usual checks, plus the web and CLI type checks; otherwise
+the sync fails with its usual issue. The release notes say when a saved set was used.
+
+- Each is a ref, `refs/nq-main-set/<upstream commit>`, not a tag: GitHub's `releases.atom` also lists plain
+  tags and is only ten entries long, so tags would hide releases from the Mac installer. List them with
+  `git ls-remote origin 'refs/nq-main-set/*'`.
+- Only commits that are in `nq/automation` are used, so a ref cannot bring in patches nobody reviewed.
+- The sync removes sets that no later release can need.
+- It helps only if the set for main fitted at that commit, so keep it fitting.
+
 A hunk with one line of context can land in the wrong function when upstream adds lines above it,
 and `git am` reports no error: on v1.4.317 a line of 0008 moved from `openPluginsPage` into
 `openMobilePage`. After a rebase, compare each touched file of the new tree with a `git merge-file`

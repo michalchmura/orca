@@ -138,6 +138,7 @@ jobs:
           git checkout -q -B nq/main FETCH_HEAD
           mapfile -t patches < <(../.nq/scripts/nq-main-patches.sh ../.nq/patches)
           base="$(git rev-parse --short FETCH_HEAD)"
+          echo "upstream=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
           rc=0
           ../.nq/scripts/nq-apply-patches.sh "${patches[@]}" > ../main-report.txt || rc=$?
           cat ../main-report.txt
@@ -165,6 +166,22 @@ jobs:
           # GITHUB_TOKEN works while the new upstream commits leave .github/workflows/ alone.
           if ! git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/main:refs/heads/nq/main; then
             echo "::warning::nq/main not pushed (add an NQ_PUSH_TOKEN secret with contents+workflows)"
+          fi
+      # For a release cut from an older commit than the one patches/ fits by then. Only a help for
+      # later, so a problem here is a warning.
+      - name: Remember the patches that fit upstream main
+        if: steps.apply.outputs.state == 'ok' && github.ref == 'refs/heads/nq/automation'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: ${{ steps.apply.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          export NQ_PUSH_URL="https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git"
+          if ! .nq/scripts/nq-main-sets.sh save .nq "$UPSTREAM"; then
+            echo "::warning::could not save the patches that fit upstream main"
+          fi
+          if ! tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)" || ! .nq/scripts/nq-main-sets.sh prune "$tag"; then
+            echo "::warning::could not remove old saved patches"
           fi
       - name: Quarantine upstream workflows in this fork
         env:
@@ -238,9 +255,15 @@ jobs:
           path: .nq
           persist-credentials: false
       - name: Apply patches
+        id: apply
         run: |
           set -euo pipefail
-          .nq/scripts/nq-apply-series.sh .nq/patches
+          release="$(git rev-parse HEAD)"
+          .nq/scripts/nq-apply-series.sh .nq/patches | tee "$RUNNER_TEMP/apply.txt"
+          if grep -q '^used the saved patches ' "$RUNNER_TEMP/apply.txt"; then
+            tests="$(git diff --name-only --diff-filter=AM "$release" HEAD | grep -E '\.test\.tsx?$' | tr '\n' ' ' || true)"
+            { echo "saved=true"; echo "tests=$tests"; } >> "$GITHUB_OUTPUT"
+          fi
           git log --oneline -n 40 | cat
       - uses: ./.github/actions/install-node-dependencies
       - name: Stamp the fork version
@@ -252,9 +275,16 @@ jobs:
           grep -F "\"version\": \"$APP_VERSION\"" package.json
       - name: Typecheck
         run: pnpm tc:node
+      # Nobody has seen these patches on this release: one that applies can still import a moved file.
+      - name: Typecheck the rest for saved patches
+        if: steps.apply.outputs.saved == 'true'
+        run: |
+          set -euo pipefail
+          pnpm tc:web
+          pnpm tc:cli
       - name: Run the patch series' tests
-        if: needs.plan.outputs.tests != ''
-        run: pnpm test ${{ needs.plan.outputs.tests }} --maxWorkers=2
+        if: steps.apply.outputs.tests != '' || needs.plan.outputs.tests != ''
+        run: pnpm test ${{ steps.apply.outputs.tests || needs.plan.outputs.tests }} --maxWorkers=2
       - uses: ./.github/actions/build-mobile-web-bundle
       - name: Ensure Rust toolchain
         run: |
@@ -329,7 +359,8 @@ jobs:
           git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
           git fetch -q --filter=blob:none --depth=1 upstream "refs/tags/$TAG:refs/tags/$TAG"
           git checkout -q -B nq/release "$TAG"
-          ../.nq/scripts/nq-apply-series.sh ../.nq/patches
+          ../.nq/scripts/nq-apply-series.sh ../.nq/patches | tee ../apply.txt
+          echo "saved=$(sed -n 's/^used the saved patches of //p' ../apply.txt)" >> "$GITHUB_OUTPUT"
           echo "patched=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           target="$GITHUB_SHA"
           if git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" nq/release:refs/heads/nq/release; then
@@ -346,6 +377,7 @@ jobs:
           APP_VERSION: ${{ needs.plan.outputs.app_version }}
           SERIES: ${{ needs.plan.outputs.series }}
           PATCHED: ${{ steps.source.outputs.patched }}
+          SAVED: ${{ steps.source.outputs.saved }}
         run: |
           set -euo pipefail
           cd dist
@@ -355,6 +387,10 @@ jobs:
             echo
             echo "Patched source: \`$PATCHED\` (branch \`nq/release\` when it could be pushed) (\`git am\` of [patches/](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/patches) on \`$TAG\`). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo
+            if [ -n "$SAVED" ]; then
+              echo "Upstream cut this release from an older commit, so it has the patches saved as \`$SAVED\`, not today's."
+              echo
+            fi
             echo "Install on a host: see [README](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#pick-up-a-release)."
             echo
             echo "Mac app: \`orca-nq-macos-arm64.zip\` and \`orca-nq-macos-x64.zip\` join this release when their build finishes, about 40 minutes after the server files. Install with the [README's command](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#mac-app), not by opening the zip."
