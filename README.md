@@ -14,7 +14,7 @@ Upstream states are as of 2026-12-20.
 | Plugins run on a headless `orca serve`: their workers, hooks, events and the `orca plugin` commands work there without the desktop app. | Server | [0001](patches/0001-feat-orcad-host-plugins-on-headless-orca-serve.patch) | [`05aa634`](https://github.com/michalchmura/orca/commit/05aa634536fc40a5b16551e63793e359e301a8e3) | PR [#54680](https://github.com/stablyai/orca/pull/54680), open (this is a port of it) |
 | When a plugin hook set to deny on error fails, the refusal you see is one short line instead of a stack trace with the host's file paths. | Both | [0002](patches/0002-fix-plugins-keep-a-fail-closed-hook-s-reason-short-a.patch) | [`05aa634`](https://github.com/michalchmura/orca/commit/05aa634536fc40a5b16551e63793e359e301a8e3) | None |
 | `orca plugin open` on a server prints a single-use link that opens the plugin's panel in a browser tab on your paired desktop ([details](#server-plugin-panels-on-the-desktop)). | Server | [0003](patches/0003-feat-orcad-open-a-server-plugin-s-panel-in-a-paired-.patch) | [#8](https://github.com/michalchmura/orca/pull/8) | Issues [#52269](https://github.com/stablyai/orca/issues/52269) and [#30852](https://github.com/stablyai/orca/issues/30852), both open |
-| You can answer a bot's Needs you ask with buttons in its chat row, when it has one decision and a single pick. | Mac app | [0004](patches/0004-feat-bots-answer-a-Needs-you-ask-from-its-chat-row.patch) | [#10](https://github.com/michalchmura/orca/pull/10) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open; PR [#74338](https://github.com/stablyai/orca/pull/74338), open |
+| You can answer a bot's Needs you ask with buttons in its chat row, when it has one decision and a single pick. | Mac app | [0004](patches/0004-feat-bots-answer-a-Needs-you-ask-from-its-chat-row.patch) | [#10](https://github.com/michalchmura/orca/pull/10) | Issues [#70416](https://github.com/stablyai/orca/issues/70416) and [#82756](https://github.com/stablyai/orca/issues/82756), open; PR [#74338](https://github.com/stablyai/orca/pull/74338), open |
 | `orca bot avatar --bot <id> --environment <server> --json` prints a bot's avatar: its kind, reference, revision and uploaded image. It only reads, and works with paired servers that run official Orca. It checks the image against its reference, and fails with `bot_avatar_unavailable` when the server cannot read an uploaded picture. | Both | [0005](patches/0005-feat-cli-read-a-bot-s-avatar-with-orca-bot-avatar.patch) | [#20](https://github.com/michalchmura/orca/pull/20) | Issue [#53278](https://github.com/stablyai/orca/issues/53278), open; PR [#75000](https://github.com/stablyai/orca/pull/75000), open |
 | While a workspace or bot of a paired server has the focus, a plugin's sidebar panel shows that server's own copy of the plugin, in Orca's window. Its file editors open in the main area. Plugins opt in; `michalchmura.ensemble` does ([details](#server-plugin-panels-in-the-window)). | Both | [0006](patches/0006-feat-plugins-show-a-paired-server-s-plugin-panel-in-.patch) | [#23](https://github.com/michalchmura/orca/pull/23) | Issue [#52269](https://github.com/stablyai/orca/issues/52269), open |
 | The Needs you row takes your own answer next to the options: typed text, plus images by paste, drop or the file picker. They go to the bot's server as files it can open. Questions without options get the same field. The draft stays with its question, also after a failed send or a restart. | Mac app | [0007](patches/0007-feat-bots-take-typed-text-and-images-as-a-Needs-you-.patch) | [#25](https://github.com/michalchmura/orca/pull/25) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open |
@@ -68,7 +68,7 @@ The fork also adds these, which are not patches:
 | --- | --- |
 | `nq/automation` (default) | This README, `patches/`, the workflows, and `scripts/`. `patches/mac/` goes into the Mac app only. |
 | `main` | A clean mirror of upstream `main`. Never commit to it. |
-| `nq/main` | Upstream `main` plus `patches/`. Rebuilt hourly. Shows early when the next release will conflict. |
+| `nq/main` | Upstream `main` plus `patches/`. Rebuilt hourly while all of them fit. For information only. |
 | `nq/release` | The latest released upstream tag plus `patches/`. This is the source of the newest fork release. |
 
 The fork does not run upstream's own workflows. The sync job disables any that a mirrored push
@@ -81,9 +81,11 @@ registers, and cancels their runs. It leaves the fork's own workflows alone: tho
 Its one job, `pr-check`, takes about two minutes and builds nothing. It runs actionlint (with
 shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, shellcheck on `scripts/*.sh`, the
 tests in `scripts/*.test.mjs` (the server updater, against a fake GitHub and a stubbed systemd), and
-`git am --3way` of `patches/*.patch`, then `patches/mac/*.patch`, on upstream `main` and on the latest
-upstream release. A patch that does not apply fails the check, except that `patches/mac/` only warns
-on `main`. The check names every patch in `patches/` that fails. It also refuses
+`git am --3way` of `patches/*.patch`, then `patches/mac/*.patch`, on the latest upstream release. A
+patch that does not apply there fails the check, which names every one of them. It tries upstream
+`main` too, but that only gives a warning with the names, because we [refit when upstream
+releases](#updating-the-patches). To make it fail the check again, set `MAIN_MUST_FIT` to `'true'` in
+that file. The check also refuses
 [short blob hashes](#updating-the-patches). Branch protection on `nq/automation` requires a PR and a passing `pr-check`.
 
 Last, it runs upstream's `teammate-rules.test.ts` on the patched release. That test fails when a patch
@@ -104,8 +106,8 @@ group makes runs queue instead of overlapping.
 2. **track-main**: fast-forwards `main` from upstream, then applies `patches/` to upstream `main`
    and pushes `nq/main`. Patches that fail here do not fail the run, because releases follow tags.
    `nq/main` then stays as it was, and **main-issue** opens or updates one issue labelled
-   `nq-main-conflict` that names every one of them: the next upstream release will break on these. The
-   issue closes once all of them apply.
+   `nq-main-conflict` that names every one of them. That issue is for information: nothing needs doing
+   before upstream releases. It closes once all of them apply.
 3. **build** (x64 and arm64, on GitHub-hosted runners): checks out the upstream tag, runs
    `git am --3way` on each of `patches/*.patch` (one that fails turns the run red, and the rest are
    still tried so that the issue names them all; a new tag that only the
@@ -1047,20 +1049,36 @@ there by itself:
 
 ## Updating the patches
 
-The issue names every patch that does not apply. One that shares a file with an earlier failed patch
-may fail only because of that one. To rebase the series:
+**When.** Refit the patches when upstream releases and the sync then fails with an `nq-sync-failure`
+issue, which names every patch that does not apply on the new release. Do not refit for upstream `main`.
+On 25 December a fit of `main` held for 20 minutes, and v1.4.323 was cut from an older commit that no
+fit matched, so it needed its own anyway. Until the refit is merged, computers stay on the last release.
+
+**How.** `scripts/nq-refit.sh` rebases the series. It needs git, Python 3 and a clone of upstream:
 
 ```sh
-git clone https://github.com/michalchmura/orca && cd orca
-git fetch https://github.com/stablyai/orca.git 'refs/tags/v1.4.315:refs/tags/v1.4.315'
-git checkout -b rebase v1.4.315
-git am --3way ../path/to/nq/automation/patches/*.patch   # resolve, git am --continue
-# for the Mac app, do the same with patches/mac/*.patch on top, and export it separately
-pnpm install && pnpm tc:node                              # plus the patch tests
-git format-patch --full-index -o /tmp/p v1.4.315..HEAD
-# on a branch from nq/automation, replace patches/*.patch with /tmp/p/*.patch and open a PR into
-# nq/automation; once it is merged, run the workflow
+git clone https://github.com/stablyai/orca && cd orca
+nq=../path/to/nq/automation                       # a branch from nq/automation, checked out elsewhere
+pnpm install                                      # for the formatter, which saves many conflicts
+$nq/scripts/nq-refit.sh start v1.4.323 v1.4.324   # from the release the patches fit to the new one
+# where it stops, edit the files it names (MAIN is upstream, PATCH is ours), then:
+$nq/scripts/nq-refit.sh go
+pnpm install && pnpm tc:node && pnpm tc:web && pnpm tc:cli
+# commit each repair into its patch: git commit --fixup <commit>, git rebase -i --autosquash v1.4.324
+# then the test files that the patches touch, and the builds:
+pnpm run build:cli && pnpm run build:electron-vite && pnpm run verify:built-skills-cli
+$nq/scripts/nq-refit.sh export                    # writes patches/ on the nq/automation branch
 ```
+
+- Upstream often moves files. The script moves our imports along and stops only where both sides changed
+  the same lines. The type checks find the rest, such as a method that moved to another class.
+- `export` leaves one version of each patch: it folds the stand-ins in `main-only/`. It says `REMOVED`
+  for a patch that no commit has. Check that upstream really has that change, and take its row out of
+  the table.
+- Open a PR into `nq/automation`. Once it is merged, the next hourly sync makes the release, or run the
+  workflow by hand. A change to `patches/mac/` also needs a Mac runner.
+
+One failed patch that shares a file with an earlier one may fail only because of that one.
 
 `--full-index` writes full blob hashes. The sync fetches upstream main without file contents, and from
 a short hash git cannot fetch the old version of a file that a 3-way merge needs: it stops with
@@ -1081,8 +1099,8 @@ that never touch the release (`scripts/nq-main-patches.sh`):
 
 The Mac patches have the same: `patches/main-only/mac/`, and `mac/<file name>` in the list.
 
-To make a stand-in, apply the set for main on upstream main, resolve the conflict, and export that one
-commit under the name of the patch it stands in for:
+Stand-ins are no longer needed between releases. To make one all the same, apply the set for main on
+upstream main, resolve the conflict, and export that one commit under the name of the patch it stands in for:
 
 ```sh
 bash ../path/to/nq/automation/scripts/nq-main-patches.sh ../path/to/nq/automation/patches | xargs git am --3way
@@ -1091,8 +1109,8 @@ git format-patch --full-index -1 --start-number 12 --stdout <commit> > .../patch
 
 **The next release is cut from main**, so the release patches may not fit it. Then the sync, the
 Mac app's build and `pr-check` use the set for main on it (`scripts/nq-apply-series.sh`), and that release
-goes out without a change here. Soon after, make that set the only one: move each stand-in over its patch, and delete the
-patches in `upstream-merged` with their lines. A change to `main-only/` or `upstream-merged` does not
+goes out without a change here. The next refit folds the stand-ins and drops the patches in
+`upstream-merged`. A change to `main-only/` or `upstream-merged` does not
 count in the series hash, so it makes no release by itself. Until they are folded, a change to a patch
 that has a stand-in must be made in both.
 
@@ -1108,11 +1126,12 @@ the sync fails with its usual issue. The release notes say when a saved set was 
   `git ls-remote origin 'refs/nq-main-set/*'`.
 - Only commits that are in `nq/automation` are used, so a ref cannot bring in patches nobody reviewed.
 - The sync removes sets that no later release can need.
-- It helps only if the set for main fitted at that commit, so keep it fitting.
+- It helps only if the set for main fitted at that commit. Since we refit on releases only, that is luck.
 
 A hunk with one line of context can land in the wrong function when upstream adds lines above it,
 and `git am` reports no error: on v1.4.317 a line of 0008 moved from `openPluginsPage` into
-`openMobilePage`. After a rebase, compare each touched file of the new tree with a `git merge-file`
+`openMobilePage`. That is about applying a patch
+file; `nq-refit.sh` rebases commits instead. If you apply by hand, compare each touched file of the new tree with a `git merge-file`
 of the old patched file, the old tag's file and the new tag's file.
 
 Keep the series rebaseable: one commit per concern, as few desktop files as possible. Upstream
@@ -1120,6 +1139,20 @@ authorship stays on the ported commit.
 
 A PR that adds, changes or drops a patch also updates the table in
 [Changes on top of upstream](#changes-on-top-of-upstream).
+
+## Naming upstream issues
+
+GitHub closes an issue when a commit or PR text puts one of its closing words in front of it, and that
+works across repositories: a text here closed upstream issue
+[75419](https://github.com/stablyai/orca/issues/75419) by accident. So in every PR title, PR text and
+commit message of this fork, patches included:
+
+- never write "fix", "close" or "resolve", in any form, in front of an upstream issue. That goes for
+  `stablyai/orca#1`, `#1` and the full link. A PR's text becomes the commit message when it is squashed.
+- write "upstream issue" and the link instead.
+
+Issues of this fork may still be closed that way (`Closes #88`). PRs to stablyai/orca are different: they
+need "Fixes #" with an open upstream issue in their description.
 
 ## Pick up a release
 
