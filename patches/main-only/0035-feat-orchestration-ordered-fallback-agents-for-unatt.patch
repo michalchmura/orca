@@ -1,4 +1,4 @@
-From 89bc4aa2f1e11ec5788fa4689f5d575ea3552aec Mon Sep 17 00:00:00 2001
+From 2d0fab81fe3426e6334e0b0b49a312305d87677e Mon Sep 17 00:00:00 2001
 From: rimusz <rimusz@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 11:15:16 +0000
 Subject: [PATCH] feat(orchestration): ordered fallback agents for unattended
@@ -16,6 +16,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/cli/specs/orchestration-worker-specs.ts   |   5 +-
  .../construction/runtime-service-state.ts     |   2 +-
  .../construction/runtime-store-contract.ts    |   8 +-
+ .../runtime-orchestration-database-access.ts  |   9 +
  .../awaiting-worker-start-report.ts           |  13 +-
  .../worker-agent-fallback-handoff.ts          | 216 ++++++++
  .../turn-stops/worker-turn-stop-host-deps.ts  |  19 +-
@@ -26,7 +27,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../start/worker-agent-fallback-move.test.ts  | 506 ++++++++++++++++++
  .../start/worker-agent-fallback-move.ts       | 298 +++++++++++
  .../worker/start/worker-start-input.ts        |   3 +
- .../orchestration-database-binding.ts         |   9 +
  .../agents/behavior/fallback-agents-copy.ts   |  16 +-
  .../orchestration-runtime-capabilities.ts     |   8 +
  .../workers/worker-agent-fallback.test.ts     | 145 +++++
@@ -230,10 +230,10 @@ index ef31720f2b1ce64294110ed47ee39cb3ab5d4932..8208844fb32c277ee75fcd3373966be2
  function startsInNewWorkspace(flags: Map<string, string | boolean>): boolean {
    const worktree = getOptionalStringFlag(flags, 'worktree')
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 09c8907c10b9915b8f7585036afa41c74512935b..1495d59f660ad4049078548650a845c9b2609029 100644
+index 484de05ce4e3a08ca33de3b1b23c184208c84c84..c7f30f884d7462742763cf3864435bd543d42e19 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -5509,6 +5509,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
+@@ -5516,6 +5516,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
    "Never retry, replace or restart work the user cancelled, such as a Task with",
    "result `cancelled`, unless the user asks for it again; Orca does not refuse it.",
    "",
@@ -313,12 +313,12 @@ index 8b197da5dd727889f44c8d1757d38fe00df90754..80410ebcbd808bf5eddfa00791c698b6
        'New worktrees use agent-first creation; without --setup, setup runs only when the project runs it by default, and setup that includes shared orca.yaml commands is skipped until they are approved for the repository (approve them in Orca or pass --setup run). Repository start-immediately runs setup beside the agent; wait-for-setup gates agent readiness and task input.',
        'New worktrees without --name get the name Orca gives an unnamed workspace; the receipt names it. Servers older than this change still require --name.',
 diff --git a/src/main/runtime/construction/runtime-service-state.ts b/src/main/runtime/construction/runtime-service-state.ts
-index ed83f4c33151ec45762fc8baa0f68970509e883d..ddcc00c7369328287a937ded7b34c7919c4424f3 100644
+index c05cf6be8e6ce93bcb688434e1742af5709b9851..4c78cc4dc51c80aca1e2eee0b200729069909cef 100644
 --- a/src/main/runtime/construction/runtime-service-state.ts
 +++ b/src/main/runtime/construction/runtime-service-state.ts
-@@ -297,7 +297,7 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends RuntimeWorkspac
-     isChatMailbox: (mailbox) =>
-       typeof structuredMailboxCustody(mailbox, this._orchestrationDb) === 'object',
+@@ -307,7 +307,7 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends RuntimeWorkspac
+       (mailbox) => this.orchestrationMailboxDeliveryTarget.resolveTerminal(mailbox)
+     ),
      coordinatorApprovals: () => this.coordinatorApprovalsEnabled(),
 -    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps)
 +    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps, this)
@@ -344,6 +344,31 @@ index a6475e933c36b152dec33efc9c42612c7c931dee..cbb9a392b49c60f4ba967be1b4d03315
    updateSettings?: (
      updates: Partial<GlobalSettings>,
      options?: { notifyListeners?: boolean; originWebContentsId?: number }
+diff --git a/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts b/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
+index 759fcc9ffe299d2e35909f95cfbc54a71f5c10e6..741d692998e085696f54638647f3c3c5b31220ba 100644
+--- a/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
++++ b/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
+@@ -1,4 +1,8 @@
+ import { resolveNestedWorkerMaxDepth } from '#shared/orchestration/workers/nested-worker-depth'
++import {
++  readSharedFallbackEntries,
++  type FallbackAgentEntry
++} from '#shared/settings/fallback-agent-entries'
+ import type { AgentActivityOrchestrationResult } from '#shared/rpc-contract/agent-activity/agent-activity-params'
+ import { getAppEnvironment } from '#shared/app-lifecycle/app-environment'
+ import type { AgentTransitionDetector } from '../../../agent-hooks/observations/agent-transition-detector'
+@@ -202,6 +206,11 @@ export abstract class RuntimeOrchestrationDatabaseAccess extends OrcaRuntimeWith
+     }
+   }
+ 
++  /** The host's shared fallback list, which workers started without `--fallback-agent` use. */
++  getSharedFallbackAgents(): FallbackAgentEntry[] {
++    return readSharedFallbackEntries(this.store?.getSettings?.())
++  }
++
+   getNestedWorkerMaxDepth(): number {
+     return resolveNestedWorkerMaxDepth({
+       nestedWorkerMaxDepth: this.store?.getSettings?.()?.nestedWorkerMaxDepth
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts b/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
 index b0ad311fbcbe89b0be9f038c8e9d36381515d58c..e94e56daf08b4419a7aee5afdc3f030f3fc70837 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
@@ -390,7 +415,7 @@ index b0ad311fbcbe89b0be9f038c8e9d36381515d58c..e94e56daf08b4419a7aee5afdc3f030f
  }
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..38b9a7e294dc7e39fff4576e86020cf8742ee28c
+index 0000000000000000000000000000000000000000..ecb155bee7b45a8b5940aabd0c6995825ac89ff0
 --- /dev/null
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
 @@ -0,0 +1,216 @@
@@ -403,7 +428,7 @@ index 0000000000000000000000000000000000000000..38b9a7e294dc7e39fff4576e86020cf8
 +  type WorkerFallbackEntry,
 +  type WorkerFallbackTrigger
 +} from '../../../../../shared/orchestration/workers/worker-agent-fallback'
-+import { parseRecordedWorkerLaunchOptions } from '../../../rpc/methods/orchestration/worker/start/launch/worker-launch-preferences'
++import { parseRecordedWorkerLaunchOptions } from '../../../rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options'
 +import type { OrcaRuntimeService } from '../../../orca-runtime'
 +import type { OrchestrationDb } from '../../db/orchestration-db'
 +import type { DispatchContextRow } from '../../db/orchestration-records'
@@ -650,10 +675,10 @@ index 88343a5c2473f521dd0859487214532d16d0fc3b..60c7e8f0509faae7cd9f2e12fbba85c9
  
  function unrefTimer(run: () => unknown, delayMs: number): { cancel: () => void } {
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
-index 9e5dd6422c0210e16ea6c62c6f8ec2d0147a03ef..b1050070fed28b9886f09c9176346ce81abb8b46 100644
+index 872a3264afff52334ea09f8580286a4fb3e5f76b..3262d497f41b00f7c7e478236dee2dd749e308fa 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
-@@ -63,7 +63,7 @@ export type WorkerTurnStop = {
+@@ -64,7 +64,7 @@ export type WorkerTurnStop = {
    neverStarted?: true
    /** For `start-blocked`: the screen a person must answer, and when the start fails if its agent
     *  is still not ready. */
@@ -662,7 +687,7 @@ index 9e5dd6422c0210e16ea6c62c6f8ec2d0147a03ef..b1050070fed28b9886f09c9176346ce8
    /** For `start-unconfirmed`: where the brief waits, which decides how to check it. */
    startSurface?: 'terminal' | 'chat'
    /** For `start-unconfirmed`: when the brief and its Enter went in, and what the terminal showed since. */
-@@ -138,6 +138,14 @@ export type WorkerTurnStopReportDeps = {
+@@ -143,6 +143,14 @@ export type WorkerTurnStopReportDeps = {
    bindPendingFallback?: (hasPendingFallback: (paneKey: string) => boolean) => void
    /** A chat worker's usage limit Orca promised to continue: its coordinator hears again if it never does. */
    usageLimitStall?: UsageLimitStallTimers
@@ -677,7 +702,7 @@ index 9e5dd6422c0210e16ea6c62c6f8ec2d0147a03ef..b1050070fed28b9886f09c9176346ce8
  }
  
  export function workerTurnStopDispatchId(target: WorkerTurnStopDispatch): string {
-@@ -189,6 +197,16 @@ export function sendWorkerReport(
+@@ -194,6 +202,16 @@ export function sendWorkerReport(
    stored: () => void = () => {}
  ): boolean {
    const dispatchId = workerTurnStopDispatchId(target)
@@ -1667,30 +1692,6 @@ index f457965df292eb14b0839b43b3bdb670757939b2..ff4f28fdf8599b7438d5873c31a27015
  }
  
  export type LocalWorkerStartRequest = {
-diff --git a/src/main/runtime/workspaces/persisted-surfaces/orchestration-database-binding.ts b/src/main/runtime/workspaces/persisted-surfaces/orchestration-database-binding.ts
-index 953515cf383d392ec8d21a24b0e80ab3f9690ada..8d14292016c0508590d85ba8c3f0f368258fab51 100644
---- a/src/main/runtime/workspaces/persisted-surfaces/orchestration-database-binding.ts
-+++ b/src/main/runtime/workspaces/persisted-surfaces/orchestration-database-binding.ts
-@@ -1,3 +1,7 @@
-+import {
-+  readSharedFallbackEntries,
-+  type FallbackAgentEntry
-+} from '../../../../shared/settings/fallback-agent-entries'
- import { resolveNestedWorkerMaxDepth } from '#shared/orchestration/workers/nested-worker-depth'
- import type { AgentTransitionDetector } from '../../../agent-hooks/observations/agent-transition-detector'
- import type { RuntimeCrewReadModelHost } from '../../orchestration/crew/runtime-crew-read-model'
-@@ -120,6 +124,11 @@ export abstract class OrcaRuntimeWithOrchestrationDatabaseBinding extends OrcaRu
-     }
-   }
- 
-+  /** The host's shared fallback list, which workers started without `--fallback-agent` use. */
-+  getSharedFallbackAgents(): FallbackAgentEntry[] {
-+    return readSharedFallbackEntries(this.store?.getSettings?.())
-+  }
-+
-   getNestedWorkerMaxDepth(): number {
-     return resolveNestedWorkerMaxDepth({
-       nestedWorkerMaxDepth: this.store?.getSettings?.()?.nestedWorkerMaxDepth
 diff --git a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts b/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
 index a8c0fd4364eec960dd0fc6ed1412d5da9e123239..2a1e8a47945272dc1490ae8f5e5123a7d25a1520 100644
 --- a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
@@ -2156,7 +2157,7 @@ index b849dc9f8ecb4b7f6e509e4339fe6119f0801757..a4723fdaa5b9b400e7a6a640c52247d9
      })
  )
 diff --git a/src/shared/settings/fallback-agent-entries.ts b/src/shared/settings/fallback-agent-entries.ts
-index 3c0479fbbfd0264675f2b109fb241d639d5e3b21..b7835ab09fea2a96d6f994f70beb3e0aefd9b598 100644
+index 8b2018d6a1b3c5f434bfa099d76a513c4d6ba587..87d2ba3e09fcea3e9d899cce3cc697b0fe4c47da 100644
 --- a/src/shared/settings/fallback-agent-entries.ts
 +++ b/src/shared/settings/fallback-agent-entries.ts
 @@ -67,7 +67,11 @@ export function fallbackModelRefusal(agent: string, model: string): string | und

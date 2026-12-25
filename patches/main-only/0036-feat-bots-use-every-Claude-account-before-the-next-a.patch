@@ -1,4 +1,4 @@
-From 4ac9b75e2d855eb6f156d30bd0418e07fa574302 Mon Sep 17 00:00:00 2001
+From 7c3f15daa1e03462f6eed102e76c68aa30841190 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Wed, 23 Dec 2026 12:10:39 +0000
 Subject: [PATCH] feat(bots): use every Claude account before the next agent,
@@ -73,7 +73,7 @@ index 80410ebcbd808bf5eddfa00791c698b637e9eeb6..c85b1c05330216dc28959ce555afea5f
        'New worktrees use agent-first creation; without --setup, setup runs only when the project runs it by default, and setup that includes shared orca.yaml commands is skipped until they are approved for the repository (approve them in Orca or pass --setup run). Repository start-immediately runs setup beside the agent; wait-for-setup gates agent readiness and task input.',
        'New worktrees without --name get the name Orca gives an unnamed workspace; the receipt names it. Servers older than this change still require --name.',
 diff --git a/src/main/bots/bot-agent-fallback.ts b/src/main/bots/bot-agent-fallback.ts
-index b89366f84d5365d22b1bedc55b5792cdee8b004f..25d132e9c352c9070e3c347fa5a3c51cfcf18690 100644
+index 6b3bc3792e998f358ae5d35e12776a5241d54fb0..d0a06c308f96e2e046fe673936acc29132d81c31 100644
 --- a/src/main/bots/bot-agent-fallback.ts
 +++ b/src/main/bots/bot-agent-fallback.ts
 @@ -9,6 +9,8 @@ import type {
@@ -83,7 +83,7 @@ index b89366f84d5365d22b1bedc55b5792cdee8b004f..25d132e9c352c9070e3c347fa5a3c51c
 +import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
 +import type { BotAgentRouting } from './bot-agent-routing'
  import type { BotController } from './bot-controller'
- import type { BotLookAroundStore } from './bot-look-around-store'
+ import type { BotLookAroundStore } from './look-around/bot-look-around-store'
  
 @@ -20,6 +22,10 @@ export type BotAgentFallbackDeps = {
    /** The host's settings, for the shared list a bot in `shared` mode follows. */
@@ -792,7 +792,7 @@ index 9399dafac4ffcf2b8c62d7624ad61555676ebf43..af56c8023225b267db9b92f58210bde2
        })
      }, RETRY_MS[attempt]).unref()
 diff --git a/src/main/bots/bot-claude-account.ts b/src/main/bots/bot-claude-account.ts
-index c73f50d6361f65fb6fc118836f6109bec75dc1fe..70f9a9456b7c14f488ef33ce0825a1c88263c92c 100644
+index f3584f3a12b172604446d6dde75c5a5ce4daa1c4..b69135e48569340b20490ae10ef7f8a191821761 100644
 --- a/src/main/bots/bot-claude-account.ts
 +++ b/src/main/bots/bot-claude-account.ts
 @@ -84,11 +84,16 @@ export class BotClaudeAccounts {
@@ -877,18 +877,18 @@ index 7edcecb80dd3e3b8cfa2f5c0eab486fc04f86166..2489b6d95950cd4e9d48ff9d89ae61f9
      }
      this.moveTo(botId, own, next.candidate.id, { resetsAt: 0 })
 diff --git a/src/main/bots/bot-provider-switch-sync.ts b/src/main/bots/bot-provider-switch-sync.ts
-index c443adcf7f939df65027fa1013202328bb62e4cd..61eb06118f92439f964041a8504ef13b5b7373ea 100644
+index 1c85365b88e4377646022de351af138571c7646c..b3914c39b5ed4a946ac485aaa6c347f82982d47b 100644
 --- a/src/main/bots/bot-provider-switch-sync.ts
 +++ b/src/main/bots/bot-provider-switch-sync.ts
-@@ -14,6 +14,7 @@ import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/ag
- import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
- import type { ProviderSwitchSource } from '../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
+@@ -17,6 +17,7 @@ import type {
+   ProviderSwitchedHook
+ } from '../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
  import { type BotAgentFallbackDeps, createBotAgentFallback } from './bot-agent-fallback'
 +import { installedBotAgentRouting } from './bot-agent-routing'
  import type { BotController } from './bot-controller'
- import { botHomeFolder } from './bot-home'
- import { linkBotOwnSkills } from './bot-own-skills'
-@@ -162,14 +163,20 @@ export function createBotProviderSwitchWiring(
+ import { botHomeFolder } from './workspaces/bot-home'
+ import { linkBotOwnSkills } from './skills/bot-own-skills'
+@@ -175,14 +176,20 @@ export function createBotProviderSwitchWiring(
      lookAround?: BotAgentFallbackDeps['lookAround']
    }
  ) {
@@ -936,10 +936,10 @@ index 0000000000000000000000000000000000000000..8a389afc535549a0a54c1dc973d8a731
 +  return bot && effectiveBotFallbackEntries(bot, store?.getSettings())
 +}
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-index 9679590a93ac97d793093a896b16d4baaaf9c49a..eabe8db34acc35decd0d60e084402ba3829c6735 100644
+index 6d1efb0eadc34425c58ff3c05d1b58ca9a572ad9..115797a10dad2cadb98ee3d5ea1e17b7143a58b8 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-@@ -274,6 +274,12 @@ export function createAccountSwitchController(
+@@ -283,6 +283,12 @@ export function createAccountSwitchController(
            const canNote = (cut: AutomaticAccountSwitchCut) =>
              cut.cut.turnEndedAt > adapter.after() &&
              isCurrent(cut) &&
@@ -1130,10 +1130,10 @@ index be9c70d9d974f7f028c2125f307a549c732de207..d2c693de13a8777bc869d492189d8120
        deps,
        cold,
 diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
-index 9e51a3d0133deeba61a7e343e3c77df0debb0c23..e5b940bf3655009e5ffe1a547d8bb537818628f6 100644
+index 8273e0af0742ed77a6556481ec4529b317f73266..9f5ae44c1573ba3757c2496f630c328eb6f0f565 100644
 --- a/src/main/runtime/orca-runtime-bot-session-host.ts
 +++ b/src/main/runtime/orca-runtime-bot-session-host.ts
-@@ -31,6 +31,7 @@ import type { BotWorkspacePlace } from '../../shared/bots/bot-spawned-agent-mute
+@@ -31,6 +31,7 @@ import type { BotWorkspacePlace } from '../../shared/bots/work/bot-spawned-agent
  import { listeningClients } from './orchestration/federation/client-asks/client-ask-listeners'
  import { OrcaRuntimeWithBots } from './orca-runtime-bots'
  import { BotClaudeAccounts } from '../bots/bot-claude-account'

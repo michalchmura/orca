@@ -1,4 +1,4 @@
-From 7d6ef913b4e1a4c715965d5b000dfcba0503ed7e Mon Sep 17 00:00:00 2001
+From 66e00f2e86dc896aa2f94bb888813e038e8ddba2 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Mon, 21 Dec 2026 10:03:45 +0000
 Subject: [PATCH] feat(native-chat): show files an agent reply names as cards
@@ -14,7 +14,7 @@ in code and in a reply still streaming stay text.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../find/journal-domain-find-texts.ts         |   8 +-
+ .../find/journal-domain-find-texts.ts         |  13 +-
  .../native-chat/files/NativeChatFileCard.tsx  |  31 ++++-
  .../files/NativeChatAttachmentThumbnail.tsx   |  54 ++++++++
  .../files/native-chat-attachment-thumbnail.ts |  73 ++++++++++
@@ -26,8 +26,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ...tive-chat-reply-attachment-display.test.ts | 104 ++++++++++++++
  .../native-chat-reply-attachment-display.ts   | 131 ++++++++++++++++++
  .../native-chat-text-attachment-references.ts |  94 +++++++++----
- .../native-chat/find/native-chat-find-text.ts |  36 ++++-
- 13 files changed, 681 insertions(+), 80 deletions(-)
+ .../native-chat/find/native-chat-find-text.ts |  38 ++++-
+ 13 files changed, 683 insertions(+), 85 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
  create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
  create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
@@ -36,7 +36,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/native-chat/attachments/native-chat-reply-attachment-display.ts
 
 diff --git a/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts b/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
-index 349c0fc730e3ba84b3ebc6f904b421b9479b730b..40afee2fce03d4e467feb4b25f68b51e8586677a 100644
+index 744869e3f507fdea82f9a91c78047acc05dd4a74..40afee2fce03d4e467feb4b25f68b51e8586677a 100644
 --- a/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
 +++ b/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
 @@ -1,10 +1,7 @@
@@ -51,12 +51,17 @@ index 349c0fc730e3ba84b3ebc6f904b421b9479b730b..40afee2fce03d4e467feb4b25f68b51e
  import { scanNativeChatFindMatches } from '../../../../shared/native-chat/find/native-chat-find-match-count'
  import { hasJournalTextTailTable, hydrateJournalTextTail } from '../text-tail/journal-text-tail'
  import type { JournalSqlScope } from '../chat-reads/journal-sql-scope'
-@@ -104,6 +101,5 @@ function foldFindText(
+@@ -104,11 +101,5 @@ function foldFindText(
    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the admitted payload holds the stored render item.
    const item = JSON.parse(String(payload)) as AgentJournalRenderItem
    const message = projectStructuredItemToNativeChat(hydrateJournalTextTail(db, prefix, item))
 -  const source = message && nativeChatFindSource(message)
--  return source ? findFoldedText(nativeChatFindText(source), foldSearchVariants) : ''
+-  return source
+-    ? findFoldedText(
+-        nativeChatFindText(source, message.drawnMarkdown !== undefined),
+-        foldSearchVariants
+-      )
+-    : ''
 +  return message ? findFoldedText(nativeChatFindMessageText(message), foldSearchVariants) : ''
  }
 diff --git a/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx b/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
@@ -1057,7 +1062,7 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
      .join('\n')
      .replace(EDGE_BLANK_LINES, '')
 diff --git a/src/shared/native-chat/find/native-chat-find-text.ts b/src/shared/native-chat/find/native-chat-find-text.ts
-index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb39676aa30 100644
+index a722f03d2cb7728553f8b80c890bb27832ddb799..9dadc0d571f99e9fbf37026f5e3f79ebb962b83d 100644
 --- a/src/shared/native-chat/find/native-chat-find-text.ts
 +++ b/src/shared/native-chat/find/native-chat-find-text.ts
 @@ -20,7 +20,11 @@ import {
@@ -1070,10 +1075,10 @@ index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb3
 +  nativeChatFindCardName,
 +  stripNativeChatAttachmentTokens
 +} from '../attachments/native-chat-text-attachment-references'
+ import { showSlackCodeEscapes } from '../../connectors/slack-message-markup'
  
  const MATH_CLASS_NAMES = new Set(['language-math', 'math-inline', 'math-display'])
- 
-@@ -47,8 +51,8 @@ function createProcessor() {
+@@ -48,8 +52,8 @@ function createProcessor() {
      .use(commentMarkdownRehypePlugins)
  }
  
@@ -1084,7 +1089,7 @@ index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb3
    if (
      (message.role !== 'user' && message.role !== 'assistant') ||
      message.restartContinuation ||
-@@ -63,8 +67,30 @@ export function nativeChatFindSource(message: NativeChatMessage): string | null
+@@ -64,8 +68,32 @@ export function nativeChatFindSource(message: NativeChatMessage): string | null
      message.drawnMarkdown ??
      agentMessageDisplayText(message.blocks, message.from, message.shortened) ??
      nativeChatMessageCopyText(message)
@@ -1112,7 +1117,9 @@ index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb3
 +    return ''
 +  }
 +  const names = row.paths.flatMap((path) => nativeChatFindCardName(path) ?? [])
-+  const prose = row.text.trim() ? [nativeChatFindText(row.text)] : []
++  const prose = row.text.trim()
++    ? [nativeChatFindText(row.text, message.drawnMarkdown !== undefined)]
++    : []
 +  return [...prose, ...names].join(NATIVE_CHAT_FIND_SEGMENT_BREAK)
  }
  
