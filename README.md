@@ -301,7 +301,8 @@ the signature, that **Check for Updates** stays off and that a [plugin page](#pl
 attaches it. On a clean Mac runner it
 then runs the commands above against the published files.
 
-A failure opens or updates one issue labelled `nq-mac-failure`. The server release stays published,
+A failure opens or updates one issue labelled `nq-mac-failure`. It names each failed job and step, and
+each job that got no GitHub machine, with the run's attempt. The server release stays published,
 and each hourly run retries for 12 hours. After that, run the workflow with `force`. PRs that touch
 the Mac files get the same build without publishing.
 
@@ -1086,9 +1087,9 @@ bash ../path/to/nq/automation/scripts/nq-main-patches.sh ../path/to/nq/automatio
 git format-patch --full-index -1 --start-number 12 --stdout <commit> > .../patches/main-only/0012-....patch
 ```
 
-**The next release is cut from main**, so the release patches may not fit it. Then the sync, and
-`pr-check`, use the set for main on it (`scripts/nq-apply-series.sh`), and that release goes out without a
-change here. Soon after, make that set the only one: move each stand-in over its patch, and delete the
+**The next release is cut from main**, so the release patches may not fit it. Then the sync, the
+Mac app's build and `pr-check` use the set for main on it (`scripts/nq-apply-series.sh`), and that release
+goes out without a change here. Soon after, make that set the only one: move each stand-in over its patch, and delete the
 patches in `upstream-merged` with their lines. A change to `main-only/` or `upstream-merged` does not
 count in the series hash, so it makes no release by itself. Until they are folded, a change to a patch
 that has a stand-in must be made in both.
