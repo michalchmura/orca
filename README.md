@@ -68,7 +68,7 @@ The fork also adds these, which are not patches:
 | --- | --- |
 | `nq/automation` (default) | This README, `patches/`, the workflows, and `scripts/`. `patches/mac/` goes into the Mac app only. |
 | `main` | A clean mirror of upstream `main`. Never commit to it. |
-| `nq/main` | Upstream `main` plus `patches/`. Rebuilt hourly. Shows early when the next release will conflict. |
+| `nq/main` | Upstream `main` plus `patches/`. Rebuilt hourly while all of them fit. For information only. |
 | `nq/release` | The latest released upstream tag plus `patches/`. This is the source of the newest fork release. |
 
 The fork does not run upstream's own workflows. The sync job disables any that a mirrored push
@@ -81,9 +81,11 @@ registers, and cancels their runs. It leaves the fork's own workflows alone: tho
 Its one job, `pr-check`, takes about two minutes and builds nothing. It runs actionlint (with
 shellcheck) on the workflows, `node --check` on `scripts/*.mjs`, shellcheck on `scripts/*.sh`, the
 tests in `scripts/*.test.mjs` (the server updater, against a fake GitHub and a stubbed systemd), and
-`git am --3way` of `patches/*.patch`, then `patches/mac/*.patch`, on upstream `main` and on the latest
-upstream release. A patch that does not apply fails the check, except that `patches/mac/` only warns
-on `main`. The check names every patch in `patches/` that fails. It also refuses
+`git am --3way` of `patches/*.patch`, then `patches/mac/*.patch`, on the latest upstream release. A
+patch that does not apply there fails the check, which names every one of them. It tries upstream
+`main` too, but that only gives a warning with the names, because we [refit when upstream
+releases](#updating-the-patches). To make it fail the check again, set `MAIN_MUST_FIT` to `'true'` in
+that file. The check also refuses
 [short blob hashes](#updating-the-patches). Branch protection on `nq/automation` requires a PR and a passing `pr-check`.
 
 Last, it runs upstream's `teammate-rules.test.ts` on the patched release. That test fails when a patch
@@ -104,8 +106,8 @@ group makes runs queue instead of overlapping.
 2. **track-main**: fast-forwards `main` from upstream, then applies `patches/` to upstream `main`
    and pushes `nq/main`. Patches that fail here do not fail the run, because releases follow tags.
    `nq/main` then stays as it was, and **main-issue** opens or updates one issue labelled
-   `nq-main-conflict` that names every one of them: the next upstream release will break on these. The
-   issue closes once all of them apply.
+   `nq-main-conflict` that names every one of them. That issue is for information: nothing needs doing
+   before upstream releases. It closes once all of them apply.
 3. **build** (x64 and arm64, on GitHub-hosted runners): checks out the upstream tag, runs
    `git am --3way` on each of `patches/*.patch` (one that fails turns the run red, and the rest are
    still tried so that the issue names them all; a new tag that only the
@@ -1045,20 +1047,36 @@ there by itself:
 
 ## Updating the patches
 
-The issue names every patch that does not apply. One that shares a file with an earlier failed patch
-may fail only because of that one. To rebase the series:
+**When.** Refit the patches when upstream releases and the sync then fails with an `nq-sync-failure`
+issue, which names every patch that does not apply on the new release. Do not refit for upstream `main`.
+On 25 December a fit of `main` held for 20 minutes, and v1.4.323 was cut from an older commit that no
+fit matched, so it needed its own anyway. Until the refit is merged, computers stay on the last release.
+
+**How.** `scripts/nq-refit.sh` rebases the series. It needs git, Python 3 and a clone of upstream:
 
 ```sh
-git clone https://github.com/michalchmura/orca && cd orca
-git fetch https://github.com/stablyai/orca.git 'refs/tags/v1.4.315:refs/tags/v1.4.315'
-git checkout -b rebase v1.4.315
-git am --3way ../path/to/nq/automation/patches/*.patch   # resolve, git am --continue
-# for the Mac app, do the same with patches/mac/*.patch on top, and export it separately
-pnpm install && pnpm tc:node                              # plus the patch tests
-git format-patch --full-index -o /tmp/p v1.4.315..HEAD
-# on a branch from nq/automation, replace patches/*.patch with /tmp/p/*.patch and open a PR into
-# nq/automation; once it is merged, run the workflow
+git clone https://github.com/stablyai/orca && cd orca
+nq=../path/to/nq/automation                       # a branch from nq/automation, checked out elsewhere
+pnpm install                                      # for the formatter, which saves many conflicts
+$nq/scripts/nq-refit.sh start v1.4.323 v1.4.324   # from the release the patches fit to the new one
+# where it stops, edit the files it names (MAIN is upstream, PATCH is ours), then:
+$nq/scripts/nq-refit.sh go
+pnpm install && pnpm tc:node && pnpm tc:web && pnpm tc:cli
+# commit each repair into its patch: git commit --fixup <commit>, git rebase -i --autosquash v1.4.324
+# then the test files that the patches touch, and the builds:
+pnpm run build:cli && pnpm run build:electron-vite && pnpm run verify:built-skills-cli
+$nq/scripts/nq-refit.sh export                    # writes patches/ on the nq/automation branch
 ```
+
+- Upstream often moves files. The script moves our imports along and stops only where both sides changed
+  the same lines. The type checks find the rest, such as a method that moved to another class.
+- `export` leaves one version of each patch: it folds the stand-ins in `main-only/`. It says `REMOVED`
+  for a patch that no commit has. Check that upstream really has that change, and take its row out of
+  the table.
+- Open a PR into `nq/automation`. Once it is merged, the next hourly sync makes the release, or run the
+  workflow by hand. A change to `patches/mac/` also needs a Mac runner.
+
+One failed patch that shares a file with an earlier one may fail only because of that one.
 
 `--full-index` writes full blob hashes. The sync fetches upstream main without file contents, and from
 a short hash git cannot fetch the old version of a file that a 3-way merge needs: it stops with
@@ -1079,8 +1097,8 @@ that never touch the release (`scripts/nq-main-patches.sh`):
 
 The Mac patches have the same: `patches/main-only/mac/`, and `mac/<file name>` in the list.
 
-To make a stand-in, apply the set for main on upstream main, resolve the conflict, and export that one
-commit under the name of the patch it stands in for:
+Stand-ins are no longer needed between releases. To make one all the same, apply the set for main on
+upstream main, resolve the conflict, and export that one commit under the name of the patch it stands in for:
 
 ```sh
 bash ../path/to/nq/automation/scripts/nq-main-patches.sh ../path/to/nq/automation/patches | xargs git am --3way
@@ -1089,8 +1107,8 @@ git format-patch --full-index -1 --start-number 12 --stdout <commit> > .../patch
 
 **The next release is cut from main**, so the release patches may not fit it. Then the sync, the
 Mac app's build and `pr-check` use the set for main on it (`scripts/nq-apply-series.sh`), and that release
-goes out without a change here. Soon after, make that set the only one: move each stand-in over its patch, and delete the
-patches in `upstream-merged` with their lines. A change to `main-only/` or `upstream-merged` does not
+goes out without a change here. The next refit folds the stand-ins and drops the patches in
+`upstream-merged`. A change to `main-only/` or `upstream-merged` does not
 count in the series hash, so it makes no release by itself. Until they are folded, a change to a patch
 that has a stand-in must be made in both.
 
@@ -1106,11 +1124,12 @@ the sync fails with its usual issue. The release notes say when a saved set was 
   `git ls-remote origin 'refs/nq-main-set/*'`.
 - Only commits that are in `nq/automation` are used, so a ref cannot bring in patches nobody reviewed.
 - The sync removes sets that no later release can need.
-- It helps only if the set for main fitted at that commit, so keep it fitting.
+- It helps only if the set for main fitted at that commit. Since we refit on releases only, that is luck.
 
 A hunk with one line of context can land in the wrong function when upstream adds lines above it,
 and `git am` reports no error: on v1.4.317 a line of 0008 moved from `openPluginsPage` into
-`openMobilePage`. After a rebase, compare each touched file of the new tree with a `git merge-file`
+`openMobilePage`. That is about applying a patch
+file; `nq-refit.sh` rebases commits instead. If you apply by hand, compare each touched file of the new tree with a `git merge-file`
 of the old patched file, the old tag's file and the new tag's file.
 
 Keep the series rebaseable: one commit per concern, as few desktop files as possible. Upstream
