@@ -1,4 +1,4 @@
-From 67a0f416601e4f43cec7f264c27612dfdca7ae31 Mon Sep 17 00:00:00 2001
+From 2d0fab81fe3426e6334e0b0b49a312305d87677e Mon Sep 17 00:00:00 2001
 From: rimusz <rimusz@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 11:15:16 +0000
 Subject: [PATCH] feat(orchestration): ordered fallback agents for unattended
@@ -15,7 +15,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../references/recovery-and-cleanup.md        |  12 +
  src/cli/specs/orchestration-worker-specs.ts   |   5 +-
  .../construction/runtime-service-state.ts     |   2 +-
- .../construction/runtime-store-contract.ts    | 299 +++++------
+ .../construction/runtime-store-contract.ts    |   8 +-
+ .../runtime-orchestration-database-access.ts  |   9 +
  .../awaiting-worker-start-report.ts           |  13 +-
  .../worker-agent-fallback-handoff.ts          | 216 ++++++++
  .../turn-stops/worker-turn-stop-host-deps.ts  |  19 +-
@@ -26,7 +27,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../start/worker-agent-fallback-move.test.ts  | 506 ++++++++++++++++++
  .../start/worker-agent-fallback-move.ts       | 298 +++++++++++
  .../worker/start/worker-start-input.ts        |   3 +
- .../runtime-worktree-lineage-operations.ts    |   9 +
  .../agents/behavior/fallback-agents-copy.ts   |  16 +-
  .../orchestration-runtime-capabilities.ts     |   8 +
  .../workers/worker-agent-fallback.test.ts     | 145 +++++
@@ -35,7 +35,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../orchestration-worker-start-params.ts      |  15 +
  src/shared/settings/fallback-agent-entries.ts |  38 +-
  .../settings/fallback-agent-entry-spec.ts     |   5 +-
- 26 files changed, 1869 insertions(+), 182 deletions(-)
+ 26 files changed, 1726 insertions(+), 34 deletions(-)
  create mode 100644 src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts
  create mode 100644 src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
@@ -230,12 +230,12 @@ index ef31720f2b1ce64294110ed47ee39cb3ab5d4932..8208844fb32c277ee75fcd3373966be2
  function startsInNewWorkspace(flags: Map<string, string | boolean>): boolean {
    const worktree = getOptionalStringFlag(flags, 'worktree')
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index b1fe45e92ed6e2ccdc8f897b7cd4af3ad8833608..fd786a75f8a8299d69553636cc188b58fb76e933 100644
+index 484de05ce4e3a08ca33de3b1b23c184208c84c84..c7f30f884d7462742763cf3864435bd543d42e19 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -5428,6 +5428,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
-   "changes; the same start against an unchanged failure (an unreachable host)",
-   "fails the same way, so report it instead.",
+@@ -5516,6 +5516,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
+   "Never retry, replace or restart work the user cancelled, such as a Task with",
+   "result `cancelled`, unless the user asks for it again; Orca does not refuse it.",
    "",
 +  "A worker started without `--on`, `--model` or `--terminal` may retry itself on the",
 +  "next agent in its fallback list when its agent hits a usage limit or waits on",
@@ -253,12 +253,12 @@ index b1fe45e92ed6e2ccdc8f897b7cd4af3ad8833608..fd786a75f8a8299d69553636cc188b58
    "stopped; check `worker-show` before acting again.",
    "",
 diff --git a/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md b/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
-index 184c982b8cace076c3889fcb78fc1e0c1e4a6166..f9bc22dcc38d67632943f16c97f9922e52685ba6 100644
+index 799e75fb16e0cc48506ac5d49ce2ee07ffa04a6d..f20832f2bcc0020dd55d3d121d0db3c696f6c1c3 100644
 --- a/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
 +++ b/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
-@@ -20,6 +20,18 @@ the user named earlier. A retry or a fresh start here carries
- changes; the same start against an unchanged failure (an unreachable host)
- fails the same way, so report it instead.
+@@ -23,6 +23,18 @@ fails the same way, so report it instead.
+ Never retry, replace or restart work the user cancelled, such as a Task with
+ result `cancelled`, unless the user asks for it again; Orca does not refuse it.
  
 +A worker started without `--on`, `--model` or `--terminal` may retry itself on the
 +next agent in its fallback list when its agent hits a usage limit or waits on
@@ -276,7 +276,7 @@ index 184c982b8cace076c3889fcb78fc1e0c1e4a6166..f9bc22dcc38d67632943f16c97f9922e
  stopped; check `worker-show` before acting again.
  
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 41762c173e9991c54b838e4ab7bfe6d299f83863..0ea00eb353ae8804b9f62a49586b3882916279af 100644
+index 8b197da5dd727889f44c8d1757d38fe00df90754..80410ebcbd808bf5eddfa00791c698b637e9eeb6 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -10,7 +10,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -306,19 +306,19 @@ index 41762c173e9991c54b838e4ab7bfe6d299f83863..0ea00eb353ae8804b9f62a49586b3882
        "--item <n> (from a bot's own chat) links the worker to that item and moves your own item to In progress, unless it still asks your owner a question (it stays Needs you); another bot's item keeps its status. It can't be combined with --on. Link every worker you start for an item, reviewers included.",
 @@ -51,6 +53,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
        'A terminal the user kept open takes --terminal work and stays kept open.',
-       '--agent takes an Orca agent id enabled on the worker server, such as claude, codex, copilot, cursor, antigravity, dsh, muse, zcode, opencode, or opencode2.',
+       '--agent takes an Orca agent id enabled on the worker server, such as claude, codex, copilot, cursor, antigravity, dsh, muse, kiro, zcode, opencode, or opencode2.',
        '--model supports Claude, Codex, Copilot, Cursor, Antigravity, Grok, and Muse opaque provider model ids; --effort requires --model. OMP also takes its model roles and selectors (such as @worker or provider/model:level), with --effort as its thinking level. Neither can combine with --terminal. OpenCode model selection requires an existing worktree, a verified execution-host CLI, and an available model, with optional --effort (none, minimal, low, medium, high, xhigh, max, default; terminal non-default effort requires OpenCode 2.x). Pi takes a provider/id --model and maps --effort to its --thinking level (off, minimal, low, medium, high, xhigh, max). DeepSeek Harness (dsh) takes a provider/model or bare model id and optional --effort in Chat mode. Other agents, including zcode, launch with the model from their own config.',
 +      "--fallback-agent <agent[:model[@effort]][,…]> (repeat it or comma-separate) gives the worker an ordered list of other agents, each optionally on a model and effort, for example claude:opus@high,claude:sonnet,codex; no model is the agent's default. The model id is the one --model takes; only a last @ followed by an effort word splits off the effort, so ids holding : or @ still work. The same agent may appear again on another model. The worker starts and stays on --agent. When that agent hits a confirmed usage, quota or rate limit, or cannot start because it waits on an interactive sign-in, Orca stops it and starts the same Task on the next agent in the list, in the same workspace, and tells the coordinator; worker-show names the agent that actually ran. An ordinary error, a failed build, a review comment or a worker started with --model (a model belongs to one agent) never moves it. Without the flag the worker uses the host's shared Fallback agents list from Settings; --fallback-agent a,b replaces it for this worker, and --fallback-agent none (or an empty shared list) keeps the worker on --agent. The agent and model it starts on, and an entry with no model for that agent, are dropped from the list. A move to an entry with a model is Orca's, so that worker may move on again. An explicit list can't be combined with --terminal or --on; those starts and --model starts ignore the shared list.",
        'Finished workers close on their own unless started with --keep-open; a worker started in a new worktree (new-child or new-top-level) is kept open when the receipt says keepOpenByDefault, so release it when no one will use its chat.',
        'New worktrees use agent-first creation; without --setup, setup runs only when the project runs it by default, and setup that includes shared orca.yaml commands is skipped until they are approved for the repository (approve them in Orca or pass --setup run). Repository start-immediately runs setup beside the agent; wait-for-setup gates agent readiness and task input.',
        'New worktrees without --name get the name Orca gives an unnamed workspace; the receipt names it. Servers older than this change still require --name.',
 diff --git a/src/main/runtime/construction/runtime-service-state.ts b/src/main/runtime/construction/runtime-service-state.ts
-index 196023a6939e73373c7bea6d2aa76f94177d273e..4803bb3ce90ca5758cf95d2068b7300231ce6c65 100644
+index c05cf6be8e6ce93bcb688434e1742af5709b9851..4c78cc4dc51c80aca1e2eee0b200729069909cef 100644
 --- a/src/main/runtime/construction/runtime-service-state.ts
 +++ b/src/main/runtime/construction/runtime-service-state.ts
-@@ -310,7 +310,7 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends OrcaRuntimeWith
-     isChatMailbox: (mailbox) =>
-       typeof structuredMailboxCustody(mailbox, this._orchestrationDb) === 'object',
+@@ -307,7 +307,7 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends RuntimeWorkspac
+       (mailbox) => this.orchestrationMailboxDeliveryTarget.resolveTerminal(mailbox)
+     ),
      coordinatorApprovals: () => this.coordinatorApprovalsEnabled(),
 -    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps)
 +    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps, this)
@@ -326,315 +326,49 @@ index 196023a6939e73373c7bea6d2aa76f94177d273e..4803bb3ce90ca5758cf95d2068b73002
  
    /** This machine's own setting: it runs the worker, so it decides whether an agent may allow its prompts. */
 diff --git a/src/main/runtime/construction/runtime-store-contract.ts b/src/main/runtime/construction/runtime-store-contract.ts
-index 806e571336a54f6991dbdddf2ab41d454e944573..2bfa3af81a6170add14991a5416fa49731c6e276 100644
+index a6475e933c36b152dec33efc9c42612c7c931dee..cbb9a392b49c60f4ba967be1b4d033153994342d 100644
 --- a/src/main/runtime/construction/runtime-store-contract.ts
 +++ b/src/main/runtime/construction/runtime-store-contract.ts
-@@ -147,155 +147,156 @@ export type RuntimeStore = {
-   removeSparsePreset?: Store['removeSparsePreset']
-   getMobileClientTabSelections?: Store['getMobileClientTabSelections']
-   setMobileClientTabSelections?: Store['setMobileClientTabSelections']
--  getSettings(): Partial<Pick<GlobalSettings, 'uiLanguage'>> & {
--    agentCliUpdateMode?: GlobalSettings['agentCliUpdateMode']
--    checkAgentCliUpdates?: boolean
--    agentCliAutoUpdateDefault?: GlobalSettings['agentCliAutoUpdateDefault']
--    telemetry?: GlobalSettings['telemetry']
--    browserClientHostedRemoteEnabled?: GlobalSettings['browserClientHostedRemoteEnabled']
--    autoRenameBranchFromWork?: GlobalSettings['autoRenameBranchFromWork']
--    nativeChatAutoName?: GlobalSettings['nativeChatAutoName']
--    antigravityChatNaming?: GlobalSettings['antigravityChatNaming']
--    nativeChatResumeWorkOnRestart?: GlobalSettings['nativeChatResumeWorkOnRestart']
--    notifications?: GlobalSettings['notifications']
--    claudeManagedAccounts?: GlobalSettings['claudeManagedAccounts']
--    claudeOAuthUsageEnabled?: GlobalSettings['claudeOAuthUsageEnabled']
--    httpProxyUrl?: GlobalSettings['httpProxyUrl']
--    httpProxyBypassRules?: GlobalSettings['httpProxyBypassRules']
--    activeClaudeManagedAccountId?: GlobalSettings['activeClaudeManagedAccountId']
--    activeClaudeManagedAccountIdsByRuntime?: GlobalSettings['activeClaudeManagedAccountIdsByRuntime']
--    activeCodexManagedAccountId?: GlobalSettings['activeCodexManagedAccountId']
--    activeCodexManagedAccountIdsByRuntime?: GlobalSettings['activeCodexManagedAccountIdsByRuntime']
--    agentWorkspaceTrustEnabled?: GlobalSettings['agentWorkspaceTrustEnabled']
--    codexManagedAccounts?: GlobalSettings['codexManagedAccounts']
--    codexShareHistoryAcrossAccounts?: GlobalSettings['codexShareHistoryAcrossAccounts']
--    providerAccountOrder?: GlobalSettings['providerAccountOrder']
--    automaticAccountSwitching?: GlobalSettings['automaticAccountSwitching']
--    pausedAccounts?: GlobalSettings['pausedAccounts']
--    automaticAccountSwitchHistory?: GlobalSettings['automaticAccountSwitchHistory']
--    automaticAccountSwitchFloors?: GlobalSettings['automaticAccountSwitchFloors']
--    managedAccountDisplayNames?: GlobalSettings['managedAccountDisplayNames']
--    codexSessionSourceHome?: GlobalSettings['codexSessionSourceHome']
--    deleteChatHistoryWithWorkspace?: GlobalSettings['deleteChatHistoryWithWorkspace']
--    deleteOrcaChatsWithWorkspace?: GlobalSettings['deleteOrcaChatsWithWorkspace']
--    deleteAgentTranscriptsWithWorkspace?: GlobalSettings['deleteAgentTranscriptsWithWorkspace']
--    nestedWorkerMaxDepth?: GlobalSettings['nestedWorkerMaxDepth']
--    orchestrationWorkerAutoReleaseEnabled?: GlobalSettings['orchestrationWorkerAutoReleaseEnabled']
--    orchestrationCoordinatorApprovalsEnabled?: GlobalSettings['orchestrationCoordinatorApprovalsEnabled']
--    workspaceDir: string
--    nestWorkspaces: boolean
--    workspaceDirHistory?: GlobalSettings['workspaceDirHistory']
--    // Read by worktree placement: decides whether this project's worktrees
--    // mirror into a WSL distro instead of the Windows drive.
--    localWindowsRuntimeDefault?: GlobalSettings['localWindowsRuntimeDefault']
--    // WSL-host-only explanations and routing need the setting on (the default).
--    experimentalWslHosts?: GlobalSettings['experimentalWslHosts']
--    refreshLocalBaseRefOnWorktreeCreate: boolean
--    localBaseRefSuggestionDismissed?: boolean
--    branchPrefix: string
--    branchPrefixCustom: string
--    defaultTuiAgent?: GlobalSettings['defaultTuiAgent']
--    defaultWorktreeHostId?: GlobalSettings['defaultWorktreeHostId']
--    newWorkspaceSetupOnly?: GlobalSettings['newWorkspaceSetupOnly']
--    disabledTuiAgents?: GlobalSettings['disabledTuiAgents']
--    agentCmdOverrides?: GlobalSettings['agentCmdOverrides']
--    agentLaunchChoices?: GlobalSettings['agentLaunchChoices']
--    agentDefaultArgs?: GlobalSettings['agentDefaultArgs']
--    agentDefaultEnv?: GlobalSettings['agentDefaultEnv']
--    agentPermissionDefault?: GlobalSettings['agentPermissionDefault']
--    agentPermissionOverrides?: GlobalSettings['agentPermissionOverrides']
--    terminalWindowsShell?: GlobalSettings['terminalWindowsShell']
--    // Read by the launch-line carry rule to name the shell a local line is typed into.
--    terminalDefaultShell?: GlobalSettings['terminalDefaultShell']
--    floatingTerminalEnabled?: GlobalSettings['floatingTerminalEnabled']
--    floatingTerminalCwd?: GlobalSettings['floatingTerminalCwd']
--    floatingTerminalTrustedCwds?: GlobalSettings['floatingTerminalTrustedCwds']
--    agentStatusHooksEnabled?: GlobalSettings['agentStatusHooksEnabled']
--    agentHookAdmission?: GlobalSettings['agentHookAdmission']
--    claudeSubagentNavigationEnabled?: GlobalSettings['claudeSubagentNavigationEnabled']
--    followSymlinkedDirectories?: GlobalSettings['followSymlinkedDirectories']
--    tabAutoGenerateTitle?: GlobalSettings['tabAutoGenerateTitle']
--    terminalCopyTrimsGutter?: GlobalSettings['terminalCopyTrimsGutter']
--    terminalScrollOnUserInput?: GlobalSettings['terminalScrollOnUserInput']
--    terminalScopeHistoryByWorktree?: GlobalSettings['terminalScopeHistoryByWorktree']
--    terminalScrollbackRows?: GlobalSettings['terminalScrollbackRows']
--    terminalWordSeparator?: GlobalSettings['terminalWordSeparator']
--    theme?: GlobalSettings['theme']
--    terminalThemeDark?: GlobalSettings['terminalThemeDark']
--    terminalThemeLight?: GlobalSettings['terminalThemeLight']
--    terminalUseSeparateLightTheme?: GlobalSettings['terminalUseSeparateLightTheme']
--    agentDefaultSurface?: GlobalSettings['agentDefaultSurface']
--    agentDefaultSurfaceChosen?: GlobalSettings['agentDefaultSurfaceChosen']
--    nativeChatProviders?: GlobalSettings['nativeChatProviders']
--    antigravityChatAuth?: GlobalSettings['antigravityChatAuth']
--    antigravityServerAutoUpdateEnabled?: GlobalSettings['antigravityServerAutoUpdateEnabled']
--    antigravityGoogleSignIn?: GlobalSettings['antigravityGoogleSignIn']
--    defaultTaskSource?: GlobalSettings['defaultTaskSource']
--    defaultTaskViewPreset?: GlobalSettings['defaultTaskViewPreset']
--    visibleTaskProviders?: GlobalSettings['visibleTaskProviders']
--    defaultRepoSelection?: GlobalSettings['defaultRepoSelection']
--    defaultLinearTeamSelection?: GlobalSettings['defaultLinearTeamSelection']
--    githubProjects?: GlobalSettings['githubProjects']
--    experimentalNewWorktreeCardStyle?: GlobalSettings['experimentalNewWorktreeCardStyle']
--    experimentalWorktreeCardV2?: GlobalSettings['experimentalWorktreeCardV2']
--    skillsPageAvailable?: GlobalSettings['skillsPageAvailable']
--    worktreeCardStyleInSettings?: GlobalSettings['worktreeCardStyleInSettings']
--    botsEnabled?: GlobalSettings['botsEnabled']
--    worktreeCardDetailsRow?: GlobalSettings['worktreeCardDetailsRow']
--    compactWorktreeCards?: GlobalSettings['compactWorktreeCards']
--    minimaxGroupId?: GlobalSettings['minimaxGroupId']
--    minimaxUsageModels?: GlobalSettings['minimaxUsageModels']
--    minimaxEndpoint?: GlobalSettings['minimaxEndpoint']
--    zcodePlanSite?: GlobalSettings['zcodePlanSite']
--    prBotAuthorOverrides?: GlobalSettings['prBotAuthorOverrides']
--    sourceControlGroupOrder?: GlobalSettings['sourceControlGroupOrder']
--    sourceControlCompareAgainstUpstream?: GlobalSettings['sourceControlCompareAgainstUpstream']
--    prAutoRefresh?: GlobalSettings['prAutoRefresh']
--    diffShowWhitespace?: GlobalSettings['diffShowWhitespace']
--    newTabMenuLayout?: GlobalSettings['newTabMenuLayout']
--    floatingTerminalNewTabMenuLayout?: GlobalSettings['floatingTerminalNewTabMenuLayout']
--    artifactSharingEnabled?: GlobalSettings['artifactSharingEnabled']
--    terminalQuickCommands?: GlobalSettings['terminalQuickCommands']
--    gitlabProjects?: GlobalSettings['gitlabProjects']
--    mobileAutoRestoreFitMs?: number | null
--    mobileEmulatorEnabled?: boolean
--    mobileEmulatorDefaultDeviceUdid?: string | null
--    machineName?: GlobalSettings['machineName']
--    voice?: VoiceSettings
--    claudeAgentTeamsMode?: GlobalSettings['claudeAgentTeamsMode']
--    claudeAccountSwitchRunningSessions?: GlobalSettings['claudeAccountSwitchRunningSessions']
--    antigravityAccountSwitchRunningSessions?: GlobalSettings['antigravityAccountSwitchRunningSessions']
--    // Read query-responder kill switches per ingested chunk to capture reply ownership.
--    terminalMainSideEffectAuthority?: GlobalSettings['terminalMainSideEffectAuthority']
--    terminalHiddenDeliveryGate?: GlobalSettings['terminalHiddenDeliveryGate']
--    terminalModelQueryAuthority?: GlobalSettings['terminalModelQueryAuthority']
--    worktreeVisibilityDefaults?: GlobalSettings['worktreeVisibilityDefaults']
--    allowedUncHosts?: GlobalSettings['allowedUncHosts']
--    workspaceCleanupPolicy?: GlobalSettings['workspaceCleanupPolicy']
--    hostSettingOverrides?: GlobalSettings['hostSettingOverrides']
--    activeRuntimeEnvironmentId?: GlobalSettings['activeRuntimeEnvironmentId']
--    showPinnedWorktreesInGroups?: GlobalSettings['showPinnedWorktreesInGroups']
--    agentSkillSharingEnabled?: GlobalSettings['agentSkillSharingEnabled']
--    nativeChatSessionOptions?: GlobalSettings['nativeChatSessionOptions']
--    nativeChatPermissionMode?: GlobalSettings['nativeChatPermissionMode']
--    nativeChatQueueFollowUps?: GlobalSettings['nativeChatQueueFollowUps']
--    botFollowUps?: GlobalSettings['botFollowUps']
--    nativeChatCiResultLines?: GlobalSettings['nativeChatCiResultLines']
--    nativeChatAutoContinueAfterUsageLimit?: GlobalSettings['nativeChatAutoContinueAfterUsageLimit']
--    nativeChatIdleStopMinutes?: GlobalSettings['nativeChatIdleStopMinutes']
--    nativeChatIdleCompaction?: GlobalSettings['nativeChatIdleCompaction']
--    nativeChatBackgroundCompaction?: GlobalSettings['nativeChatBackgroundCompaction']
--    nativeChatClaudeArtifactTool?: GlobalSettings['nativeChatClaudeArtifactTool']
--    nativeChatInlineVisuals?: GlobalSettings['nativeChatInlineVisuals']
--    experimentalSharedCodexServers?: GlobalSettings['experimentalSharedCodexServers']
--    experimentalSharedCodexServersUserSet?: GlobalSettings['experimentalSharedCodexServersUserSet']
--    experimentalSlackQuestionCards?: GlobalSettings['experimentalSlackQuestionCards']
--    nativeChatInheritShellEnvironment?: GlobalSettings['nativeChatInheritShellEnvironment']
--    nativeChatShellEnvironmentVariables?: GlobalSettings['nativeChatShellEnvironmentVariables']
--    aiVaultSearch?: GlobalSettings['aiVaultSearch']
--    sourceControlAi?: GlobalSettings['sourceControlAi']
--    commitMessageAi?: GlobalSettings['commitMessageAi']
--  } & NativeChatPromptSuggestionSettingsSlice
-+  getSettings(): Partial<Pick<GlobalSettings, 'uiLanguage'>> &
-+    Pick<GlobalSettings, 'sharedFallbackAgents' | 'sharedFallbackEntries'> & {
-+      agentCliUpdateMode?: GlobalSettings['agentCliUpdateMode']
-+      checkAgentCliUpdates?: boolean
-+      agentCliAutoUpdateDefault?: GlobalSettings['agentCliAutoUpdateDefault']
-+      telemetry?: GlobalSettings['telemetry']
-+      browserClientHostedRemoteEnabled?: GlobalSettings['browserClientHostedRemoteEnabled']
-+      autoRenameBranchFromWork?: GlobalSettings['autoRenameBranchFromWork']
-+      nativeChatAutoName?: GlobalSettings['nativeChatAutoName']
-+      antigravityChatNaming?: GlobalSettings['antigravityChatNaming']
-+      nativeChatResumeWorkOnRestart?: GlobalSettings['nativeChatResumeWorkOnRestart']
-+      notifications?: GlobalSettings['notifications']
-+      claudeManagedAccounts?: GlobalSettings['claudeManagedAccounts']
-+      claudeOAuthUsageEnabled?: GlobalSettings['claudeOAuthUsageEnabled']
-+      httpProxyUrl?: GlobalSettings['httpProxyUrl']
-+      httpProxyBypassRules?: GlobalSettings['httpProxyBypassRules']
-+      activeClaudeManagedAccountId?: GlobalSettings['activeClaudeManagedAccountId']
-+      activeClaudeManagedAccountIdsByRuntime?: GlobalSettings['activeClaudeManagedAccountIdsByRuntime']
-+      activeCodexManagedAccountId?: GlobalSettings['activeCodexManagedAccountId']
-+      activeCodexManagedAccountIdsByRuntime?: GlobalSettings['activeCodexManagedAccountIdsByRuntime']
-+      agentWorkspaceTrustEnabled?: GlobalSettings['agentWorkspaceTrustEnabled']
-+      codexManagedAccounts?: GlobalSettings['codexManagedAccounts']
-+      codexShareHistoryAcrossAccounts?: GlobalSettings['codexShareHistoryAcrossAccounts']
-+      providerAccountOrder?: GlobalSettings['providerAccountOrder']
-+      automaticAccountSwitching?: GlobalSettings['automaticAccountSwitching']
-+      pausedAccounts?: GlobalSettings['pausedAccounts']
-+      automaticAccountSwitchHistory?: GlobalSettings['automaticAccountSwitchHistory']
-+      automaticAccountSwitchFloors?: GlobalSettings['automaticAccountSwitchFloors']
-+      managedAccountDisplayNames?: GlobalSettings['managedAccountDisplayNames']
-+      codexSessionSourceHome?: GlobalSettings['codexSessionSourceHome']
-+      deleteChatHistoryWithWorkspace?: GlobalSettings['deleteChatHistoryWithWorkspace']
-+      deleteOrcaChatsWithWorkspace?: GlobalSettings['deleteOrcaChatsWithWorkspace']
-+      deleteAgentTranscriptsWithWorkspace?: GlobalSettings['deleteAgentTranscriptsWithWorkspace']
-+      nestedWorkerMaxDepth?: GlobalSettings['nestedWorkerMaxDepth']
-+      orchestrationWorkerAutoReleaseEnabled?: GlobalSettings['orchestrationWorkerAutoReleaseEnabled']
-+      orchestrationCoordinatorApprovalsEnabled?: GlobalSettings['orchestrationCoordinatorApprovalsEnabled']
-+      workspaceDir: string
-+      nestWorkspaces: boolean
-+      workspaceDirHistory?: GlobalSettings['workspaceDirHistory']
-+      // Read by worktree placement: decides whether this project's worktrees
-+      // mirror into a WSL distro instead of the Windows drive.
-+      localWindowsRuntimeDefault?: GlobalSettings['localWindowsRuntimeDefault']
-+      // WSL-host-only explanations and routing need the setting on (the default).
-+      experimentalWslHosts?: GlobalSettings['experimentalWslHosts']
-+      refreshLocalBaseRefOnWorktreeCreate: boolean
-+      localBaseRefSuggestionDismissed?: boolean
-+      branchPrefix: string
-+      branchPrefixCustom: string
-+      defaultTuiAgent?: GlobalSettings['defaultTuiAgent']
-+      defaultWorktreeHostId?: GlobalSettings['defaultWorktreeHostId']
-+      newWorkspaceSetupOnly?: GlobalSettings['newWorkspaceSetupOnly']
-+      disabledTuiAgents?: GlobalSettings['disabledTuiAgents']
-+      agentCmdOverrides?: GlobalSettings['agentCmdOverrides']
-+      agentLaunchChoices?: GlobalSettings['agentLaunchChoices']
-+      agentDefaultArgs?: GlobalSettings['agentDefaultArgs']
-+      agentDefaultEnv?: GlobalSettings['agentDefaultEnv']
-+      agentPermissionDefault?: GlobalSettings['agentPermissionDefault']
-+      agentPermissionOverrides?: GlobalSettings['agentPermissionOverrides']
-+      terminalWindowsShell?: GlobalSettings['terminalWindowsShell']
-+      // Read by the launch-line carry rule to name the shell a local line is typed into.
-+      terminalDefaultShell?: GlobalSettings['terminalDefaultShell']
-+      floatingTerminalEnabled?: GlobalSettings['floatingTerminalEnabled']
-+      floatingTerminalCwd?: GlobalSettings['floatingTerminalCwd']
-+      floatingTerminalTrustedCwds?: GlobalSettings['floatingTerminalTrustedCwds']
-+      agentStatusHooksEnabled?: GlobalSettings['agentStatusHooksEnabled']
-+      agentHookAdmission?: GlobalSettings['agentHookAdmission']
-+      claudeSubagentNavigationEnabled?: GlobalSettings['claudeSubagentNavigationEnabled']
-+      followSymlinkedDirectories?: GlobalSettings['followSymlinkedDirectories']
-+      tabAutoGenerateTitle?: GlobalSettings['tabAutoGenerateTitle']
-+      terminalCopyTrimsGutter?: GlobalSettings['terminalCopyTrimsGutter']
-+      terminalScrollOnUserInput?: GlobalSettings['terminalScrollOnUserInput']
-+      terminalScopeHistoryByWorktree?: GlobalSettings['terminalScopeHistoryByWorktree']
-+      terminalScrollbackRows?: GlobalSettings['terminalScrollbackRows']
-+      terminalWordSeparator?: GlobalSettings['terminalWordSeparator']
-+      theme?: GlobalSettings['theme']
-+      terminalThemeDark?: GlobalSettings['terminalThemeDark']
-+      terminalThemeLight?: GlobalSettings['terminalThemeLight']
-+      terminalUseSeparateLightTheme?: GlobalSettings['terminalUseSeparateLightTheme']
-+      agentDefaultSurface?: GlobalSettings['agentDefaultSurface']
-+      agentDefaultSurfaceChosen?: GlobalSettings['agentDefaultSurfaceChosen']
-+      nativeChatProviders?: GlobalSettings['nativeChatProviders']
-+      antigravityChatAuth?: GlobalSettings['antigravityChatAuth']
-+      antigravityServerAutoUpdateEnabled?: GlobalSettings['antigravityServerAutoUpdateEnabled']
-+      antigravityGoogleSignIn?: GlobalSettings['antigravityGoogleSignIn']
-+      defaultTaskSource?: GlobalSettings['defaultTaskSource']
-+      defaultTaskViewPreset?: GlobalSettings['defaultTaskViewPreset']
-+      visibleTaskProviders?: GlobalSettings['visibleTaskProviders']
-+      defaultRepoSelection?: GlobalSettings['defaultRepoSelection']
-+      defaultLinearTeamSelection?: GlobalSettings['defaultLinearTeamSelection']
-+      githubProjects?: GlobalSettings['githubProjects']
-+      experimentalNewWorktreeCardStyle?: GlobalSettings['experimentalNewWorktreeCardStyle']
-+      experimentalWorktreeCardV2?: GlobalSettings['experimentalWorktreeCardV2']
-+      skillsPageAvailable?: GlobalSettings['skillsPageAvailable']
-+      worktreeCardStyleInSettings?: GlobalSettings['worktreeCardStyleInSettings']
-+      botsEnabled?: GlobalSettings['botsEnabled']
-+      worktreeCardDetailsRow?: GlobalSettings['worktreeCardDetailsRow']
-+      compactWorktreeCards?: GlobalSettings['compactWorktreeCards']
-+      minimaxGroupId?: GlobalSettings['minimaxGroupId']
-+      minimaxUsageModels?: GlobalSettings['minimaxUsageModels']
-+      minimaxEndpoint?: GlobalSettings['minimaxEndpoint']
-+      zcodePlanSite?: GlobalSettings['zcodePlanSite']
-+      prBotAuthorOverrides?: GlobalSettings['prBotAuthorOverrides']
-+      sourceControlGroupOrder?: GlobalSettings['sourceControlGroupOrder']
-+      sourceControlCompareAgainstUpstream?: GlobalSettings['sourceControlCompareAgainstUpstream']
-+      prAutoRefresh?: GlobalSettings['prAutoRefresh']
-+      diffShowWhitespace?: GlobalSettings['diffShowWhitespace']
-+      newTabMenuLayout?: GlobalSettings['newTabMenuLayout']
-+      floatingTerminalNewTabMenuLayout?: GlobalSettings['floatingTerminalNewTabMenuLayout']
-+      artifactSharingEnabled?: GlobalSettings['artifactSharingEnabled']
-+      terminalQuickCommands?: GlobalSettings['terminalQuickCommands']
-+      gitlabProjects?: GlobalSettings['gitlabProjects']
-+      mobileAutoRestoreFitMs?: number | null
-+      mobileEmulatorEnabled?: boolean
-+      mobileEmulatorDefaultDeviceUdid?: string | null
-+      machineName?: GlobalSettings['machineName']
-+      voice?: VoiceSettings
-+      claudeAgentTeamsMode?: GlobalSettings['claudeAgentTeamsMode']
-+      claudeAccountSwitchRunningSessions?: GlobalSettings['claudeAccountSwitchRunningSessions']
-+      antigravityAccountSwitchRunningSessions?: GlobalSettings['antigravityAccountSwitchRunningSessions']
-+      // Read query-responder kill switches per ingested chunk to capture reply ownership.
-+      terminalMainSideEffectAuthority?: GlobalSettings['terminalMainSideEffectAuthority']
-+      terminalHiddenDeliveryGate?: GlobalSettings['terminalHiddenDeliveryGate']
-+      terminalModelQueryAuthority?: GlobalSettings['terminalModelQueryAuthority']
-+      worktreeVisibilityDefaults?: GlobalSettings['worktreeVisibilityDefaults']
-+      allowedUncHosts?: GlobalSettings['allowedUncHosts']
-+      workspaceCleanupPolicy?: GlobalSettings['workspaceCleanupPolicy']
-+      hostSettingOverrides?: GlobalSettings['hostSettingOverrides']
-+      activeRuntimeEnvironmentId?: GlobalSettings['activeRuntimeEnvironmentId']
-+      showPinnedWorktreesInGroups?: GlobalSettings['showPinnedWorktreesInGroups']
-+      agentSkillSharingEnabled?: GlobalSettings['agentSkillSharingEnabled']
-+      nativeChatSessionOptions?: GlobalSettings['nativeChatSessionOptions']
-+      nativeChatPermissionMode?: GlobalSettings['nativeChatPermissionMode']
-+      nativeChatQueueFollowUps?: GlobalSettings['nativeChatQueueFollowUps']
-+      botFollowUps?: GlobalSettings['botFollowUps']
-+      nativeChatCiResultLines?: GlobalSettings['nativeChatCiResultLines']
-+      nativeChatAutoContinueAfterUsageLimit?: GlobalSettings['nativeChatAutoContinueAfterUsageLimit']
-+      nativeChatIdleStopMinutes?: GlobalSettings['nativeChatIdleStopMinutes']
-+      nativeChatIdleCompaction?: GlobalSettings['nativeChatIdleCompaction']
-+      nativeChatBackgroundCompaction?: GlobalSettings['nativeChatBackgroundCompaction']
-+      nativeChatClaudeArtifactTool?: GlobalSettings['nativeChatClaudeArtifactTool']
-+      nativeChatInlineVisuals?: GlobalSettings['nativeChatInlineVisuals']
-+      experimentalSharedCodexServers?: GlobalSettings['experimentalSharedCodexServers']
-+      experimentalSharedCodexServersUserSet?: GlobalSettings['experimentalSharedCodexServersUserSet']
-+      experimentalSlackQuestionCards?: GlobalSettings['experimentalSlackQuestionCards']
-+      nativeChatInheritShellEnvironment?: GlobalSettings['nativeChatInheritShellEnvironment']
-+      nativeChatShellEnvironmentVariables?: GlobalSettings['nativeChatShellEnvironmentVariables']
-+      aiVaultSearch?: GlobalSettings['aiVaultSearch']
-+      sourceControlAi?: GlobalSettings['sourceControlAi']
-+      commitMessageAi?: GlobalSettings['commitMessageAi']
-+    } & NativeChatPromptSuggestionSettingsSlice
+@@ -295,7 +295,13 @@ export type RuntimeStore = {
+     sourceControlAi?: GlobalSettings['sourceControlAi']
+     commitMessageAi?: GlobalSettings['commitMessageAi']
+   } & NativeChatPromptSuggestionSettingsSlice &
+-    Pick<GlobalSettings, 'nativeChatCiResultLines' | 'nativeChatLinkBareGitHubReferences'>
++    Pick<
++      GlobalSettings,
++      | 'nativeChatCiResultLines'
++      | 'nativeChatLinkBareGitHubReferences'
++      | 'sharedFallbackAgents'
++      | 'sharedFallbackEntries'
++    >
    updateSettings?: (
      updates: Partial<GlobalSettings>,
      options?: { notifyListeners?: boolean; originWebContentsId?: number }
+diff --git a/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts b/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
+index 759fcc9ffe299d2e35909f95cfbc54a71f5c10e6..741d692998e085696f54638647f3c3c5b31220ba 100644
+--- a/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
++++ b/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
+@@ -1,4 +1,8 @@
+ import { resolveNestedWorkerMaxDepth } from '#shared/orchestration/workers/nested-worker-depth'
++import {
++  readSharedFallbackEntries,
++  type FallbackAgentEntry
++} from '#shared/settings/fallback-agent-entries'
+ import type { AgentActivityOrchestrationResult } from '#shared/rpc-contract/agent-activity/agent-activity-params'
+ import { getAppEnvironment } from '#shared/app-lifecycle/app-environment'
+ import type { AgentTransitionDetector } from '../../../agent-hooks/observations/agent-transition-detector'
+@@ -202,6 +206,11 @@ export abstract class RuntimeOrchestrationDatabaseAccess extends OrcaRuntimeWith
+     }
+   }
+ 
++  /** The host's shared fallback list, which workers started without `--fallback-agent` use. */
++  getSharedFallbackAgents(): FallbackAgentEntry[] {
++    return readSharedFallbackEntries(this.store?.getSettings?.())
++  }
++
+   getNestedWorkerMaxDepth(): number {
+     return resolveNestedWorkerMaxDepth({
+       nestedWorkerMaxDepth: this.store?.getSettings?.()?.nestedWorkerMaxDepth
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts b/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
 index b0ad311fbcbe89b0be9f038c8e9d36381515d58c..e94e56daf08b4419a7aee5afdc3f030f3fc70837 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
@@ -681,7 +415,7 @@ index b0ad311fbcbe89b0be9f038c8e9d36381515d58c..e94e56daf08b4419a7aee5afdc3f030f
  }
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..38b9a7e294dc7e39fff4576e86020cf8742ee28c
+index 0000000000000000000000000000000000000000..ecb155bee7b45a8b5940aabd0c6995825ac89ff0
 --- /dev/null
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
 @@ -0,0 +1,216 @@
@@ -694,7 +428,7 @@ index 0000000000000000000000000000000000000000..38b9a7e294dc7e39fff4576e86020cf8
 +  type WorkerFallbackEntry,
 +  type WorkerFallbackTrigger
 +} from '../../../../../shared/orchestration/workers/worker-agent-fallback'
-+import { parseRecordedWorkerLaunchOptions } from '../../../rpc/methods/orchestration/worker/start/launch/worker-launch-preferences'
++import { parseRecordedWorkerLaunchOptions } from '../../../rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options'
 +import type { OrcaRuntimeService } from '../../../orca-runtime'
 +import type { OrchestrationDb } from '../../db/orchestration-db'
 +import type { DispatchContextRow } from '../../db/orchestration-records'
@@ -941,10 +675,10 @@ index 88343a5c2473f521dd0859487214532d16d0fc3b..60c7e8f0509faae7cd9f2e12fbba85c9
  
  function unrefTimer(run: () => unknown, delayMs: number): { cancel: () => void } {
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
-index 305c28bdaad4b8bc400391ca594ba9391eefb3e1..cf9cb9064b76d0b9d0814b96de8bd0a65c5b9fc5 100644
+index 872a3264afff52334ea09f8580286a4fb3e5f76b..3262d497f41b00f7c7e478236dee2dd749e308fa 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
-@@ -61,7 +61,7 @@ export type WorkerTurnStop = {
+@@ -64,7 +64,7 @@ export type WorkerTurnStop = {
    neverStarted?: true
    /** For `start-blocked`: the screen a person must answer, and when the start fails if its agent
     *  is still not ready. */
@@ -953,7 +687,7 @@ index 305c28bdaad4b8bc400391ca594ba9391eefb3e1..cf9cb9064b76d0b9d0814b96de8bd0a6
    /** For `start-unconfirmed`: where the brief waits, which decides how to check it. */
    startSurface?: 'terminal' | 'chat'
    /** For `start-unconfirmed`: when the brief and its Enter went in, and what the terminal showed since. */
-@@ -136,6 +136,14 @@ export type WorkerTurnStopReportDeps = {
+@@ -143,6 +143,14 @@ export type WorkerTurnStopReportDeps = {
    bindPendingFallback?: (hasPendingFallback: (paneKey: string) => boolean) => void
    /** A chat worker's usage limit Orca promised to continue: its coordinator hears again if it never does. */
    usageLimitStall?: UsageLimitStallTimers
@@ -968,7 +702,7 @@ index 305c28bdaad4b8bc400391ca594ba9391eefb3e1..cf9cb9064b76d0b9d0814b96de8bd0a6
  }
  
  export function workerTurnStopDispatchId(target: WorkerTurnStopDispatch): string {
-@@ -187,6 +195,16 @@ export function sendWorkerReport(
+@@ -194,6 +202,16 @@ export function sendWorkerReport(
    stored: () => void = () => {}
  ): boolean {
    const dispatchId = workerTurnStopDispatchId(target)
@@ -1958,30 +1692,6 @@ index f457965df292eb14b0839b43b3bdb670757939b2..ff4f28fdf8599b7438d5873c31a27015
  }
  
  export type LocalWorkerStartRequest = {
-diff --git a/src/main/runtime/workspaces/lineage/runtime-worktree-lineage-operations.ts b/src/main/runtime/workspaces/lineage/runtime-worktree-lineage-operations.ts
-index 5989280c5eaffb5933a428a3b5c60b8797db1d2d..6b84a92e92d2a72d197a1b102924dc3f454dbee6 100644
---- a/src/main/runtime/workspaces/lineage/runtime-worktree-lineage-operations.ts
-+++ b/src/main/runtime/workspaces/lineage/runtime-worktree-lineage-operations.ts
-@@ -1,3 +1,7 @@
-+import {
-+  readSharedFallbackEntries,
-+  type FallbackAgentEntry
-+} from '../../../../shared/settings/fallback-agent-entries'
- import { OrcaRuntimeWithResolveBrowserNetworkExecutionHostForWorktree } from '../../terminal/launch/terminal-workspace-scope'
- import { getRepoExecutionHostId } from '../../../../shared/execution-host/execution-host'
- import type {
-@@ -36,6 +40,11 @@ export abstract class RuntimeWorktreeLineageOperations extends OrcaRuntimeWithRe
-     })
-   }
- 
-+  /** The host's shared fallback list, which workers started without `--fallback-agent` use. */
-+  getSharedFallbackAgents(): FallbackAgentEntry[] {
-+    return readSharedFallbackEntries(this.store?.getSettings?.())
-+  }
-+
-   listWorktreeLineage(): Promise<Record<string, WorktreeLineage>> {
-     return this.worktreeLineage.listWorktreeLineage()
-   }
 diff --git a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts b/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
 index a8c0fd4364eec960dd0fc6ed1412d5da9e123239..2a1e8a47945272dc1490ae8f5e5123a7d25a1520 100644
 --- a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
@@ -2447,7 +2157,7 @@ index b849dc9f8ecb4b7f6e509e4339fe6119f0801757..a4723fdaa5b9b400e7a6a640c52247d9
      })
  )
 diff --git a/src/shared/settings/fallback-agent-entries.ts b/src/shared/settings/fallback-agent-entries.ts
-index 3c0479fbbfd0264675f2b109fb241d639d5e3b21..b7835ab09fea2a96d6f994f70beb3e0aefd9b598 100644
+index 8b2018d6a1b3c5f434bfa099d76a513c4d6ba587..87d2ba3e09fcea3e9d899cce3cc697b0fe4c47da 100644
 --- a/src/shared/settings/fallback-agent-entries.ts
 +++ b/src/shared/settings/fallback-agent-entries.ts
 @@ -67,7 +67,11 @@ export function fallbackModelRefusal(agent: string, model: string): string | und

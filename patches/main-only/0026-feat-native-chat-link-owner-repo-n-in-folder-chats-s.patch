@@ -1,4 +1,4 @@
-From 0ed3fe698c6cc26911c4c7cb6bb59a0e8dbf06cd Mon Sep 17 00:00:00 2001
+From 77af2bd9d8cc4b2bbade37bd871d7cf95189c19d Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Mon, 21 Dec 2026 09:52:32 +0000
 Subject: [PATCH] feat(native-chat): link owner/repo#n in folder chats for
@@ -22,11 +22,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../native-chat-link-peek-context.tsx         |  6 ++
  .../NativeChatReferencePills.fixture.tsx      | 14 +++-
  ...iveChatMarkdown.folder-references.test.tsx | 44 +++++++++++
- .../native-chat-markdown-bare-references.ts   | 10 ++-
+ .../native-chat-markdown-bare-references.ts   | 16 +++-
  .../markdown/use-accessible-repo-forges.ts    | 48 ++++++++++++
  src/shared/github/github-ipc-channels.ts      |  1 +
  .../references/bare-forge-references.ts       | 32 +++++++-
- 11 files changed, 229 insertions(+), 9 deletions(-)
+ 11 files changed, 235 insertions(+), 9 deletions(-)
  create mode 100644 src/main/github/client/fetch/accessible-repos.ts
  create mode 100644 src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.folder-references.test.tsx
  create mode 100644 src/renderer/src/components/native-chat/markdown/use-accessible-repo-forges.ts
@@ -170,18 +170,18 @@ index 04f843c0c2f7ab775b4f86f90c894f4cd559f1e5..96b7207ee3e71edbbe0f622650d7892a
      repoPath: string
      repoId?: string
 diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
-index 5de9f0b0ee9199535008a73cea51c887fd951fb2..ce64d7e913e1a79eeb55ebe7bb19e6b4d48f28e7 100644
+index f132a81bac0024a39da8f3a6557d19af33cc526e..f5b752ea7801b5684fd2dbd89fdbe0c8cd4ed1b8 100644
 --- a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
 +++ b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
-@@ -9,6 +9,7 @@ import {
-   type NativeChatGitHubRepo
+@@ -10,6 +10,7 @@ import {
  } from './native-chat-github-repo'
+ import { nativeChatLinksBareGitHubReferences } from '../../../../../../shared/native-chat/settings/native-chat-appearance-settings'
  import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 +import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
  import {
    authorityKey,
    type HostAuthorityKey
-@@ -21,6 +22,8 @@ export type NativeChatLinkPeek = {
+@@ -22,6 +23,8 @@ export type NativeChatLinkPeek = {
    githubRoutingAuthorityKey: HostAuthorityKey | null
    /** The gitlab.com project the chat's workspace is a checkout of. */
    gitlabProjectPath?: string | null
@@ -190,7 +190,7 @@ index 5de9f0b0ee9199535008a73cea51c887fd951fb2..ce64d7e913e1a79eeb55ebe7bb19e6b4
    /** Null while web link previews are turned off. */
    webPreviews: { runtimeEnvironmentId: string | null } | null
  }
-@@ -48,6 +51,7 @@ export function NativeChatLinkPeekProvider({
+@@ -49,6 +52,7 @@ export function NativeChatLinkPeekProvider({
    const repo = useNativeChatRepo(fileLinkContext?.worktreeId, hostId)
    const githubRepo = useNativeChatGitHubRepo(repo, isVisible)
    const gitlabProjectPath = gitLabProjectPathOf(repo)
@@ -198,8 +198,8 @@ index 5de9f0b0ee9199535008a73cea51c887fd951fb2..ce64d7e913e1a79eeb55ebe7bb19e6b4
    const webPreviewsEnabled = useAppStoreKey(
      'settings',
      (settings) => settings?.nativeChatLinkPreviews !== false
-@@ -64,12 +68,14 @@ export function NativeChatLinkPeekProvider({
-       githubRepo,
+@@ -70,12 +74,14 @@ export function NativeChatLinkPeekProvider({
+           : githubRepo,
        githubRoutingAuthorityKey,
        gitlabProjectPath,
 +      isFolderChat,
@@ -210,9 +210,9 @@ index 5de9f0b0ee9199535008a73cea51c887fd951fb2..ce64d7e913e1a79eeb55ebe7bb19e6b4
        githubRoutingAuthorityKey,
        gitlabProjectPath,
 +      isFolderChat,
+       linksBareReferences,
        runtimeEnvironmentId,
        webPreviewsEnabled
-     ]
 diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
 index bbdb860e3f9e1ba90029b15f5511f4c8d00506f6..c9922bcccd189d85947ef06d4f14f5cc51841644 100644
 --- a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
@@ -318,45 +318,52 @@ index 0000000000000000000000000000000000000000..2e4d4616f88e81dc4cc2e29f38711dde
 +  expect(container.textContent).toContain('not acme/app#7 or #3758.')
 +})
 diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
-index 0867c91a7d5676f2e854c0d0b1f4faa70b93ea41..13cb502c8a1bccc09eceb3f943c38ae0645524f2 100644
+index 396b87ea4172818b53ad38ede27a843eb6e4c02c..ef3c6a17029bca5a573fc4b0e62f9039002e176e 100644
 --- a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
 +++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
-@@ -5,6 +5,7 @@ import {
-   mentionedForgeAddresses
- } from '../../../../../shared/native-chat/references/bare-forge-references'
+@@ -7,6 +7,7 @@ import {
+ import { nativeChatLinksBareGitHubReferences } from '../../../../../shared/native-chat/settings/native-chat-appearance-settings'
+ import { useAppStoreKey } from '@/store/use-app-store-keys'
  import { NativeChatLinkPeekContext } from '../links/previews/native-chat-link-peek-context'
 +import { useAccessibleRepoForges } from './use-accessible-repo-forges'
  
  /** On links the writer made, so one Orca makes of a bare `#12` can be told apart. */
  const WRITTEN_LINK_PROPERTY = 'dataWrittenLink'
-@@ -35,8 +36,9 @@ export function useBareForgeReferences(
+@@ -37,9 +38,10 @@ export function useBareForgeReferences(
    variant: 'compact' | 'document' | undefined,
    isGrowing: boolean
  ): CommentMarkdownExtension {
 -  const { gitlabProjectPath = null } = useContext(NativeChatLinkPeekContext)
 +  const { gitlabProjectPath = null, isFolderChat = false } = useContext(NativeChatLinkPeekContext)
    const isDocument = variant === 'document'
+   const linksBare = useAppStoreKey('settings', nativeChatLinksBareGitHubReferences)
 +  const accessible = useAccessibleRepoForges(isDocument && isFolderChat)
    const mentions = useMemo(
      () => (isDocument && !isGrowing ? JSON.stringify([...mentionedForgeAddresses(content)]) : '[]'),
      [content, isDocument, isGrowing]
-@@ -46,8 +48,8 @@ export function useBareForgeReferences(
+@@ -49,8 +51,14 @@ export function useBareForgeReferences(
        return extension
      }
      const entries: [string, string][] = JSON.parse(mentions)
 -    const targets = { mentioned: new Map(entries), gitlabProjectPath }
--    const isCertain = entries.length > 0 || gitlabProjectPath !== null
-+    const targets = { mentioned: new Map(entries), gitlabProjectPath, accessible }
-+    const isCertain = entries.length > 0 || gitlabProjectPath !== null || accessible.size > 0
+-    const isCertain = linksBare && (entries.length > 0 || gitlabProjectPath !== null)
++    // Off leaves only `owner/repo#12` linked, as upstream does.
++    const targets = {
++      mentioned: new Map(linksBare ? entries : []),
++      gitlabProjectPath: linksBare ? gitlabProjectPath : null,
++      accessible
++    }
++    const isCertain =
++      targets.mentioned.size > 0 || targets.gitlabProjectPath !== null || accessible.size > 0
      return {
        ...extension,
        sanitizeAttributes: {
-@@ -60,5 +62,5 @@ export function useBareForgeReferences(
+@@ -63,5 +71,5 @@ export function useBareForgeReferences(
          ...(isCertain ? [() => (tree: MarkdownNode) => linkBareForgeReferences(tree, targets)] : [])
        ]
      }
--  }, [extension, gitlabProjectPath, isDocument, mentions])
-+  }, [accessible, extension, gitlabProjectPath, isDocument, mentions])
+-  }, [extension, gitlabProjectPath, isDocument, linksBare, mentions])
++  }, [accessible, extension, gitlabProjectPath, isDocument, linksBare, mentions])
  }
 diff --git a/src/renderer/src/components/native-chat/markdown/use-accessible-repo-forges.ts b/src/renderer/src/components/native-chat/markdown/use-accessible-repo-forges.ts
 new file mode 100644

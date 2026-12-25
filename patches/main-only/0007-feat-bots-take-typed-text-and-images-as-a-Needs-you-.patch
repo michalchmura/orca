@@ -1,4 +1,4 @@
-From 9daf5c02095973fb8a237ffec66ba6d69eb166e3 Mon Sep 17 00:00:00 2001
+From d2bbd08e58056becb065587c269f636e2562a9db Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:24:20 +0000
 Subject: [PATCH] feat(bots): take typed text and images as a Needs you answer
@@ -18,10 +18,8 @@ Refs #70416
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../bots/items/BotItemCommentBox.tsx          |  28 ++--
- .../bots/items/bot-item-comment-draft.test.ts |  26 +++-
  .../bots/items/bot-item-comment-draft.ts      |  46 +++++++
  .../components/bots/items/bot-item-gutter.ts  |   3 +
- .../use-bot-item-pending-comments.test.tsx    |  40 +++++-
  .../items/use-bot-item-pending-comments.ts    |  17 ++-
  .../bot-items/NativeChatBotAskAnswer.tsx      |  94 ++++++++-----
  .../bot-items/NativeChatBotAskBox.tsx         | 130 ++++++++++++++++++
@@ -29,16 +27,16 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../bot-items/NativeChatBotNeedsYouCard.tsx   |  74 ++++++++--
  .../bot-items/bot-item-inline-ask.ts          |  35 ++++-
  .../bot-items/bot-item-live-cache.ts          |   7 +-
- .../bot-items/bot-item-live-read.ts           |  17 ++-
+ .../bot-items/bot-item-live-read.ts           |  20 +--
  .../native-chat-row-height-estimate.ts        |   4 +-
- 14 files changed, 471 insertions(+), 81 deletions(-)
+ 12 files changed, 407 insertions(+), 82 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
 
 diff --git a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
-index c870a026358bce829cb31cb223c4aab32929af07..b91c65616852bf57fadb87dded7326f99ab837f4 100644
+index 2af3cc8f6d0be8fdbe61a2a33f9724af6c1a6e12..c1a097599de8975f08ec60ccdc416e103a793167 100644
 --- a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
 +++ b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
-@@ -53,7 +53,7 @@ import { BOT_ITEM_LIMITS, type BotItem } from '../../../../../shared/bots/bot-it
+@@ -53,7 +53,7 @@ import { BOT_ITEM_LIMITS, type BotItem } from '../../../../../shared/bots/items/
  import { botItemCommentDraftScope } from './bot-item-comment-draft'
  import { useKeepFloatingTerminalTriggerClear } from '../../floating-terminal/trigger/floating-terminal-trigger-keep-clear'
  import { BOT_ITEM_TOOL_ROW_TOUCH_FIT } from './BotItemStepper'
@@ -127,49 +125,8 @@ index c870a026358bce829cb31cb223c4aab32929af07..b91c65616852bf57fadb87dded7326f9
              disabled={sendDisabled}
              onClick={offline ? undefined : send}
            >
-diff --git a/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts b/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
-index 9742078ab4e39515fc9507f852f12e3a92d418fd..dbcef3f78e5076860f0132b77eec8ae16b0bb747 100644
---- a/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
-+++ b/src/renderer/src/components/bots/items/bot-item-comment-draft.test.ts
-@@ -5,7 +5,13 @@ import { expect, it } from 'vitest'
- import { createBotItemPendingCommentsHook } from '../../../../../shared/bots/bot-item-pending-comments'
- import { readNativeChatComposerDraft } from '../../native-chat/drafts/native-chat-composer-draft-store'
- import { writeNativeChatDraftCache } from '../../native-chat/drafts/native-chat-draft-views'
--import { botItemCommentDraftScope, returnBotItemCommentDraft } from './bot-item-comment-draft'
-+import {
-+  botItemAskDraftScope,
-+  botItemCommentDraftScope,
-+  clearDeliveredBotItemAskDraft,
-+  markBotItemAskDraftSent,
-+  returnBotItemCommentDraft
-+} from './bot-item-comment-draft'
- 
- const usePendingComments = createBotItemPendingCommentsHook({ useEffect, useSyncExternalStore })
- const bot = { id: 'agent', hostId: 'local' } as const
-@@ -40,3 +46,21 @@ it('puts a refused reply back in an empty comment box', async () => {
- it('keeps what the owner typed after sending', async () => {
-   expect(await refusedReply('typed', 'something else')).toBe('something else')
- })
-+
-+it("drops a chat row's answer only once delivered as sent, and never from another question", () => {
-+  const scopeOf = (questionId: string): string =>
-+    botItemAskDraftScope(bot, { uid: 'row', questionId, question: 'Which one?' })
-+  const textOf = (scope: string): string => readNativeChatComposerDraft(scope).text
-+  const [first, next] = [scopeOf('e2'), scopeOf('e4')]
-+  writeNativeChatDraftCache(first, 'Neither')
-+  clearDeliveredBotItemAskDraft(first)
-+  expect(textOf(first)).toBe('Neither')
-+  markBotItemAskDraftSent(first)
-+  writeNativeChatDraftCache(first, 'Neither, and here is why')
-+  clearDeliveredBotItemAskDraft(first)
-+  expect(textOf(first)).toBe('Neither, and here is why')
-+  expect(textOf(next)).toBe('')
-+  markBotItemAskDraftSent(first)
-+  clearDeliveredBotItemAskDraft(first)
-+  expect(textOf(first)).toBe('')
-+})
 diff --git a/src/renderer/src/components/bots/items/bot-item-comment-draft.ts b/src/renderer/src/components/bots/items/bot-item-comment-draft.ts
-index 103f89e4a5a74f53cc8fc0053aa194afd4131b7f..3970937e604624d17e9bac21d10ea8f9929db3ab 100644
+index cd8d6c8bc765df8c040e1383f95b8d1ef5cbb850..ee4b5e792489123e7c1b6e22a3321c8bec6035b2 100644
 --- a/src/renderer/src/components/bots/items/bot-item-comment-draft.ts
 +++ b/src/renderer/src/components/bots/items/bot-item-comment-draft.ts
 @@ -2,6 +2,7 @@
@@ -246,71 +203,13 @@ index e5466e74dbeec4f12edbf99a47acabf8bc5dc6ac..5fb80302204054f5cd39b516125dafcc
  /** The box's border and padding, for the arrows row with no box. */
  export const BOT_ITEM_BOX_PLAIN_PADDING =
    'px-[13px] pb-[13px] @max-[288px]/item-pane:px-[9px] @max-[288px]/item-pane:pb-[9px]'
-diff --git a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.test.tsx b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.test.tsx
-index 47a96cd2d1a93a3b333d3dc09b3c0f9f32668a97..7120a31595c2eb930fbe2459669b86cb9150ce2e 100644
---- a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.test.tsx
-+++ b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.test.tsx
-@@ -25,7 +25,11 @@ import {
-   stageNativeChatDraftFile
- } from '../../native-chat/drafts/native-chat-draft-attachment-staging'
- import { nativeChatDraftScopeSupportsStagedRemoteUploads } from '../../native-chat/drafts/native-chat-draft-scope'
--import { botItemCommentDraftScope } from './bot-item-comment-draft'
-+import {
-+  botItemAskDraftScope,
-+  botItemCommentDraftScope,
-+  markBotItemAskDraftSent
-+} from './bot-item-comment-draft'
- import {
-   botItemHeldAnswersScope,
-   returnBotItemHeldAnswer,
-@@ -454,6 +458,40 @@ it('keeps words typed between the read that confirms an answer and its reply', a
-   leave()
- })
- 
-+it('clears an answer typed on its chat row when only a read shows the host stored it', async () => {
-+  for (const viewOpen of [false, true]) {
-+    host.commentOnBotItem.mockClear()
-+    const uid = `typed-lost-reply-${viewOpen}`
-+    hostAsks(uid, askEvent('e2', 'Merge PR #22?'))
-+    const leave = subscribeLiveItem(bot, uid, () => {})
-+    await waitFor(() => expect(reads(uid)).toBe(1))
-+    if (viewOpen) {
-+      await shown(openItem(uid), (view) => view.eventsRead)
-+    }
-+    const scope = botItemAskDraftScope(bot, { uid, questionId: 'e2', question: 'Merge PR #22?' })
-+    writeNativeChatDraftCache(scope, 'Only after CI')
-+    const row = renderHook(() => useBotItemPendingComments(bot, uid, null, null, scope))
-+    markBotItemAskDraftSent(scope)
-+    act(() => row.result.current.send('Only after CI', [], 'e2', 'e2', false, [], [], yesTo('e2')))
-+    await waitFor(() => expect(host.commentOnBotItem).toHaveBeenCalledTimes(1))
-+    await act(async () => settle!.refuse('unavailable'))
-+    expect(readNativeChatComposerDraft(scope).text).toBe('Only after CI')
-+
-+    const requestId = String(host.commentOnBotItem.mock.calls[0]?.[4])
-+    items.get(uid)!.events.push({
-+      id: 'e3',
-+      kind: 'commented',
-+      actor: { kind: 'owner' },
-+      data: { text: 'Only after CI', requestId },
-+      at: NOW
-+    })
-+    act(() => (viewOpen ? rereadBotItemView(bot, uid) : rereadLiveItem(bot, uid)))
-+    await waitFor(() => expect(row.result.current.shown).toEqual([]))
-+    expect(readNativeChatComposerDraft(scope).text).toBe('')
-+    leave()
-+  }
-+})
-+
- it("leaves nothing pending once the host takes a chat row's answer, unless the item's view has yet to read it", async () => {
-   host.commentOnBotItem.mockResolvedValue({ eventId: 'e9' })
-   for (const viewOpen of [false, true]) {
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
-index d1b90ec9bcbee290e4563d8a0780cbe87fad5c14..d87e88060baf79fb28e2b1cf00b2dd8c88126f3a 100644
+index bf0b4e412bdcf6b4ff339e86e1068c9149fafdb5..499d958b0dae961513d9aaf7ee60e21c726fc282 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
 +++ b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
 @@ -24,7 +24,12 @@ import { useTranslate } from '@/i18n/use-translate'
  import { botErrorMessage } from '../bot-presentation'
- import { botHostTakes } from '../bot-host-capability'
+ import { botHostTakes } from '../hosts/bot-host-capability'
  import { commentOnBotItem } from './use-bot-items'
 -import { botItemCommentDraftScope, returnBotItemCommentDraft } from './bot-item-comment-draft'
 +import {
@@ -356,7 +255,7 @@ index d1b90ec9bcbee290e4563d8a0780cbe87fad5c14..d87e88060baf79fb28e2b1cf00b2dd8c
          return
        }
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
-index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd90c5f25d4 100644
+index 56a2b2df8f419a9d681389da20dcb5ebbbf69dbf..84e6943df4515811f70a74d4a137a0091a55de8a 100644
 --- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
 @@ -1,9 +1,14 @@
@@ -374,16 +273,16 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
 +} from '@/components/bots/items/bot-item-comment-draft'
  import { BotItemClampedText } from '@/components/bots/items/BotItemClampedText'
  import { useBotItemPendingComments } from '@/components/bots/items/use-bot-item-pending-comments'
- import {
-@@ -14,6 +19,7 @@ import {
+ import { botItemQuickReplyText, type BotItemQuickReply } from '#shared/bots/items/bot-item-ask'
+@@ -11,6 +16,7 @@ import {
    canRetryBotItemPendingComment,
    type BotItemPendingComment
- } from '../../../../../shared/bots/bot-item-pending-comments'
+ } from '#shared/bots/items/bot-item-pending-comments'
 +import { NativeChatPaneFileDropSurface } from '../attachments/intake/NativeChatPaneFileDropSurface'
  import type { BotItemInlineAsk } from './bot-item-inline-ask'
  import { useBotAskTakenAnswer, useIsBotItemLiveReadFresh } from './bot-item-live-read'
  
-@@ -21,6 +27,8 @@ export type BotAskSend = {
+@@ -18,6 +24,8 @@ export type BotAskSend = {
    entry: BotItemPendingComment | null
    /** The shown ask may have been replaced: no answer until the item is read again. */
    held: boolean
@@ -392,7 +291,7 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
    /** The answer the host took, shown until the live read says so too. */
    answered: string | null
    pick: (reply: BotItemQuickReply) => void
-@@ -32,20 +40,27 @@ export function useBotAskSend(
+@@ -29,20 +37,27 @@ export function useBotAskSend(
    bot: BotRef,
    uid: string,
    ask: BotItemInlineAsk,
@@ -423,7 +322,7 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
        const text = botItemQuickReplyText(ask.shape, ask.shape.decisions[0]!, reply)
        pending.send(text, [], lastEventId, ask.askId, undefined, undefined, undefined, {
          askId: ask.askId,
-@@ -60,16 +75,20 @@ export function useBotAskSend(
+@@ -57,16 +72,20 @@ export function useBotAskSend(
  
  export function NativeChatBotAskAnswer({
    ask,
@@ -447,7 +346,7 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
        {ask.context ? (
          <BotItemClampedText
            text={ask.context}
-@@ -77,29 +96,36 @@ export function NativeChatBotAskAnswer({
+@@ -74,29 +93,36 @@ export function NativeChatBotAskAnswer({
            className="text-sm text-chat-foreground"
          />
        ) : null}
@@ -506,7 +405,7 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
        {entry?.failed ? (
          <div className="flex flex-wrap items-center gap-1.5 text-xs text-chat-foreground-faint">
            <span role="alert" className="flex items-center gap-1.5">
-@@ -111,15 +137,17 @@ export function NativeChatBotAskAnswer({
+@@ -108,15 +134,17 @@ export function NativeChatBotAskAnswer({
                {t('bots.items.activity.retry', 'Retry')}
              </Button>
            ) : null}
@@ -530,7 +429,7 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
  }
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..30aaf31a980f539cd84a3b827239259f4813cb98
+index 0000000000000000000000000000000000000000..5276fd25cf7eb307bf57c4bf896f8ba1bed0becf
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
 @@ -0,0 +1,130 @@
@@ -553,9 +452,9 @@ index 0000000000000000000000000000000000000000..30aaf31a980f539cd84a3b827239259f
 +import { NativeChatComposerEditorOwner } from '../composer/editor/native-chat-composer-editor-owner'
 +import { updateNativeChatComposerDraft } from '../drafts/native-chat-composer-draft-store'
 +import type { Bot } from '../../../../../shared/bot-types'
-+import { botItemLoneCommentOverLimit } from '../../../../../shared/bots/bot-item-held-answers'
-+import { canRetryBotItemPendingComment } from '../../../../../shared/bots/bot-item-pending-comments'
-+import type { BotItem } from '../../../../../shared/bots/bot-items'
++import { botItemLoneCommentOverLimit } from '#shared/bots/items/bot-item-held-answers'
++import { canRetryBotItemPendingComment } from '#shared/bots/items/bot-item-pending-comments'
++import type { BotItem } from '#shared/bots/items/bot-items'
 +import type { BotItemInlineAsk } from './bot-item-inline-ask'
 +import { useIsBotItemLiveReadFresh } from './bot-item-live-read'
 +
@@ -665,7 +564,7 @@ index 0000000000000000000000000000000000000000..30aaf31a980f539cd84a3b827239259f
 +  )
 +}
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
-index afb9974891854471ecf05d5dcc3cd0276b3514c8..c5e3ebb3d5c388c0677404a3ae7618d989161a12 100644
+index 375f2b628d6e4b1392c6f2fdc853bb23a49e595b..bc3401bbb3c39a450fda04928e8c787fd235dcb0 100644
 --- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
 @@ -10,6 +10,8 @@ import {
@@ -742,7 +641,7 @@ index afb9974891854471ecf05d5dcc3cd0276b3514c8..c5e3ebb3d5c388c0677404a3ae7618d9
 +  draft: 'Neither, use Parquet for the big exports.'
 +})
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
-index 2d7512d9b9f790cac1298ca82b2d721498455be1..af90e76a7f568229cd20beaba8b1e36207213ded 100644
+index 9a6c0ed8a61a0e5866ffd1b9156da27aa3964022..3cdd7661160803041f9cc71a5401d4a4da587acd 100644
 --- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
 @@ -1,8 +1,18 @@
@@ -759,9 +658,9 @@ index 2d7512d9b9f790cac1298ca82b2d721498455be1..af90e76a7f568229cd20beaba8b1e362
 +} from '@/components/bots/items/bot-item-comment-draft'
 +import { subscribeToNativeChatComposerDraft } from '../drafts/native-chat-composer-draft-store'
 +import type { Bot } from '#shared/bot-types'
-+import type { BotItem } from '#shared/bots/bot-items'
++import type { BotItem } from '#shared/bots/items/bot-items'
 +import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
- import { botItemQuestionLine } from '#shared/bots/bot-item-ask'
+ import { botItemQuestionLine } from '#shared/bots/items/bot-item-ask'
  import type { NativeChatBotAskedItem } from '#shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
  import { useNativeChatVisualOwner } from '../media/visuals/native-chat-visual-owner'
 @@ -15,11 +25,14 @@ import {
@@ -879,7 +778,7 @@ index 2d7512d9b9f790cac1298ca82b2d721498455be1..af90e76a7f568229cd20beaba8b1e362
    )
  }
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
-index be3c7d60b07fee2d608c7f6eb4ed71cb337f177c..afeeab5b7e9b4c8874ad73f1807ae8f90fdec348 100644
+index 66fa9306c1d3e8d36b5ed11e927b3158db073086..00b9960b23c54d58b59a5344cece47f58f7b8dd1 100644
 --- a/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
 +++ b/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
 @@ -1,4 +1,4 @@
@@ -943,7 +842,7 @@ index be3c7d60b07fee2d608c7f6eb4ed71cb337f177c..afeeab5b7e9b4c8874ad73f1807ae8f9
    }
    return {
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
-index c46298a52a09aac4c4d2703d894937c0030bca2a..f36b8ac01bbddd2ddc3a566753b06a9f8270acb3 100644
+index fb5a39916d39567fca4ab62b0005c82b6ac2529e..94640d8ada05cee1db36f1ffb77fa17d0b8a83e2 100644
 --- a/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
 +++ b/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
 @@ -79,6 +79,11 @@ export function getTakenAnswer(key: string, askId: string): string | null {
@@ -968,10 +867,10 @@ index c46298a52a09aac4c4d2703d894937c0030bca2a..f36b8ac01bbddd2ddc3a566753b06a9f
    } catch (error) {
      markEntryStale(entry)
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
-index 3d07f4eaa4febffbd83b82eeb04714ba14fff3b6..03ab63f851e26a9e712dc84eb877aca4b3193d7c 100644
+index 75ef953d5a7d6bd4393eed778da1b836262845d9..87cfc9906060aa39982791010d104108038d8333 100644
 --- a/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
 +++ b/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
-@@ -2,9 +2,13 @@
+@@ -2,12 +2,13 @@
  // notices; transcript folding passively tracks resolved asks without eagerly reading historical ones.
  import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
  import type { BotRef } from '@/lib/bot-hosts'
@@ -980,13 +879,16 @@ index 3d07f4eaa4febffbd83b82eeb04714ba14fff3b6..03ab63f851e26a9e712dc84eb877aca4
 +  hasBotItemAskDraft
 +} from '@/components/bots/items/bot-item-comment-draft'
  import { botItemLastRead } from '@/components/bots/items/use-bot-items'
- import type { BotItem } from '#shared/bots/bot-items'
--import { botItemHostWaitingAsk, hasBotItemAskEnded } from '#shared/bots/bot-item-question-answers'
-+import { hasBotItemAskEnded } from '#shared/bots/bot-item-question-answers'
+ import type { BotItem } from '#shared/bots/items/bot-items'
+-import {
+-  botItemHostWaitingAsk,
+-  hasBotItemAskEnded
+-} from '#shared/bots/items/bot-item-question-answers'
++import { hasBotItemAskEnded } from '#shared/bots/items/bot-item-question-answers'
  import type { NativeChatMessage } from '#shared/native-chat/native-chat-types'
  import {
    nativeChatBotNoteAskedItems,
-@@ -74,7 +78,7 @@ export function isBotAskedItemWaiting(
+@@ -77,7 +78,7 @@ export function isBotAskedItemWaiting(
  
  type WatchedAsk = {
    messageId: string
@@ -995,7 +897,7 @@ index 3d07f4eaa4febffbd83b82eeb04714ba14fff3b6..03ab63f851e26a9e712dc84eb877aca4
  }
  
  const NO_WATCHED_ASKS: readonly WatchedAsk[] = []
-@@ -123,7 +127,8 @@ export function useResolvedAskMessageIds(
+@@ -126,7 +127,8 @@ export function useResolvedAskMessageIds(
        const checks = items.map((item) => ({
          key: liveItemKey(itemBot, item.uid),
          botId: itemBot.id,
@@ -1005,7 +907,7 @@ index 3d07f4eaa4febffbd83b82eeb04714ba14fff3b6..03ab63f851e26a9e712dc84eb877aca4
        }))
        askList.push({ messageId: message.id, checks })
      }
-@@ -175,15 +180,15 @@ export function useResolvedAskMessageIds(
+@@ -178,15 +180,15 @@ export function useResolvedAskMessageIds(
      }
      let next: Set<string> | undefined
      for (const ask of asks) {
