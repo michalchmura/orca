@@ -12,7 +12,14 @@ const root = path.dirname(scripts)
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nq-patches-'))
 after(() => fs.rmSync(work, { recursive: true, force: true }))
 
-const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+const env = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  // No test may look at the real saved patches.
+  NQ_FORK_URL: 'file:///nowhere',
+  NQ_UPSTREAM_URL: 'file:///nowhere'
+}
 for (const who of ['AUTHOR', 'COMMITTER']) {
   env[`GIT_${who}_NAME`] = 'test'
   env[`GIT_${who}_EMAIL`] = 'test@example.invalid'
@@ -180,6 +187,138 @@ test('without patches for main, a release that does not fit fails once', () => {
   assert.equal(status, 3, stdout)
   assert.equal(stdout.match(/^patch failed: /gm).length, 2, stdout)
   assert.equal(run('nq-apply-series.sh', ['/nowhere'], { cwd: source.dir }).status, 2)
+})
+
+/**
+ * What happened with v1.4.322: patches/ was fitted to main twice (`older`, then `newer`), and then a
+ * release was cut from the older commit. The fork's nq/automation has both, `newer` last.
+ */
+function olderRelease(name) {
+  const { source, dir } = series(name)
+  const older = git(source.dir, 'rev-parse', 'main')
+  const file = (at) => path.join(source.dir, at)
+  const edit = (from, to, message) => {
+    fs.writeFileSync(file('b'), fs.readFileSync(file('b'), 'utf8').replace(`\n${from}\n`, `\n${to}\n`))
+    git(source.dir, 'commit', '-qam', message)
+  }
+  const fork = path.join(work, name, 'fork')
+  git(work, 'init', '-q', '-b', 'nq/automation', fork)
+  git(fork, 'config', 'uploadpack.allowFilter', 'true')
+  git(fork, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+  const publish = (message) => {
+    fs.rmSync(path.join(fork, 'patches'), { recursive: true, force: true })
+    fs.cpSync(dir, path.join(fork, 'patches'), { recursive: true })
+    git(fork, 'add', '-A')
+    git(fork, 'commit', '-qm', message)
+  }
+  publish('fits the older commit')
+  const at = (sets, date = '2026-12-24T10:00:00Z') => (...args) =>
+    run('nq-main-sets.sh', args, {
+      env: { NQ_FORK_URL: `file://${fork}`, NQ_UPSTREAM_URL: `file://${source.dir}`, GIT_COMMITTER_DATE: date, ...sets }
+    })
+  const refs = () => git(fork, 'for-each-ref', '--format=%(refname)', 'refs/nq-main-set', 'refs/tags').split('\n').filter(Boolean)
+  const saveOlder = () => at({})('save', fork, older)
+
+  git(source.dir, 'checkout', '-q', 'main')
+  edit('20 upstream', '20 upstream, moved on', 'main moves on')
+  const newer = git(source.dir, 'rev-parse', 'main')
+  git(source.dir, 'checkout', '-q', '-b', 'work2')
+  edit('20 upstream, moved on', '20 upstream, moved on, and ours', 'stand-in for newer')
+  const upgrade = () => {
+    fs.rmSync(path.join(dir, 'main-only'), { recursive: true })
+    git(source.dir, 'format-patch', '-q', '--full-index', '-1', '--start-number', '9', '-o', path.join(dir, 'main-only'), 'work2')
+    publish('fits the newer commit')
+  }
+  const saveNewer = () => at({}, '2026-12-24T11:00:00Z')('save', fork, newer)
+
+  // Like upstream's: a commit of its own on top of the one it is cut from.
+  git(source.dir, 'checkout', '-q', '-b', 'release', older)
+  fs.writeFileSync(file('version'), '2\n')
+  git(source.dir, 'add', 'version')
+  git(source.dir, 'commit', '-qm', 'release')
+  git(source.dir, 'tag', 'v2')
+  const apply = (which = 'patches') => {
+    const clone = partialClone(source, `${name}-${which}`, 'v2')
+    const result = run('nq-apply-series.sh', [path.join(fork, 'patches')], {
+      cwd: clone,
+      env: { NQ_FORK_URL: `file://${fork}`, NQ_UPSTREAM_URL: `file://${source.dir}` }
+    })
+    return { ...result, clone }
+  }
+  return { source, fork, older, newer, refs, saveOlder, upgrade, saveNewer, apply, sets: at({}) }
+}
+
+test('a release cut from an older commit than the newest fitted main gets the patches that fitted there', () => {
+  const at = olderRelease('older')
+  assert.equal(at.saveOlder().status, 0)
+  at.upgrade()
+  const { status, stderr } = at.saveNewer()
+  assert.equal(status, 0, stderr)
+  const { stdout, clone, ...result } = at.apply()
+  assert.equal(result.status, 0, stdout + result.stderr)
+  assert.match(stdout, new RegExp(`^used the saved patches of refs/nq-main-set/${at.older}$`, 'm'))
+  assert.doesNotMatch(stdout, /patch failed/)
+  assert.deepEqual(git(clone, 'log', '--format=%s', '-4').split('\n'), ['stand-in', 'applies', 'merges', 'release'])
+  assert.match(fs.readFileSync(path.join(clone, 'b'), 'utf8'), /\n20 upstream and ours\n/)
+})
+
+test('without a saved set that is in the release, it fails and names the patches as before', () => {
+  const at = olderRelease('unusable')
+  at.upgrade()
+  const before = at.apply('none')
+  assert.equal(before.status, 3, before.stdout)
+  assert.match(before.stdout, /^patch failed: /m)
+  assert.match(before.stderr, /no saved patches for this release/)
+
+  assert.equal(at.saveNewer().status, 0)
+  assert.deepEqual(at.refs(), [`refs/nq-main-set/${at.newer}`])
+  const after = at.apply('newer')
+  assert.equal(after.status, 3)
+  assert.equal(after.stdout, before.stdout)
+  assert.match(after.stderr, /no saved patches for this release/)
+})
+
+test('a saved set that does not fit either changes nothing about the failure', () => {
+  const at = olderRelease('misfit')
+  at.upgrade()
+  const before = at.apply('none')
+  assert.equal(at.sets('save', at.fork, at.older).status, 0)
+  const after = at.apply('saved')
+  assert.equal(after.status, 3)
+  assert.equal(after.stdout, before.stdout)
+  assert.match(after.stderr, /do not fit either/)
+})
+
+test('patches that were never merged into nq/automation are not used', () => {
+  const at = olderRelease('unmerged')
+  git(at.fork, 'checkout', '-q', '-b', 'somebody')
+  git(at.fork, 'commit', '-q', '--allow-empty', '-m', 'not reviewed')
+  assert.equal(at.saveOlder().status, 0)
+  git(at.fork, 'checkout', '-q', 'nq/automation')
+  at.upgrade()
+  const { status, stderr } = at.apply()
+  assert.equal(status, 3)
+  assert.match(stderr, /not from nq\/automation/)
+})
+
+test('one ref per set, and only sets that a later release can still need stay', () => {
+  const at = olderRelease('prune')
+  assert.match(at.saveOlder().stdout, /^saved /)
+  assert.match(at.sets('save', at.fork, at.newer).stdout, /saved already/)
+  git(at.fork, 'tag', 'v1.4.1-nq.1')
+  at.upgrade()
+  at.saveNewer()
+  const both = [`refs/nq-main-set/${at.older}`, `refs/nq-main-set/${at.newer}`].sort()
+  const releases = ['refs/tags/v1.4.1-nq.1']
+  assert.equal(at.sets('prune', 'v2').status, 0)
+  assert.deepEqual(at.refs(), [...both, ...releases])
+
+  assert.notEqual(at.sets('prune', 'v-unknown').status, 0)
+  assert.deepEqual(at.refs(), [...both, ...releases])
+
+  git(at.source.dir, 'tag', 'v3', 'main')
+  assert.equal(at.sets('prune', 'v3').status, 0)
+  assert.deepEqual(at.refs(), [`refs/nq-main-set/${at.newer}`, ...releases])
 })
 
 test('a broken call is an error, not a list of failed patches', () => {
