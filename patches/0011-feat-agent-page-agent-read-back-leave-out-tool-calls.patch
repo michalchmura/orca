@@ -1,4 +1,4 @@
-From 0aa8ed443698b511106587a6df186a88895a0f6d Mon Sep 17 00:00:00 2001
+From e089fd94fb6d61b09355eeba1afd282edf54fb2a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 12:44:30 +0000
 Subject: [PATCH] feat(agent): page agent read back, leave out tool calls, mark
@@ -16,7 +16,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/cli/agents/agent-read-older-host.test.ts  |  29 +++
  src/cli/specs/agent-conversations.ts          |  11 +-
  ...ctured-agent-session-conversation-reads.ts |  11 +-
- ...agent-session-agent-read-live-text.test.ts |   1 +
  ...ed-agent-session-agent-read-paging.test.ts | 123 ++++++++++
  .../history/agent-read-journal-page.ts        | 222 ++++++++++++++----
  .../agent-conversation-read.ts                | 128 ++++++++--
@@ -28,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../agent-read-typed-in-orca.test.ts          |  35 +++
  .../agent-read-typed-in-orca.ts               |  18 ++
  .../rpc-contract/agent-conversation-params.ts |   6 +-
- 17 files changed, 661 insertions(+), 85 deletions(-)
+ 16 files changed, 660 insertions(+), 85 deletions(-)
  create mode 100644 src/cli/agents/agent-read-older-host.test.ts
  create mode 100644 src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
  create mode 100644 src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
@@ -36,7 +35,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/agent-conversations/agent-read-typed-in-orca.ts
 
 diff --git a/docs/site/content/docs/cli/reference.mdx b/docs/site/content/docs/cli/reference.mdx
-index 435003be8e8ddd4b581acaca1c9d7b01fdcb3a06..328c34865ac5daa901ac3b3e4fac6b7693e0d3c8 100644
+index 1e1014fdeacc6e336f472d9dc4a164e4499cbfc8..acc64f8f70ac1d318259efbf9d148fd8f941a23d 100644
 --- a/docs/site/content/docs/cli/reference.mdx
 +++ b/docs/site/content/docs/cli/reference.mdx
 @@ -297,6 +297,7 @@ orca agent list --json
@@ -128,13 +127,13 @@ index 0000000000000000000000000000000000000000..57e3f4a60e109851f005b9ebf8e44f44
 +  }
 +})
 diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
-index 20017c8c386d36b9561f444904984c6d078d1524..06ba7c25ac50240af2ed93522a71b35a379b3d88 100644
+index 56370a589a51b425077a00ff393b5706d44a3326..d36686836faf718ed326457de306af0c5f65518e 100644
 --- a/src/cli/specs/agent-conversations.ts
 +++ b/src/cli/specs/agent-conversations.ts
-@@ -32,18 +32,23 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
-   {
+@@ -38,18 +38,23 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
      path: ['agent', 'read'],
      summary: 'Read what an agent said, by its Orca session ID',
+     rootHelp: { section: 'Agents' },
 -    usage: 'orca agent read <id> [--limit <n>] [--json]',
 -    allowedFlags: [...GLOBAL_FLAGS, 'id', 'limit'],
 +    usage: 'orca agent read <id> [--limit <n>] [--messages] [--before <position>] [--json]',
@@ -159,7 +158,7 @@ index 20017c8c386d36b9561f444904984c6d078d1524..06ba7c25ac50240af2ed93522a71b35a
    },
    {
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-index bbfb067b82f6d67622398b5923f872feccf035ae..631b2cbb076cf7147e8fb3042ad4d83d3fc45171 100644
+index b79289ee4183958003c5b1c7ad1b39febd2beb3c..d5eb4b166d5e15e4fad10277f4165d3a352eb049 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 @@ -22,7 +22,8 @@ import type {
@@ -194,18 +193,6 @@ index bbfb067b82f6d67622398b5923f872feccf035ae..631b2cbb076cf7147e8fb3042ad4d83d
          (itemId) => actionable?.has(itemId) ?? true,
          (readers) => runtimeState.currentEventSink(sessionId)?.liveText(readers) ?? []
        )
-diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
-index f098e461f8eeedc302d0c83e219371adddbfd51d..f6c6e4e0e2b28b6863c233162470a427b9b701b8 100644
---- a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
-+++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
-@@ -96,6 +96,7 @@ it('reads a working reply between saves with no viewer attached, without flushin
-   expect(chat.host.collaboratorsForTests().subscribers.subscriberCount(SESSION)).toBe(0)
-   expect(await chat.host.reads.agentReadPage(SESSION, 1)).toEqual({
-     entries: [expectedReply(text)],
-+    nextBefore: expect.any(String),
-     limited: true,
-     state: 'working'
-   })
 diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..20465b47da405e0fa34357fd4c6589aaa037d24c
@@ -336,7 +323,7 @@ index 0000000000000000000000000000000000000000..20465b47da405e0fa34357fd4c6589aa
 +  ).rejects.toBeInstanceOf(AgentReadEntryNotFound)
 +})
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 916f6de9e34474a8ec7b59677ddbf1973dda0d55..7bfca173285c5b5db7f8aca70ffb7572f41cf9e9 100644
+index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582c79d8f28 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -1,14 +1,20 @@
@@ -360,7 +347,7 @@ index 916f6de9e34474a8ec7b59677ddbf1973dda0d55..7bfca173285c5b5db7f8aca70ffb7572
 +import { isRootAgentJournalItem } from '../../../../../shared/agent-session/journal/agent-session-journal-producer'
  import type { AgentStatusState } from '../../../../../shared/agent-status/contracts/agent-status-types'
  import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
- import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
+ import type { SqlAgentSessionJournal } from '../../../agent-session-journal/store/journal-sql-store'
 @@ -24,86 +30,196 @@ import {
  export type AgentReadJournalPage = {
    entries: AgentReadEntry[]
@@ -1008,10 +995,10 @@ index 1f5f4db1caf0db61ac473baa60c545d6ac364a10..4af3db43b187912e1951ffbc0308333a
    }
  }
 diff --git a/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts b/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
-index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb668df0bee 100644
+index 7f8c7f89889753bf4047c3d55938db25eb6e62d5..1aa6f33f29c525d4ed801c59743f20a7cd7142ed 100644
 --- a/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
 +++ b/src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts
-@@ -47,6 +47,9 @@ export type WorkerTranscriptReadSuccess = {
+@@ -49,6 +49,9 @@ export type WorkerTranscriptReadSuccess = {
    /** A first page's newest turn marker, decoded from the same bytes as its messages; cursor
     *  pages carry none. */
    turn?: NativeChatTurnEvidence
@@ -1021,7 +1008,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
  }
  
  export type WorkerTranscriptReadResult = WorkerTranscriptReadFailure | WorkerTranscriptReadSuccess
-@@ -60,6 +63,8 @@ export async function readWorkerTranscript(args: {
+@@ -62,6 +65,8 @@ export async function readWorkerTranscript(args: {
    /** Attested local WSL distro. Keeps host path translation on the selected guest. */
    wslDistro?: string
    offset?: number
@@ -1030,7 +1017,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
    limit?: number
    /** Prior file identity from the cursor owner, when it retains that evidence. */
    expectedSourceFingerprint?: string
-@@ -97,7 +102,9 @@ export async function readWorkerTranscript(args: {
+@@ -99,7 +104,9 @@ export async function readWorkerTranscript(args: {
    const resolvedPath = filePath
    const read = () => readResolvedWorkerTranscript(resolvedPath, decode, limit, args)
    // A first read of an unchanged file serves its settled page; any other read scans.
@@ -1041,7 +1028,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
      ? readInitialWorkerTranscriptReusing(resolvedPath, [limit, decode], read)
      : read()
  }
-@@ -168,7 +175,7 @@ async function readResolvedWorkerTranscript(
+@@ -184,7 +191,7 @@ async function readResolvedWorkerTranscript(
    limit: number,
    args: Pick<
      Parameters<typeof readWorkerTranscript>[0],
@@ -1050,7 +1037,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
    >
  ): Promise<WorkerTranscriptReadResult> {
    try {
-@@ -180,7 +187,8 @@ async function readResolvedWorkerTranscript(
+@@ -196,7 +203,8 @@ async function readResolvedWorkerTranscript(
              filePath,
              limit,
              decode,
@@ -1060,7 +1047,7 @@ index 0c2052e130859f7ac94a853f88fc635ad5ac38db..cfac7fa538e9ebbdf55f2ca7fef48fb6
            )
          : await readForwardLocalWorkerTranscriptPage(
              filePath,
-@@ -234,6 +242,12 @@ async function readResolvedWorkerTranscript(
+@@ -250,6 +258,12 @@ async function readResolvedWorkerTranscript(
          ...(bounded.limited ? ['transcript_payload'] : [])
        ],
        warnings: [...page.warnings, ...bounded.warnings],

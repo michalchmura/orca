@@ -1,4 +1,4 @@
-From d7ae74df9c36c339f9840e129721b779ab862f99 Mon Sep 17 00:00:00 2001
+From 2f38e62584f6c8bb75d282c54983396c6897fec9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 20:21:40 +0000
 Subject: [PATCH] feat(agent): show an open prompt's text and choices in agent
@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/main/native-chat/agent-session-wire/publication/history/agent-read-open-prompt.ts
 
 diff --git a/docs/site/content/docs/cli/reference.mdx b/docs/site/content/docs/cli/reference.mdx
-index 5637542c71e00a125c59ad5807a5bf31f93047fc..d17128727c6f94ab60731b2a8224b15cdd24b092 100644
+index bab44476a8f893c143162bbbc5c63279f3e7cc3b..504d1f56818b4940f9c85ec85686c1257ad08aaf 100644
 --- a/docs/site/content/docs/cli/reference.mdx
 +++ b/docs/site/content/docs/cli/reference.mdx
-@@ -318,6 +318,8 @@ Every agent, chat or terminal, has an Orca session ID (`orca_session_id:<id>`),
+@@ -322,6 +322,8 @@ In `agent list --json` and `agent show --json`, `state` describes the whole sess
  
  `--messages` leaves out tool calls. To read further back, pass the `nextBefore` of a `--json` answer to `--before` until it is `null`. A chat reads back to its latest `/clear`. In `--json`, `authorType: "human"` is also what a message reads as when the host has no record of its sender; `typedInOrca` on those entries is `true` only when the host recorded its user typing it in Orca. A host on an older Orca refuses both flags.
  
@@ -37,10 +37,10 @@ index 5637542c71e00a125c59ad5807a5bf31f93047fc..d17128727c6f94ab60731b2a8224b15c
  
  `agent wait <request-id>` waits, up to `--timeout` seconds (default 60, at most 600), for the turn that took that message, on the same host as the send. `done` means that turn ended, with its outcome; only `success` means it answered, and `shared` means the message joined a turn another message opened. `timed_out` means it is still queued or running; `unproven` means Orca can't tell which turn handled it; `fenced` means the chat's conversation was replaced; `refused` means the agent refused it before any turn. It exits 0 only for `done`, 2 for `timed_out` and 1 otherwise.
 diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
-index 06ba7c25ac50240af2ed93522a71b35a379b3d88..3fb15cea33013e0e9946359e364bd75c3d552441 100644
+index d36686836faf718ed326457de306af0c5f65518e..6f7349cc62a00b72932299512f2e8ec73662e800 100644
 --- a/src/cli/specs/agent-conversations.ts
 +++ b/src/cli/specs/agent-conversations.ts
-@@ -42,6 +42,7 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
+@@ -48,6 +48,7 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
        '--messages leaves out tool calls. --before <position> reads an older page; the position is the `nextBefore` of the page before it.',
        '--json: `authorType: human` is also what a message reads as when the host has no record of its sender. `typedInOrca` on those entries is true only when the host recorded its user typing it in Orca. `nextBefore` is null when nothing older can be read; a page can hold fewer entries than --limit, or none, and still have one. A chat reads back to its latest /clear.',
        'An older Orca host refuses --messages and --before.',
@@ -77,12 +77,12 @@ index 20465b47da405e0fa34357fd4c6589aaa037d24c..74e692cb3973db315d2641559a8f40f2
 +  expect(JSON.stringify(entries)).not.toContain('Ab3_')
 +})
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 7bfca173285c5b5db7f8aca70ffb7572f41cf9e9..1137edd2ba2e5401469855d3d1528dbe19772d5f 100644
+index f1f0dcc01bcf15ffd9d8c2b37cfd9582c79d8f28..362e9d6cd653892da37cd2093ecce058cfab8885 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -19,6 +19,8 @@ import type { AgentStatusState } from '../../../../../shared/agent-status/contra
  import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
- import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
+ import type { SqlAgentSessionJournal } from '../../../agent-session-journal/store/journal-sql-store'
  import type { LiveTextRead } from '../../journal-ingress/structured-agent-session-event-sink'
 +import { agentReadOpenPrompt } from './agent-read-open-prompt'
 +import { replaceWrappedDispatchCapabilities } from '../../../../runtime/orchestration/terminal-authority/views/worker-terminal-redaction'
@@ -335,10 +335,10 @@ index 0000000000000000000000000000000000000000..aedd8aafdbdaaa178ffd2855f1ad61f3
 +  }))
 +}
 diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
-index 82e5e3afdbced6dd3b99af8e127eb011bc3e64f3..4fd1e70a2db41ea0b019a0e42b0fcea5dc35346f 100644
+index 9aea6dffb46304fe5ef4df7560870fecec054bea..cc511f791013b5eed21e922fe57e730ca954d95a 100644
 --- a/src/shared/agent-conversations/agent-conversation-contracts.ts
 +++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
-@@ -54,11 +54,56 @@ export type AgentReadEntry = AgentReadEntryBody & {
+@@ -61,11 +61,56 @@ export type AgentReadEntry = AgentReadEntryBody & {
    shortened?: true
  }
  

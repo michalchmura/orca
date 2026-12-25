@@ -1,4 +1,4 @@
-From 9caad9607f65952b34406ec4402da35d5b9f0afc Mon Sep 17 00:00:00 2001
+From fbe0314932c63a35673021cbc6bba6261dca7864 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sat, 19 Dec 2026 18:40:00 +0000
 Subject: [PATCH] feat(bots): answer a Needs you ask from its chat row
@@ -18,31 +18,30 @@ Refs #70416
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../bots/items/BotItemClampedText.tsx         |   4 +-
- .../use-bot-item-pending-comments.test.tsx    | 177 +++++++++++++++++-
  .../items/use-bot-item-pending-comments.ts    |  26 ++-
  .../bots/items/use-bot-item-view.ts           |   6 +
  .../bot-items/NativeChatBotAskAnswer.tsx      | 125 +++++++++++++
- .../NativeChatBotNeedsYouCard.fixture.tsx     | 132 +++++++++++++
- .../bot-items/NativeChatBotNeedsYouCard.tsx   | 121 +++++++++---
+ .../NativeChatBotNeedsYouCard.fixture.tsx     | 132 ++++++++++++++
+ .../bot-items/NativeChatBotNeedsYouCard.tsx   | 121 ++++++++++---
  .../bot-items/bot-item-inline-ask.ts          |  94 ++++++++++
- .../bot-items/bot-item-live-cache.test.ts     | 150 +++++++++++++++
- .../bot-items/bot-item-live-cache.ts          |  90 +++++++--
- .../bot-items/bot-item-live-read.ts           |  41 ++--
- .../bot-items/bot-item-row-read.ts            |  31 +++
+ .../bot-items/bot-item-live-cache.test.ts     | 150 ++++++++++++++++
+ .../bot-items/bot-item-live-cache.ts          |  90 ++++++++--
+ .../bot-items/bot-item-live-read.ts           |  41 +++--
+ .../bot-items/bot-item-row-read.ts            |  31 ++++
  .../slots/native-chat-bot-chat-folds.ts       |  15 +-
  .../slots/native-chat-message-slot-height.ts  |  11 +-
  .../slots/native-chat-transcript-input.ts     |   4 +
  .../slots/use-native-chat-transcript-slots.ts |   9 +-
- .../native-chat-row-height-estimate.ts        |  52 ++++-
+ .../native-chat-row-height-estimate.ts        |  52 +++++-
  src/shared/bots/bot-item-ask-context.test.ts  |  27 +++
  src/shared/bots/bot-item-ask-context.ts       |  23 +++
  .../bots/bot-item-pending-comment-uploads.ts  |   4 +
- .../bots/bot-item-pending-comments-shown.ts   |  69 +++++++
+ .../bots/bot-item-pending-comments-shown.ts   |  69 ++++++++
  .../bots/bot-item-pending-comments.test.ts    |  16 ++
- src/shared/bots/bot-item-pending-comments.ts  | 167 ++++++++---------
+ src/shared/bots/bot-item-pending-comments.ts  | 167 +++++++++---------
  src/shared/bots/bot-item-question-answers.ts  |  15 ++
  src/shared/bots/bot-item-view-rereads.ts      |   5 +
- 25 files changed, 1262 insertions(+), 152 deletions(-)
+ 24 files changed, 1087 insertions(+), 150 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
  create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
  create mode 100644 src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
@@ -53,223 +52,40 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/bots/bot-item-pending-comments-shown.ts
 
 diff --git a/src/renderer/src/components/bots/items/BotItemClampedText.tsx b/src/renderer/src/components/bots/items/BotItemClampedText.tsx
-index f347af9296314a11c6e082677d5f67d936e81086..e9bd116b38f2d247809c6e6d5fa4ef801df90a0a 100644
+index 89aafa653a3b27de5752281a4d80c45e323d6b26..0c56b5eab4706df6a5d6311fdcc463ee54bbe697 100644
 --- a/src/renderer/src/components/bots/items/BotItemClampedText.tsx
 +++ b/src/renderer/src/components/bots/items/BotItemClampedText.tsx
-@@ -10,2 +10,3 @@ export function BotItemClampedText({
+@@ -19,12 +19,14 @@ function measuredLineHeight(node: HTMLElement): number {
+ export function BotItemClampedText({
+   text,
    clampClassName,
 +  className,
    onToggle,
-@@ -16,2 +17,3 @@ export function BotItemClampedText({
+   variant = 'default'
+ }: {
+   text: string
+   /** The cut's max height. */
    clampClassName: string
 +  className?: string
    /** Before Show more or Show less changes the height. */
-@@ -74,3 +76,3 @@ export function BotItemClampedText({
+   onToggle?: () => void
+   /** Visual style of the toggle: 'default' for the item description, 'underlined' for plain comments. */
+@@ -82,7 +84,7 @@ export function BotItemClampedText({
+         }
+         className={clamped && !open ? cn('overflow-hidden', clampClassName) : undefined}
        >
 -        <BotItemMarkdown text={text} />
 +        <BotItemMarkdown text={text} className={className} />
        </div>
-diff --git a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.test.tsx b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.test.tsx
-index bd6e7176c159398816dc927af5e6bfed76cd8643..47a96cd2d1a93a3b333d3dc09b3c0f9f32668a97 100644
---- a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.test.tsx
-+++ b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.test.tsx
-@@ -2,2 +2,3 @@
- import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
-+import { toast } from 'sonner'
- import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-@@ -39,3 +40,10 @@ import { botItemSkippedLinesScope, writeBotItemSkippedLines } from './use-bot-it
- import { useBotItemPendingComments } from './use-bot-item-pending-comments'
--import { useBotItemView } from './use-bot-item-view'
-+import { rereadBotItemView, useBotItemView } from './use-bot-item-view'
-+import {
-+  getLiveItem,
-+  getTakenAnswer,
-+  liveItemKey,
-+  rereadLiveItem,
-+  subscribeLiveItem
-+} from '../../native-chat/bot-items/bot-item-live-cache'
- 
-@@ -120,2 +128,3 @@ const items = new Map<string, { item: BotItem; events: BotItemEvent[] }>()
- let readFails = false
-+const PAGE = 50
- const reads = (uid: string): number =>
-@@ -142,3 +151,9 @@ beforeEach(() => {
-       const after = page.after ? Number(page.after.slice(1)) : -1
--      return { item, events: events.filter(({ id }) => Number(id.slice(1)) >= after) }
-+      const later = events.filter(({ id }) => Number(id.slice(1)) > after)
-+      const shownNow = page.after ? later.slice(0, PAGE) : later.slice(-PAGE)
-+      return {
-+        item,
-+        events: shownNow,
-+        ...(page.after && later.length > PAGE ? { nextCursor: shownNow.at(-1)!.id } : {})
-+      }
-     }
-@@ -302,2 +317,160 @@ it('reads the later ask in the same view, and leaves other failures to Retry', a
- 
-+const YES_NO = { body: '', decisions: [{ question: 'Merge PR #22?', replies: [] }] }
-+const yesTo = (askId: string) => ({ askId, shape: YES_NO, answers: ['Yes'] })
-+
-+it("tells the ask's chat row its answer was taken when the item's read shows it before the send returns", async () => {
-+  const uid = 'read-before-reply'
-+  hostAsks(uid, askEvent('e2', 'Merge PR #22?'))
-+  const row = vi.fn()
-+  const leave = subscribeLiveItem(bot, uid, row)
-+  const item = openItem(uid)
-+  await shown(item, (view) => view.eventsRead)
-+  act(() => item.result.current.pending.send('Yes', [], 'e2', 'e2', false, [], [], yesTo('e2')))
-+  await waitFor(() => expect(host.commentOnBotItem).toHaveBeenCalledTimes(1))
-+  row.mockClear()
-+
-+  const requestId = String(host.commentOnBotItem.mock.calls[0]?.[4])
-+  items.get(uid)!.events.push({
-+    id: 'e3',
-+    kind: 'commented',
-+    actor: { kind: 'owner' },
-+    data: { text: 'Yes', requestId },
-+    at: NOW
-+  })
-+  act(() => rereadBotItemView(bot, uid))
-+  await waitFor(() => expect(item.result.current.pending.shown).toEqual([]))
-+  expect(getTakenAnswer(liveItemKey(bot, uid), 'e2')).toBe('Yes')
-+  expect(row).toHaveBeenCalled()
-+  leave()
-+})
-+
-+const ownerComment = (id: string, requestId?: string): BotItemEvent => ({
-+  id,
-+  kind: 'commented',
-+  actor: { kind: 'owner' },
-+  data: { text: 'Yes', ...(requestId ? { requestId } : {}) },
-+  at: NOW
-+})
-+
-+// A chat row's answer, posted and waiting for the host's reply, with its line's draft still kept.
-+async function answerInFlight(uid: string) {
-+  hostAsks(uid, askEvent('e2', 'Merge PR #22?'))
-+  const leave = subscribeLiveItem(bot, uid, () => {})
-+  await waitFor(() => expect(reads(uid)).toBe(1))
-+  const drafts = botItemOtherDraftsScope(bot, uid, 'e2')
-+  const type = (words: string): void =>
-+    writeNativeChatDraftCache(drafts, writeBotItemLineDrafts(YES_NO, [{ words }]))
-+  const draft = (): string =>
-+    readBotItemLineDrafts(YES_NO, readNativeChatDraftCache(drafts))[0]?.words ?? ''
-+  type('Yes')
-+  const row = renderHook(() => useBotItemPendingComments(bot, uid, null))
-+  act(() => row.result.current.send('Yes', [], 'e2', 'e2', false, [], [], yesTo('e2')))
-+  await waitFor(() => expect(host.commentOnBotItem).toHaveBeenCalledTimes(1))
-+  const requestId = String(host.commentOnBotItem.mock.calls[0]?.[4])
-+  const hostStores = (...events: BotItemEvent[]): void => {
-+    const now = items.get(uid)!
-+    now.events.push(...events)
-+    now.item = { ...now.item, lastEventId: events.at(-1)!.id }
-+  }
-+  return { row, leave, type, draft, requestId, hostStores }
-+}
-+
-+it("clears a chat row's answer the host stored though its reply was lost, by the row's own read", async () => {
-+  const uid = 'lost-reply'
-+  const { row, leave, draft, requestId, hostStores } = await answerInFlight(uid)
-+  await act(async () => settle!.refuse('unavailable'))
-+  expect(row.result.current.shown[0]?.failed).toBe(true)
-+  // Found past the first page too, since the next read starts after all of them.
-+  const others = Array.from({ length: PAGE + 5 }, (_, index) => ownerComment(`e${index + 3}`))
-+  hostStores(...others, ownerComment(`e${PAGE + 8}`, requestId), ownerComment(`e${PAGE + 9}`))
-+  act(() => rereadLiveItem(bot, uid))
-+  await waitFor(() => expect(row.result.current.shown).toEqual([]))
-+  expect(draft()).toBe('')
-+  leave()
-+})
-+
-+it("finds a chat row's lost reply after its item left the cache, though it is off the newest page", async () => {
-+  const uid = 'evicted'
-+  const { row, leave, requestId, hostStores } = await answerInFlight(uid)
-+  await act(async () => settle!.refuse('unavailable'))
-+  leave()
-+  // Enough other items to push this one out.
-+  for (let index = 0; index < 201; index += 1) {
-+    const other = `evicts-${index}`
-+    hostAsks(other, askEvent('e2', 'Ship it?'))
-+    const leaveOther = subscribeLiveItem(bot, other, () => {})
-+    await waitFor(() => expect(getLiveItem(liveItemKey(bot, other))).not.toBeNull())
-+    leaveOther()
-+  }
-+  expect(getLiveItem(liveItemKey(bot, uid))).toBeNull()
-+  const others = Array.from({ length: 2 * PAGE }, (_, index) => ownerComment(`e${index + 4}`))
-+  hostStores(ownerComment('e3', requestId), ...others)
-+  const leaveAgain = subscribeLiveItem(bot, uid, () => {})
-+  await waitFor(() => expect(row.result.current.shown).toEqual([]))
-+  leaveAgain()
-+})
-+
-+it('reports no failure for an answer a read confirmed before its reply was lost', async () => {
-+  const uid = 'confirmed-then-lost'
-+  const { row, leave, requestId, hostStores } = await answerInFlight(uid)
-+  hostStores(ownerComment('e3', requestId))
-+  act(() => rereadLiveItem(bot, uid))
-+  await waitFor(() => expect(row.result.current.shown).toEqual([]))
-+  await act(async () => settle!.refuse('unavailable'))
-+  expect(toast.error).not.toHaveBeenCalled()
-+  leave()
-+})
-+
-+it("keeps the row's confirmation when the item's view closes before its own read", async () => {
-+  const uid = 'view-closes'
-+  const { row, leave, draft, requestId, hostStores } = await answerInFlight(uid)
-+  const item = openItem(uid)
-+  await shown(item, (view) => view.eventsRead)
-+  hostStores(ownerComment('e3', requestId))
-+  act(() => rereadLiveItem(bot, uid))
-+  // Still shown for the open view, as taken.
-+  await waitFor(() => expect(row.result.current.shown[0]?.eventId).toBe('e3'))
-+  expect(draft()).toBe('')
-+  await act(async () => settle!.refuse('unavailable'))
-+  expect(row.result.current.shown[0]?.failed).toBe(false)
-+  item.unmount()
-+  act(() => rereadLiveItem(bot, uid))
-+  await waitFor(() => expect(row.result.current.shown).toEqual([]))
-+  leave()
-+})
-+
-+it('keeps words typed between the read that confirms an answer and its reply', async () => {
-+  const uid = 'typed-between'
-+  let reply: (result: unknown) => void = () => {}
-+  host.commentOnBotItem.mockImplementation(() => new Promise((resolve) => (reply = resolve)))
-+  const { row, leave, type, draft, requestId, hostStores } = await answerInFlight(uid)
-+  hostStores(ownerComment('e3', requestId))
-+  act(() => rereadLiveItem(bot, uid))
-+  await waitFor(() => expect(row.result.current.shown).toEqual([]))
-+  expect(draft()).toBe('')
-+  type('Wait for CI')
-+  await act(async () => reply({ eventId: 'e3' }))
-+  expect(draft()).toBe('Wait for CI')
-+  leave()
-+})
-+
-+it("leaves nothing pending once the host takes a chat row's answer, unless the item's view has yet to read it", async () => {
-+  host.commentOnBotItem.mockResolvedValue({ eventId: 'e9' })
-+  for (const viewOpen of [false, true]) {
-+    host.commentOnBotItem.mockClear()
-+    const uid = `from-chat-${viewOpen}`
-+    hostAsks(uid, askEvent('e2', 'Merge PR #22?'))
-+    if (viewOpen) {
-+      const item = openItem(uid)
-+      await shown(item, (view) => view.eventsRead)
-+    }
-+    const row = renderHook(() => useBotItemPendingComments(bot, uid, null))
-+    act(() => row.result.current.send('Yes', [], 'e2', 'e2', false, [], [], yesTo('e2')))
-+    expect(row.result.current.shown).toHaveLength(1)
-+    await waitFor(() => expect(host.commentOnBotItem).toHaveBeenCalledTimes(1))
-+    await act(async () => {})
-+    expect(row.result.current.shown.map(({ eventId }) => eventId)).toEqual(viewOpen ? ['e9'] : [])
-+  }
-+})
-+
- it('stamps the shared viewer on optimistic pending comments so a teammate sees You instead of the owner name', async () => {
+       {clamped || open ? (
+         variant === 'underlined' ? (
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
 index 74745f21257d8bb76a36d5da8c5399f8889fc585..d1b90ec9bcbee290e4563d8a0780cbe87fad5c14 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
 +++ b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
-@@ -39,3 +39,9 @@ import {
+@@ -37,7 +37,13 @@ import {
+   botItemClearDeliveredSkippedLines,
+   botItemSkippedLinesScope
  } from './use-bot-item-skipped-lines'
 -import { rereadBotItemView } from './use-bot-item-view'
 +import { isBotItemViewOpen, rereadBotItemView } from './use-bot-item-view'
@@ -280,22 +96,38 @@ index 74745f21257d8bb76a36d5da8c5399f8889fc585..d1b90ec9bcbee290e4563d8a0780cbe8
 +
 +const NO_EVENTS: readonly BotItemEvent[] = []
  
-@@ -93,3 +99,4 @@ export function useBotItemPendingComments(
+ const usePendingComments = createBotItemPendingCommentsHook({ useEffect, useSyncExternalStore })
+ 
+@@ -91,7 +97,8 @@ export type BotItemPendingCommentAttachSession = {
+ export function useBotItemPendingComments(
+   bot: BotRef & Partial<Pick<Bot, 'shareViewer'>>,
    uid: string,
 -  events: readonly BotItemEvent[],
 +  /** The item's Activity as read; null for a sender that reads none, such as a chat row. */
 +  events: readonly BotItemEvent[] | null,
    attachSession?: BotItemPendingCommentAttachSession | null
-@@ -105,3 +112,3 @@ export function useBotItemPendingComments(
+ ): BotItemPendingComments {
+   const t = useTranslate()
+@@ -103,7 +110,7 @@ export function useBotItemPendingComments(
+         name: botSharePersonName({ shareViewer }, shareViewer.accountId)
+       }
      : undefined
 -  return usePendingComments(`${botRefKey(bot)}\0${uid}`, events, {
 +  return usePendingComments(`${botRefKey(bot)}\0${uid}`, events ?? NO_EVENTS, {
      prepareAttachments: (entry) => {
-@@ -146,2 +153,3 @@ export function useBotItemPendingComments(
+       if (
+         !attachSession?.runtimeEnvironmentId ||
+@@ -144,6 +151,7 @@ export function useBotItemPendingComments(
+         entry.skills,
+         entry.skipped
        ),
 +    showsTaken: () => events !== null || isBotItemViewOpen(bot, uid),
      failed: (error, replaced) =>
-@@ -163,5 +171,10 @@ export function useBotItemPendingComments(
+       toast.error(
+         replaced
+@@ -161,12 +169,20 @@ export function useBotItemPendingComments(
+     },
+     // The host has a question the item's view hasn't read: the view open now (maybe not the one this
      // was sent from, after Back and the item again) reads it, so its box stops naming the old one.
 -    refresh: () => rereadBotItemView(bot, uid),
 +    // A chat row answering it reads the item again too.
@@ -308,21 +140,29 @@ index 74745f21257d8bb76a36d5da8c5399f8889fc585..d1b90ec9bcbee290e4563d8a0780cbe8
 +    delivered: (entry) => {
 +      const { intent, skipped } = entry
        if (!intent) {
-@@ -169,2 +182,5 @@ export function useBotItemPendingComments(
+         return
        }
 +      if (!entry.mayHaveArrived) {
 +        rememberTakenAnswer(bot, uid, intent.askId, botItemPendingCommentText(entry))
 +      }
        if (intent.shape.decisions.length > 1) {
+         botItemClearDeliveredAnswers(
+           botItemHeldAnswersScope(bot, uid, intent.askId),
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-view.ts b/src/renderer/src/components/bots/items/use-bot-item-view.ts
-index c46e81db25b580b4d76fa82d2251fe9725968f80..42fa1f9b975ed4d2dcaf7c5f7b0cd27b81e3429f 100644
+index 41d370c12d57f66b5c4ef23d2a2f66e01454a9af..abe50f79905598ed4300b2b4f6b4ee89b4c5503f 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-view.ts
 +++ b/src/renderer/src/components/bots/items/use-bot-item-view.ts
-@@ -19,2 +19,3 @@ import {
+@@ -17,6 +17,7 @@ import type { BotItem, BotItemEvent } from '../../../../../shared/bots/bot-items
+ import { mergeBotItemEvents } from '../../../../../shared/bots/bot-item-merge'
+ import {
    addBotItemViewReread,
 +  hasBotItemView,
    rereadBotItemViews
-@@ -71,2 +72,7 @@ export function rereadBotItemView({ hostId, id }: BotRef, uid: string): void {
+ } from '../../../../../shared/bots/bot-item-view-rereads'
+ import { showBotItem, type BotItemShow } from './use-bot-items'
+@@ -85,6 +86,11 @@ export function rereadBotItemView({ hostId, id }: BotRef, uid: string): void {
+   rereadBotItemViews(`${hostId}\0${id}\0${uid}`)
+ }
  
 +/** Whether some view of the item is open, reading its Activity. */
 +export function isBotItemViewOpen({ hostId, id }: BotRef, uid: string): boolean {
@@ -330,6 +170,8 @@ index c46e81db25b580b4d76fa82d2251fe9725968f80..42fa1f9b975ed4d2dcaf7c5f7b0cd27b
 +}
 +
  /** `listed`: the item's list row, shown until the first read of its Activity lands. */
+ export function useBotItemView(bot: BotRef, uid: string, listed?: BotItem): BotItemViewRead {
+   const checkOwner = useContext(BotItemOwnerCheck)
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
 new file mode 100644
 index 0000000000000000000000000000000000000000..96ecab2fa83ec6b34bda088756bf5beb051520ff
@@ -600,14 +442,20 @@ index 0000000000000000000000000000000000000000..afb9974891854471ecf05d5dcc3cd027
 +})
 +export const replaced = askFixture(EXPORT, { waitingAsk: 'e9' })
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
-index 7422f1aaca0437cab3af236b11b3515ea0ab5bdc..36239c0495aa677042cd1caf658648ee5403fa9f 100644
+index 1206b5e0a39dc1bd1c24e82cc71dd48f18b20f3c..2d7512d9b9f790cac1298ca82b2d721498455be1 100644
 --- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
-@@ -4,3 +4,2 @@ import type { BotRef } from '@/lib/bot-hosts'
+@@ -2,7 +2,6 @@ import { Check } from 'lucide-react'
+ import { useTranslate } from '@/i18n/use-translate'
+ import type { BotRef } from '@/lib/bot-hosts'
  import { cn } from '@/lib/class-names'
 -import { useBotForChat, useBotGroupForWorkspace } from '@/components/bots/bot-workspace'
  import { openBotItem } from '@/components/bots/items/bot-item-open'
-@@ -15,28 +14,38 @@ import {
+ import { botItemQuestionLine } from '#shared/bots/bot-item-ask'
+ import type { NativeChatBotAskedItem } from '#shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
+@@ -13,32 +12,42 @@ import {
+   NATIVE_CHAT_TIMELINE_ROW_INTERACTIVE_CLASS,
+   NativeChatTimelineRightSlot
  } from '../messages/events/native-chat-timeline-row'
 +import {
 +  botHostPairsAnswers,
@@ -662,12 +510,20 @@ index 7422f1aaca0437cab3af236b11b3515ea0ab5bdc..36239c0495aa677042cd1caf658648ee
 -      <span aria-hidden className={NATIVE_CHAT_TIMELINE_ICON_SLOT_CLASS}>
 +      <span aria-hidden className={cn(NATIVE_CHAT_TIMELINE_ICON_SLOT_CLASS, wraps && 'mt-0.5')}>
          {waiting ? (
-@@ -50,2 +59,4 @@ function NeedsYouRow({
+           <span className="size-2.5 rounded-full bg-agent-question" />
+         ) : (
+@@ -48,6 +57,8 @@ function NeedsYouRow({
+       <span
+         className={cn(
            'shrink-0 whitespace-nowrap text-xs',
 +          answer && 'max-w-1/2 truncate',
 +          wraps && 'leading-5',
            waiting
-@@ -58,5 +69,6 @@ function NeedsYouRow({
+             ? 'font-medium text-agent-question-text dark:text-agent-question'
+             : 'text-chat-foreground-faint'
+@@ -56,9 +67,10 @@ function NeedsYouRow({
+         {statusLabel}
+       </span>
        <span
 -        title={item.question}
 +        title={title}
@@ -676,11 +532,19 @@ index 7422f1aaca0437cab3af236b11b3515ea0ab5bdc..36239c0495aa677042cd1caf658648ee
 +          'min-w-0 grow basis-0 text-sm',
 +          wraps ? 'leading-5 whitespace-pre-line [overflow-wrap:anywhere]' : 'truncate',
            waiting ? 'font-medium text-chat-foreground-strong' : 'text-chat-foreground-faint'
-@@ -71,2 +83,3 @@ function NeedsYouRow({
+         )}
+       >
+@@ -69,6 +81,7 @@ function NeedsYouRow({
+   )
+   const rowClass = cn(
      NATIVE_CHAT_TIMELINE_ROW_CLASS,
 +    wraps && 'items-start py-1',
      openItem &&
-@@ -99,2 +112,64 @@ function NeedsYouRow({
+       cn(
+         NATIVE_CHAT_TIMELINE_ROW_INTERACTIVE_CLASS,
+@@ -97,6 +110,68 @@ function NeedsYouRow({
+   )
+ }
  
 +type NeedsYouRowProps = {
 +  item: NativeChatBotAskedItem
@@ -745,7 +609,11 @@ index 7422f1aaca0437cab3af236b11b3515ea0ab5bdc..36239c0495aa677042cd1caf658648ee
 +}
 +
  export function NativeChatBotNeedsYouCards({
-@@ -106,8 +181,4 @@ export function NativeChatBotNeedsYouCards({
+   items,
+   ownerBotId
+@@ -104,12 +179,8 @@ export function NativeChatBotNeedsYouCards({
+   items: readonly NativeChatBotAskedItem[]
+   ownerBotId?: string
  }): React.JSX.Element {
 -  const owner = useNativeChatVisualOwner()
 -  const bot = useBotForChat(owner)
@@ -756,6 +624,8 @@ index 7422f1aaca0437cab3af236b11b3515ea0ab5bdc..36239c0495aa677042cd1caf658648ee
 +  const { home, itemBotOf } = useBotAskOwners(useNativeChatVisualOwner())
 +  const itemBot = itemBotOf(ownerBotId)
    return (
+     <div className="flex flex-col gap-1.5">
+       {items.map((item) => (
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..be3c7d60b07fee2d608c7f6eb4ed71cb337f177c
@@ -1013,25 +883,36 @@ index 0000000000000000000000000000000000000000..6357a167b2e30b53647fffd7ceef0a53
 +  expect(getTakenAnswer(liveItemKey(bot, 'unread'), 'e4')).toBeNull()
 +})
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
-index 4184364f050b7c1ee9847fadbb536e6b4bb41227..effee975094f777c7cdb7035654ff078e55c8461 100644
+index 8205a72fceda03eeecf1daece5d71e79850fbef4..c46298a52a09aac4c4d2703d894937c0030bca2a 100644
 --- a/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
 +++ b/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
-@@ -4,5 +4,6 @@ import { botRefKey, type BotRef } from '@/lib/bot-hosts'
+@@ -2,10 +2,11 @@
+ // every mounted row and chip, plus notice tracking for folded legacy asks that still depend on status.
+ import { botRefKey, type BotRef } from '@/lib/bot-hosts'
  import { onBotsChanged } from '@/lib/bots-changed-window-event'
 -import { showBotItem } from '@/components/bots/items/use-bot-items'
- import type { BotItem } from '../../../../../shared/bots/bot-items'
-+import { hasBotItemAskEnded } from '../../../../../shared/bots/bot-item-question-answers'
- import { botItemsNoticeParts } from '../../../../../shared/bots/bot-items-notice-parts'
+ import type { BotItem } from '#shared/bots/bot-items'
++import { hasBotItemAskEnded } from '#shared/bots/bot-item-question-answers'
+ import { botItemsNoticeParts } from '#shared/bots/bot-items-notice-parts'
+ import { createListenerSet } from '#shared/collections/listener-set'
 +import { readItemForRows } from './bot-item-row-read'
  
-@@ -16,2 +17,6 @@ type LiveItem = {
+ type LiveItem = {
+   item: BotItem | null
+@@ -15,6 +16,10 @@ type LiveItem = {
+   again: boolean
+   // True while a notice listener has kept this entry current since its last read started.
    current: boolean
 +  // `item` is from a read that landed current, with no change named since: its ask may take an answer.
 +  fresh: boolean
 +  // Answers the host took, by ask, until a read shows the ask ended.
 +  taken: Map<string, string>
  }
-@@ -42,2 +47,7 @@ export function getLiveItem(key: string): BotItem | null {
+ 
+ // One notice listener per bot, for the items of it some row shows or a folded legacy ask watches.
+@@ -41,6 +46,11 @@ export function getLiveItem(key: string): BotItem | null {
+   return liveItems.get(key)?.item ?? null
+ }
  
 +/** False from the moment a kept item may be out of date until a read of it lands. */
 +export function isLiveItemFresh(key: string): boolean {
@@ -1039,7 +920,11 @@ index 4184364f050b7c1ee9847fadbb536e6b4bb41227..effee975094f777c7cdb7035654ff078
 +}
 +
  export function hasResolvedAsk(askKey: string): boolean {
-@@ -54,2 +64,16 @@ export function setAskResolved(askKey: string, done: boolean): void {
+   return resolvedAskKeys.has(askKey)
+ }
+@@ -53,6 +63,20 @@ export function setAskResolved(askKey: string, done: boolean): void {
+   }
+ }
  
 +/** An answer the host took: reads that still show its ask waiting are older. */
 +export function rememberTakenAnswer(bot: BotRef, uid: string, askId: string, text: string): void {
@@ -1055,15 +940,23 @@ index 4184364f050b7c1ee9847fadbb536e6b4bb41227..effee975094f777c7cdb7035654ff078
 +  return liveItems.get(key)?.taken.get(askId) ?? null
 +}
 +
- export function subscribeLiveReadCache(listener: () => void): () => void {
-@@ -67,3 +91,5 @@ function ensureLiveItem(key: string): LiveItem {
+ export const subscribeLiveReadCache = cacheListeners.subscribe
+ 
+ function ensureLiveItem(key: string): LiveItem {
+@@ -61,7 +85,9 @@ function ensureLiveItem(key: string): LiveItem {
+     listeners: new Set<() => void>(),
+     running: false,
      again: false,
 -    current: false
 +    current: false,
 +    fresh: false,
 +    taken: new Map<string, string>()
    }
-@@ -75,2 +101,16 @@ function ensureLiveItem(key: string): LiveItem {
+   // Most recently shown last, so the idle ones dropped first are those shown longest ago.
+   liveItems.delete(key)
+@@ -69,10 +95,24 @@ function ensureLiveItem(key: string): LiveItem {
+   return entry
+ }
  
 +function notifyRows(entry: LiveItem): void {
 +  for (const listener of entry.listeners) {
@@ -1080,12 +973,16 @@ index 4184364f050b7c1ee9847fadbb536e6b4bb41227..effee975094f777c7cdb7035654ff078
 +}
 +
  function markStale(bot: BotRef, uid: string): void {
-@@ -78,3 +118,3 @@ function markStale(bot: BotRef, uid: string): void {
+   const entry = liveItems.get(liveItemKey(bot, uid))
    if (entry) {
 -    entry.current = false
 +    markEntryStale(entry)
    }
-@@ -125,13 +165,25 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
+ }
+ 
+@@ -119,21 +159,33 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
+   entry.running = true
+   entry.current = true
    try {
 -    // After a first read, only the events since its newest: the row needs the item, not its Activity.
 -    const after = entry.item?.lastEventId
@@ -1118,13 +1015,17 @@ index 4184364f050b7c1ee9847fadbb536e6b4bb41227..effee975094f777c7cdb7035654ff078
 +      notifyRows(entry)
 +    }
 +    if (changed) {
-       for (const listener of cacheListeners) {
-@@ -141,3 +193,3 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
+       cacheListeners.notify()
+     }
    } catch (error) {
 -    entry.current = false
 +    markEntryStale(entry)
      // A failed read keeps the last good one.
-@@ -155,2 +207,11 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
+     console.warn('[bots] items: reading a chat item failed', error)
+   }
+@@ -147,6 +199,15 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
+   dropOldIdle()
+ }
  
 +/** Reads a shown item again now, when the host refused an answer to what its rows show. */
 +export function rereadLiveItem(bot: BotRef, uid: string): void {
@@ -1136,7 +1037,11 @@ index 4184364f050b7c1ee9847fadbb536e6b4bb41227..effee975094f777c7cdb7035654ff078
 +}
 +
  function listenForBotNotices(bot: BotRef, liveBot: LiveBot): () => void {
-@@ -174,5 +235,8 @@ function listenForBotNotices(bot: BotRef, liveBot: LiveBot): () => void {
+   return onBotsChanged(
+     (_host, scope) => {
+@@ -166,9 +227,12 @@ function listenForBotNotices(bot: BotRef, liveBot: LiveBot): () => void {
+       for (const uid of named) {
+         const entry = liveBot.shown.get(uid)
          if (entry) {
 +          markEntryStale(entry)
            void readLiveItem(entry, bot, uid)
@@ -1146,37 +1051,54 @@ index 4184364f050b7c1ee9847fadbb536e6b4bb41227..effee975094f777c7cdb7035654ff078
 +          markEntryStale(unshown)
 +          void readLiveItem(unshown, bot, uid)
          }
+       }
+     },
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
-index 07827321d73bd8bf4726fe1e1620137753257c64..ae0f131ec20551034562df35f6fd9585b562681d 100644
+index abfc517b8e650e0886ac265c5e2e80fd39814677..3d07f4eaa4febffbd83b82eeb04714ba14fff3b6 100644
 --- a/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
 +++ b/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
-@@ -5,4 +5,4 @@ import type { BotRef } from '@/lib/bot-hosts'
+@@ -3,8 +3,8 @@
+ import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
+ import type { BotRef } from '@/lib/bot-hosts'
  import { botItemLastRead } from '@/components/bots/items/use-bot-items'
--import { parseBotItemEventId, type BotItem } from '../../../../../shared/bots/bot-items'
--import { botItemHostWaitingAsk } from '../../../../../shared/bots/bot-item-question-answers'
-+import type { BotItem } from '../../../../../shared/bots/bot-items'
-+import { hasBotItemAskEnded } from '../../../../../shared/bots/bot-item-question-answers'
- import type { NativeChatMessage } from '../../../../../shared/native-chat/native-chat-types'
-@@ -14,3 +14,5 @@ import {
+-import { parseBotItemEventId, type BotItem } from '#shared/bots/bot-items'
+-import { botItemHostWaitingAsk } from '#shared/bots/bot-item-question-answers'
++import type { BotItem } from '#shared/bots/bot-items'
++import { botItemHostWaitingAsk, hasBotItemAskEnded } from '#shared/bots/bot-item-question-answers'
+ import type { NativeChatMessage } from '#shared/native-chat/native-chat-types'
+ import {
+   nativeChatBotNoteAskedItems,
+@@ -12,7 +12,9 @@ import {
+ } from '#shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
+ import {
    getLiveItem,
 +  getTakenAnswer,
    hasResolvedAsk,
 +  isLiveItemFresh,
    liveItemKey,
-@@ -24,4 +26,3 @@ const subscribeToNothing = (): (() => void) => () => {}
+   setAskResolved,
+   subscribeLiveItem,
+@@ -22,8 +24,7 @@ import {
+ 
+ const subscribeToNothing = (): (() => void) => () => {}
  
 -/** Null until the host's own read lands: a list read carries no waiting ask, so it cannot stand in. */
 -export function useBotItemLiveRead(bot: BotRef | null, uid: string): BotItem | null {
 +function useLiveItem<T>(bot: BotRef | null, uid: string, read: (key: string) => T): T | null {
    const hostId = bot?.hostId ?? null
-@@ -34,4 +35,4 @@ export function useBotItemLiveRead(bot: BotRef | null, uid: string): BotItem | n
+   const id = bot?.id ?? null
+   const subscribe = useCallback(
+@@ -32,12 +33,31 @@ export function useBotItemLiveRead(bot: BotRef | null, uid: string): BotItem | n
+     [hostId, id, uid]
+   )
    const snapshot = useCallback(
 -    () => (hostId && id ? getLiveItem(liveItemKey({ hostId, id }, uid)) : null),
 -    [hostId, id, uid]
 +    () => (hostId && id ? read(liveItemKey({ hostId, id }, uid)) : null),
 +    [hostId, id, uid, read]
    )
-@@ -40,2 +41,21 @@ export function useBotItemLiveRead(bot: BotRef | null, uid: string): BotItem | n
+   return useSyncExternalStore(subscribe, snapshot)
+ }
  
 +/** Null until the host's own read lands: a list read carries no waiting ask, so it cannot stand in. */
 +export function useBotItemLiveRead(bot: BotRef | null, uid: string): BotItem | null {
@@ -1198,7 +1120,11 @@ index 07827321d73bd8bf4726fe1e1620137753257c64..ae0f131ec20551034562df35f6fd9585
 +}
 +
  /** Whether an asked item still waits on the owner; unknown or older live reads stay open. */
-@@ -51,10 +71,3 @@ export function isBotAskedItemWaiting(
+ export function isBotAskedItemWaiting(
+   item: NativeChatBotAskedItem,
+@@ -49,14 +69,7 @@ export function isBotAskedItemWaiting(
+   if (!item.questionId) {
+     return live.status === 'needs_you'
    }
 -  const askEvent = parseBotItemEventId(item.questionId)
 -  if (askEvent !== null) {
@@ -1210,6 +1136,8 @@ index 07827321d73bd8bf4726fe1e1620137753257c64..ae0f131ec20551034562df35f6fd9585
 -  return botItemHostWaitingAsk(live) === item.questionId
 +  return !hasBotItemAskEnded(live, item.questionId)
  }
+ 
+ type WatchedAsk = {
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-row-read.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-row-read.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..0ddfff9a93eeb04670b5aa0e13f194d56abb4243
@@ -1248,10 +1176,12 @@ index 0000000000000000000000000000000000000000..0ddfff9a93eeb04670b5aa0e13f194d5
 +  }
 +}
 diff --git a/src/renderer/src/components/native-chat/conversation/slots/native-chat-bot-chat-folds.ts b/src/renderer/src/components/native-chat/conversation/slots/native-chat-bot-chat-folds.ts
-index 8fe1cbf2c7976d4416caf12a4d4e5a5fea2046f2..48407cbf3dbcc3536771668b4d0bdc7fc182a08f 100644
+index bc3e6f24ac804c3a3ec7bdaccb5319b56507a6c0..f7384f6bbaa5291fcb543f954acd562fbf00af61 100644
 --- a/src/renderer/src/components/native-chat/conversation/slots/native-chat-bot-chat-folds.ts
 +++ b/src/renderer/src/components/native-chat/conversation/slots/native-chat-bot-chat-folds.ts
-@@ -15,3 +15,6 @@ import {
+@@ -16,7 +16,10 @@ import {
+   nativeChatBotNoteAskedItems,
+   type NativeChatBotAskedItem
  } from '../../../../../../shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
 -import { NATIVE_CHAT_ONE_LINE_ROW_PX } from '../../viewport/virtualization/native-chat-row-height-estimate'
 +import {
@@ -1259,16 +1189,28 @@ index 8fe1cbf2c7976d4416caf12a4d4e5a5fea2046f2..48407cbf3dbcc3536771668b4d0bdc7f
 +  NATIVE_CHAT_ONE_LINE_ROW_PX
 +} from '../../viewport/virtualization/native-chat-row-height-estimate'
  import { nativeChatMessageSlotHeight } from './native-chat-message-slot-height'
-@@ -30,2 +33,4 @@ export type BotChatSlotFields = {
+ import { timedSlotMessages } from './native-chat-timed-slot-messages'
+ import type { NativeChatTranscriptSlotsInput } from './native-chat-transcript-input'
+@@ -32,6 +35,8 @@ export type BotChatSlotFields = {
+   updates?: readonly NativeChatMessage[]
+   /** The items this note asked the owner about, drawn as Needs you cards. */
    needsYou?: readonly NativeChatBotAskedItem[]
 +  /** The height their inline answers add, as last read when the slots were built. */
 +  needsYouAnswersPx?: number
    botUpdateKey?: string
-@@ -116,2 +121,3 @@ export function nativeChatGroupedSlots(
+ }
+ 
+@@ -118,6 +123,7 @@ export function nativeChatGroupedSlots(
+     | 'typography'
+     | 'foldedRequestMail'
      | 'resolvedAskMessageIds'
 +    | 'inlineAskOf'
      | 'timedRows'
-@@ -131,3 +137,8 @@ export function nativeChatGroupedSlots(
+     | 'unfoldBotUpdates'
+   >
+@@ -133,7 +139,12 @@ export function nativeChatGroupedSlots(
+     if (input.botChat && input.resolvedAskMessageIds?.has(slot.message.id)) {
+       return slot
      }
 -    const next = { ...slot, needsYou }
 +    const ownerBotId = slot.message.botItemNote.owner?.botId
@@ -1278,11 +1220,15 @@ index 8fe1cbf2c7976d4416caf12a4d4e5a5fea2046f2..48407cbf3dbcc3536771668b4d0bdc7f
 +    }, 0)
 +    const next = { ...slot, needsYou, ...(needsYouAnswersPx > 0 ? { needsYouAnswersPx } : {}) }
      return {
+       ...next,
+       estimatedHeight: nativeChatMessageSlotHeight(next.message, next, input.typography)
 diff --git a/src/renderer/src/components/native-chat/conversation/slots/native-chat-message-slot-height.ts b/src/renderer/src/components/native-chat/conversation/slots/native-chat-message-slot-height.ts
 index 376332c005fa47a90360280bd29a889b156554e4..c12e1cd5ebcbb6d542685bcfba5c7ac668d0abc4 100644
 --- a/src/renderer/src/components/native-chat/conversation/slots/native-chat-message-slot-height.ts
 +++ b/src/renderer/src/components/native-chat/conversation/slots/native-chat-message-slot-height.ts
-@@ -13,3 +13,9 @@ export function nativeChatMessageSlotHeight(
+@@ -11,7 +11,13 @@ export function nativeChatMessageSlotHeight(
+   message: NativeChatMessage,
+   slot: Pick<
      NativeChatMessageSlot,
 -    'receipt' | 'status' | 'turnDiff' | 'openedPullRequests' | 'folded' | 'needsYou'
 +    | 'receipt'
@@ -1293,65 +1239,105 @@ index 376332c005fa47a90360280bd29a889b156554e4..c12e1cd5ebcbb6d542685bcfba5c7ac6
 +    | 'needsYou'
 +    | 'needsYouAnswersPx'
    >,
-@@ -26,3 +32,4 @@ export function nativeChatMessageSlotHeight(
+   typography: NativeChatTranscriptSlotsInput['typography']
+ ): number {
+@@ -24,7 +30,8 @@ export function nativeChatMessageSlotHeight(
+       turnDiffFileCount: slot.turnDiff?.files.length,
+       hasOpenedPullRequests: (slot.openedPullRequests?.length ?? 0) > 0,
        folded: slot.folded,
 -      needsYouCount: slot.needsYou?.length
 +      needsYouCount: slot.needsYou?.length,
 +      needsYouAnswersPx: slot.needsYouAnswersPx
      },
+     typography
+   )
 diff --git a/src/renderer/src/components/native-chat/conversation/slots/native-chat-transcript-input.ts b/src/renderer/src/components/native-chat/conversation/slots/native-chat-transcript-input.ts
-index bc3ed4041a66f60f78c316b30c4e8e217dc53b58..2e7cb580ee96c22143e5e0d05b673a4b049a0389 100644
+index 3b3d88cc97b7676caf564a4c9960cc7fed8efab6..02bd0fc1d52ba8208a5925c0e0f870db7bb58ea9 100644
 --- a/src/renderer/src/components/native-chat/conversation/slots/native-chat-transcript-input.ts
 +++ b/src/renderer/src/components/native-chat/conversation/slots/native-chat-transcript-input.ts
-@@ -1 +1,3 @@
+@@ -1,3 +1,5 @@
 +import type { NativeChatBotAskedItem } from '../../../../../../shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
 +import type { BotItemInlineAsk } from '../../bot-items/bot-item-inline-ask'
  import type { NativeChatMessage } from '../../../../../../shared/native-chat/native-chat-types'
-@@ -55,2 +57,4 @@ export type NativeChatTranscriptSlotsInput = {
+ import type { NativeChatTurnStatus } from '../../../../../../shared/native-chat/transcript/turns/native-chat-turn-status'
+ import type { NativeChatResolvedPrompt } from '../../../../../../shared/native-chat/input/questions/native-chat-resolution-receipt'
+@@ -54,6 +56,8 @@ export type NativeChatTranscriptSlotsInput = {
+   foldedRequestMail?: ReadonlySet<string>
+   /** Ask messages whose live items no longer wait on that ask, so they fold with updates. */
    resolvedAskMessageIds?: ReadonlySet<string>
 +  /** The answer an ask's row draws inline by its last live read, for its height estimate. */
 +  inlineAskOf?: (item: NativeChatBotAskedItem, ownerBotId?: string) => BotItemInlineAsk | null
    timedRows?: readonly { key: string; at: number }[]
+ }
+ 
 diff --git a/src/renderer/src/components/native-chat/conversation/slots/use-native-chat-transcript-slots.ts b/src/renderer/src/components/native-chat/conversation/slots/use-native-chat-transcript-slots.ts
-index e67896ce70d3c87f884d8c85076bf064f819ad6f..388fb209506f2acaba7bfa8db66b88a0be306b71 100644
+index 483bbaa48a0983b400508c8cad73a99d2ba2be3f..528492aed2a7f6ac35cd428c699592534a6d2cac 100644
 --- a/src/renderer/src/components/native-chat/conversation/slots/use-native-chat-transcript-slots.ts
 +++ b/src/renderer/src/components/native-chat/conversation/slots/use-native-chat-transcript-slots.ts
-@@ -1 +1,2 @@
+@@ -1,3 +1,4 @@
 +import { useBotItemInlineAskReader } from '../../bot-items/bot-item-inline-ask'
  import { NativeChatVisualOwnerContext } from '../../media/visuals/native-chat-visual-owner'
-@@ -132,2 +133,3 @@ export function useNativeChatTranscriptSlots(
+ import {
+   nativeChatMarkdownImageSources,
+@@ -130,6 +131,7 @@ export function useNativeChatTranscriptSlots(
+   const workers = useNativeChatWorkers()
+   const botChat = useNativeChatInBotChat()
    const chatBot = useBotForChat(botChat ? visualOwner : null)
 +  const inlineAskOf = useBotItemInlineAskReader(visualOwner)
    const botAnswers = useContext(NativeChatBotAnswerContext) || botChat
-@@ -216,3 +218,2 @@ export function useNativeChatTranscriptSlots(
+   const { findActive } = useContext(NativeChatToolRunWindowContext)
+   const unfoldedForFind = useDeferredValue(botChat && findActive, false)
+@@ -215,7 +217,6 @@ export function useNativeChatTranscriptSlots(
+   const liveReasoningId = liveLine?.reasoning?.message.id ?? null
+   const [leavingTurnKeys, setLeavingTurnKeys] = useState(NO_LEAVING_TURNS)
    // Built from the saved rows, so a live window that only grows a reply rebuilds no structure.
 -  const saved = structureRows
    const buildInput = useMemo(
-@@ -243,2 +244,3 @@ export function useNativeChatTranscriptSlots(
+     () => ({
+       imageSources,
+@@ -243,6 +244,7 @@ export function useNativeChatTranscriptSlots(
+       inSubagentSheet,
+       foldedRequestMail,
        resolvedAskMessageIds,
 +      inlineAskOf,
        timedRows: botChat ? timedRows : undefined
-@@ -252,2 +254,3 @@ export function useNativeChatTranscriptSlots(
+     }),
+     [
+@@ -252,6 +254,7 @@ export function useNativeChatTranscriptSlots(
+       inSubagentSheet,
+       foldedRequestMail,
        resolvedAskMessageIds,
 +      inlineAskOf,
        timedRows,
-@@ -275,4 +278,4 @@ export function useNativeChatTranscriptSlots(
-   const { slots, forkPoint, quietTurnKeys } = useMemo(
+       leavingTurnKeys,
+       usageLimitNoticeDraws,
+@@ -276,8 +279,8 @@ export function useNativeChatTranscriptSlots(
+   )
+   const [streamedTranscript] = useState(createNativeChatStreamedTranscript)
+   const { slots, forkPoint, quietTurnKeys, foldedTurnOf } = useMemo(
 -    () => streamedTranscript(buildInput, saved, messages),
 -    [streamedTranscript, buildInput, saved, messages]
 +    () => streamedTranscript(buildInput, structureRows, messages),
 +    [streamedTranscript, buildInput, structureRows, messages]
    )
+   useNativeChatQuietTurnLeave({
+     quietTurnKeys,
 diff --git a/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts b/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
 index 3695a6ae9de381e5f76b5c2b07357433995e760e..c5325394aff5ed0010b671c1acbf0766ab1771df 100644
 --- a/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
 +++ b/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
-@@ -38,2 +38,4 @@ export type NativeChatRowChromeMetrics = {
+@@ -36,6 +36,8 @@ export type NativeChatRowChromeMetrics = {
+   folded?: boolean
+   /** Clamped single-line Needs you cards drawn in place of the message body. */
    needsYouCount?: number
 +  /** What their inline answers (wrapped question, context, buttons) add to those lines. */
 +  needsYouAnswersPx?: number
  }
-@@ -67,2 +69,8 @@ const NEEDS_YOU_ROW_PX = NATIVE_CHAT_ONE_LINE_ROW_PX
+ 
+ export type NativeChatRowTypography = {
+@@ -65,6 +67,12 @@ export const NATIVE_CHAT_ONE_LINE_ROW_PX = 28
+ /** One clamped `Needs you` row (`min-h-7`, matching other timeline rows) and the `gap-1.5` between items. */
+ const NEEDS_YOU_ROW_PX = NATIVE_CHAT_ONE_LINE_ROW_PX
  const NEEDS_YOU_GAP_PX = 6
 +/** The answer's left indent plus the row's label, in characters. */
 +const NEEDS_YOU_LABEL_CHARS = 16
@@ -1360,7 +1346,11 @@ index 3695a6ae9de381e5f76b5c2b07357433995e760e..c5325394aff5ed0010b671c1acbf0766
 +const NEEDS_YOU_OPTION_CHROME_PX = 10
 +const NEEDS_YOU_OPTION_LINE_PX = 16
  const SUBAGENT_ROW_PX = 32
-@@ -109,2 +117,42 @@ export function estimateNativeChatTextLines(
+ export const NATIVE_CHAT_SUBAGENT_HEAD_PX = SUBAGENT_ROW_PX
+ const STATUS_ROW_PX = 28
+@@ -107,6 +115,46 @@ export function estimateNativeChatTextLines(
+   return lines
+ }
  
 +/** What a Needs you row's inline answer draws beyond its one line. */
 +export function estimateNativeChatNeedsYouAnswerPx(
@@ -1403,13 +1393,19 @@ index 3695a6ae9de381e5f76b5c2b07357433995e760e..c5325394aff5ed0010b671c1acbf0766
 +}
 +
  const metricsCache = new WeakMap<
-@@ -225,3 +273,5 @@ export function estimateNativeChatRowHeight(
+   NativeChatMessage,
+   {
+@@ -223,7 +271,9 @@ export function estimateNativeChatRowHeight(
+     partCount = height > 0 ? 1 : 0
+   } else if ((chrome.needsYouCount ?? 0) > 0) {
      const count = chrome.needsYouCount!
 -    height = (count * NEEDS_YOU_ROW_PX + (count - 1) * NEEDS_YOU_GAP_PX) * scale
 +    height =
 +      (count * NEEDS_YOU_ROW_PX + (count - 1) * NEEDS_YOU_GAP_PX) * scale +
 +      (chrome.needsYouAnswersPx ?? 0)
      partCount = 1
+   } else if (content.compactAgentMessage) {
+     height = NATIVE_CHAT_ONE_LINE_ROW_PX * scale
 diff --git a/src/shared/bots/bot-item-ask-context.test.ts b/src/shared/bots/bot-item-ask-context.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..7a7ee3923c272af5a5318573d1efc71fd75674d4
@@ -1476,16 +1472,24 @@ diff --git a/src/shared/bots/bot-item-pending-comment-uploads.ts b/src/shared/bo
 index 0956ade67e35536ac408f70d1dd13645363ed052..4275ae443d413fc1f268e0c1af19090798793dd8 100644
 --- a/src/shared/bots/bot-item-pending-comment-uploads.ts
 +++ b/src/shared/bots/bot-item-pending-comment-uploads.ts
-@@ -33,2 +33,4 @@ export type BotItemPendingComment = {
+@@ -31,6 +31,8 @@ export type BotItemPendingComment = {
+   uploadState?: 'uploading' | 'failed'
+   uploadFailureReason?: 'stalled'
    mayHaveArrived?: true
 +  /** Its sender's cleanup once the host has it, whichever read shows that. */
 +  delivered?: (entry: BotItemPendingComment) => void
  }
-@@ -62,2 +64,4 @@ export type BotItemPendingCommentDelivery = {
+ 
+ export type BotItemPendingPreparedUpload = {
+@@ -60,6 +62,8 @@ export type BotItemPendingCommentDelivery = {
+   skipped?: boolean
+   person?: BotChatPerson
    delivered?: (entry: BotItemPendingComment) => void
 +  /** Whether a comment the host took stays until a read shows its event; without this, it does. */
 +  showsTaken?: () => boolean
  }
+ 
+ export type BotItemPendingComments = {
 diff --git a/src/shared/bots/bot-item-pending-comments-shown.ts b/src/shared/bots/bot-item-pending-comments-shown.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..946d04303c7853650f2a1ca928763d26df576985
@@ -1562,10 +1566,12 @@ index 0000000000000000000000000000000000000000..946d04303c7853650f2a1ca928763d26
 +  return { done, confirmed, floors }
 +}
 diff --git a/src/shared/bots/bot-item-pending-comments.test.ts b/src/shared/bots/bot-item-pending-comments.test.ts
-index 5e35895f5983a159879d3893fb997eb58fe7ef97..276e39db50d84bacaf8920f081fd525333fdedf1 100644
+index ac3844e23287176dbaf7c39daf195cade5ee77ef..8bdbdb2ae52053df2764ba2a45ce2caca9084eca 100644
 --- a/src/shared/bots/bot-item-pending-comments.test.ts
 +++ b/src/shared/bots/bot-item-pending-comments.test.ts
-@@ -86,2 +86,18 @@ it('retries a failed send from a new deadline with its original comment time and
+@@ -79,6 +79,22 @@ it('retries a failed send from a new deadline with its original comment time and
+   expect(pending([{ ...first.event, id: 'e5' }]).shown).toEqual([])
+ })
  
 +it("drops a taken comment once the read is past it, though its event isn't on the loaded page", async () => {
 +  const pending = (events: BotItemEvent[] = []) =>
@@ -1584,11 +1590,15 @@ index 5e35895f5983a159879d3893fb997eb58fe7ef97..276e39db50d84bacaf8920f081fd5253
 +})
 +
  it('leaves an ambiguous send without a request ID ineligible for retry', async () => {
+   const key = 'no-request-id'
+   const sender = delivery(key, {
 diff --git a/src/shared/bots/bot-item-pending-comments.ts b/src/shared/bots/bot-item-pending-comments.ts
-index 1ccf0bc6ebb6c0d68ca06bfee6a1fdb568e5be08..d3a316ca30964a06e7137da0bfbfdbe88e67c9bb 100644
+index c66b795edb3e1a7c53ca8734981fffa7e052e278..3410347d6461f7e158c62887c42fe24209bd981e 100644
 --- a/src/shared/bots/bot-item-pending-comments.ts
 +++ b/src/shared/bots/bot-item-pending-comments.ts
-@@ -5,8 +5,7 @@ import type * as React from 'react'
+@@ -3,12 +3,11 @@
+ // live outside the view, per item, so leaving the item (Back, a step, closing the panel) loses none.
+ import type * as React from 'react'
  import { createNonSecureContextUuid } from '../identifiers/non-secure-context-uuid'
 +import { BOT_ITEM_LIMITS, parseBotItemEventId, type BotItemEvent } from './bot-items'
  import {
@@ -1601,11 +1611,19 @@ index 1ccf0bc6ebb6c0d68ca06bfee6a1fdb568e5be08..d3a316ca30964a06e7137da0bfbfdbe8
 +  botItemPendingCommentText
 +} from './bot-item-pending-comments-shown'
  import {
-@@ -28,2 +27,3 @@ import {
+   applyPreparedBotItemUpload,
+   BOT_ITEM_UPLOAD_STALL_TIMEOUT_MS,
+@@ -27,6 +26,7 @@ import {
+ import { hasErrorCode } from '../errors/errno-code'
+ 
  export {
 +  botItemPendingCommentText,
    BOT_ITEM_UPLOAD_STALL_TIMEOUT_MS,
-@@ -36,58 +36,2 @@ export {
+   type BotItemPendingComment,
+   type BotItemPendingCommentDelivery,
+@@ -35,70 +35,10 @@ export {
+   type BotItemPendingIntent
+ }
  
 -/** The sent comments the read shows now, in send order. By the host's event id, or by the request id
 - *  the host stored with it; on an older host, a refused one whose call ended after the host stored it
@@ -1664,14 +1682,19 @@ index 1ccf0bc6ebb6c0d68ca06bfee6a1fdb568e5be08..d3a316ca30964a06e7137da0bfbfdbe8
 -}
 -
  export function canRetryBotItemPendingComment(entry: BotItemPendingComment): boolean {
-@@ -96,6 +40,2 @@ export function canRetryBotItemPendingComment(entry: BotItemPendingComment): boo
+   return entry.failed && !entry.mayHaveArrived
+ }
  
 -export function botItemPendingCommentText(entry: BotItemPendingComment): string {
 -  return typeof entry.event.data.text === 'string' ? entry.event.data.text : ''
 -}
 -
  /** A post's rejection when the connection dropped after the comment went out. */
-@@ -187,6 +127,12 @@ function deliver(
+ export class BotItemCommentMayHaveArrived extends Error {}
+ 
+@@ -182,10 +122,16 @@ function deliver(
+     }
+     try {
        const eventId = hostEventId(await delivery.post(toPost))
 -      delivery.delivered?.(toPost)
 +      toPost.delivered?.(toPost)
@@ -1685,8 +1708,12 @@ index 1ccf0bc6ebb6c0d68ca06bfee6a1fdb568e5be08..d3a316ca30964a06e7137da0bfbfdbe8
 +        // Only the reply was lost: a read showed the host has it.
 +        return
 +      }
-       const replaced = toPost.questionId !== null && hostCode(error) === 'item_changed'
-@@ -211,2 +157,67 @@ function deliver(
+       const replaced = toPost.questionId !== null && hasErrorCode(error, 'item_changed')
+       if (replaced) {
+         update(key, id, null)
+@@ -212,6 +158,71 @@ function deliver(
+   void tail.then(() => queues.get(key) === tail && queues.delete(key))
+ }
  
 +function dropShownByRead(
 +  key: string,
@@ -1754,13 +1781,18 @@ index 1ccf0bc6ebb6c0d68ca06bfee6a1fdb568e5be08..d3a316ca30964a06e7137da0bfbfdbe8
 +}
 +
  /** The hook takes each app's own React, as the phone's bundle resolves `react` apart from this file's. */
-@@ -236,3 +247,4 @@ export function createBotItemPendingCommentsHook({
+ export function createBotItemPendingCommentsHook({
+   useEffect,
+@@ -237,26 +248,13 @@ export function createBotItemPendingCommentsHook({
+       },
+       () => read(key)
      )
 -    const { done, confirmed, floors } = botItemPendingCommentsShownByRead(entries, events)
 +    const shownByRead = botItemPendingCommentsShownByRead(entries, events)
 +    const { done } = shownByRead
      // Once the read shows them they are the host's: they leave the store, and comments sent after them
-@@ -241,17 +253,3 @@ export function createBotItemPendingCommentsHook({
+     // keep their floor.
+     useEffect(() => {
        if (done.size > 0) {
 -        write(key, (prev) =>
 -          prev.flatMap((entry) => {
@@ -1779,20 +1811,32 @@ index 1ccf0bc6ebb6c0d68ca06bfee6a1fdb568e5be08..d3a316ca30964a06e7137da0bfbfdbe8
 -        )
 +        dropShownByRead(key, shownByRead)
        }
-@@ -286,2 +284,3 @@ export function createBotItemPendingCommentsHook({
+     })
+ 
+@@ -287,6 +285,7 @@ export function createBotItemPendingCommentsHook({
+             ? { skipped }
+             : {}),
            ...(intent ? { intent } : {}),
 +          ...(delivery.delivered ? { delivered: runOnce(delivery.delivered) } : {}),
            failed: false
-@@ -318,3 +317,3 @@ export function createBotItemPendingCommentsHook({
+         }
+         const upload = delivery.prepareAttachments?.(entry) ?? null
+@@ -319,7 +318,7 @@ export function createBotItemPendingCommentsHook({
+         discardBotItemPendingUpload(id)
+         // It may be on the host: what it answered isn't offered to send again.
          if (entry?.mayHaveArrived) {
 -          delivery.delivered?.(entry)
 +          entry.delivered?.(entry)
          }
+         update(key, id, null)
+       }
 diff --git a/src/shared/bots/bot-item-question-answers.ts b/src/shared/bots/bot-item-question-answers.ts
-index ab7f1e1cb496406a9dad03a0ade85660efd5defa..07e3c9208d5e4c1c233e41aa722bff772d347d5f 100644
+index 5fd3b4c6f422e0ad219b7d7398f44c187a1ca20f..1bdd84786ad335e337455ea8ac4a20e30fb49dc0 100644
 --- a/src/shared/bots/bot-item-question-answers.ts
 +++ b/src/shared/bots/bot-item-question-answers.ts
-@@ -330 +330,16 @@ export function botItemWaitingLine(
+@@ -356,3 +356,18 @@ export function botItemWaitingLine(
+       }
+     : null
  }
 +
 +/** Whether a read reaches past the ask and no longer waits on it; no later read can wait on it again. */
@@ -1813,7 +1857,9 @@ diff --git a/src/shared/bots/bot-item-view-rereads.ts b/src/shared/bots/bot-item
 index 3de2847b28c7f4140c929010b216348e87249fd1..3273ac6cb41af3eb10511b0bd1d82b98a36399ea 100644
 --- a/src/shared/bots/bot-item-view-rereads.ts
 +++ b/src/shared/bots/bot-item-view-rereads.ts
-@@ -17,2 +17,7 @@ export function addBotItemViewReread(key: string, reread: () => void): () => voi
+@@ -15,6 +15,11 @@ export function addBotItemViewReread(key: string, reread: () => void): () => voi
+   }
+ }
  
 +/** Whether a view of the item is open. */
 +export function hasBotItemView(key: string): boolean {
@@ -1821,6 +1867,8 @@ index 3de2847b28c7f4140c929010b216348e87249fd1..3273ac6cb41af3eb10511b0bd1d82b98
 +}
 +
  /** Re-reads what changed on the item in each of its open views, as a host's change notice does. */
+ export function rereadBotItemViews(key: string): void {
+   rereads.get(key)?.forEach((reread) => reread())
 -- 
 2.43.0
 

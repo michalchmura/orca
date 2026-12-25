@@ -1,127 +1,21 @@
-From 3bce8e194e60d81e44140b1a7cc02412c9fcfb32 Mon Sep 17 00:00:00 2001
+From 529bcf78513c02680293b46e22bc6ae5232ae097 Mon Sep 17 00:00:00 2001
 From: ShuYaoNing <yhdhaidong063@gmail.com>
 Date: Wed, 16 Dec 2026 09:08:31 +0800
-Subject: [PATCH 09/11] feat(cli): expose per-message id, timestamp, and
- authorType in agent read --json
+Subject: [PATCH] feat(cli): expose per-message id, timestamp, and authorType
+ in agent read --json
 
 Signed-off-by: ShuYaoNing <yhdhaidong063@gmail.com>
 ---
- src/cli/agents/agent-conversations.test.ts    | 43 +++++++++
- ...agent-session-agent-read-live-text.test.ts | 20 +++--
  .../history/agent-read-journal-page.ts        | 14 ++-
  .../agent-conversation-read.ts                |  8 +-
  .../agent-chat-entries.test.ts                | 89 +++++++++++++++++++
  .../agent-conversations/agent-chat-entries.ts | 59 ++++++++++--
  .../agent-conversation-contracts.ts           | 12 ++-
- 7 files changed, 228 insertions(+), 17 deletions(-)
+ 5 files changed, 172 insertions(+), 10 deletions(-)
  create mode 100644 src/shared/agent-conversations/agent-chat-entries.test.ts
 
-diff --git a/src/cli/agents/agent-conversations.test.ts b/src/cli/agents/agent-conversations.test.ts
-index cd5e6849ffc2b3a9f0a8e7aab996fd6a95b084ec..d5de7970e0e169b7307110bf42d147a39dab9589 100644
---- a/src/cli/agents/agent-conversations.test.ts
-+++ b/src/cli/agents/agent-conversations.test.ts
-@@ -43,3 +43,46 @@ it('does not split an emoji at the 200-code-unit last-reply cut', async () => {
- 
-   expect(String(log.mock.calls[0]?.[0]).split('\n').at(-1)).toBe(`  last reply: ${a199}`)
- })
-+
-+it('preserves per-entry metadata in agent read JSON and leaves plain text unchanged', async () => {
-+  const client = new RuntimeClient('/tmp/orca-unused', 1_000, null, null)
-+  const entries = [
-+    {
-+      kind: 'message',
-+      role: 'user',
-+      text: 'Update?',
-+      id: 'u1',
-+      createdAt: 123,
-+      authorType: 'relay'
-+    },
-+    {
-+      kind: 'message',
-+      role: 'assistant',
-+      text: 'Done',
-+      id: 'a2',
-+      createdAt: 456,
-+      authorType: 'bot'
-+    }
-+  ]
-+  vi.spyOn(client, 'call').mockResolvedValue({
-+    id: 'req_read',
-+    ok: true,
-+    result: {
-+      orcaSessionId: 's1',
-+      kind: 'chat',
-+      agent: 'codex',
-+      source: 'chat',
-+      entries,
-+      limited: false
-+    },
-+    _meta: { runtimeId: 'rt_test' }
-+  })
-+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-+  const context = { flags: new Map([['id', 's1']]), client, cwd: '/' }
-+
-+  await AGENT_CONVERSATION_HANDLERS['agent read']!({ ...context, json: true })
-+  expect(JSON.parse(String(log.mock.calls[0]?.[0])).result.entries).toEqual(entries)
-+
-+  await AGENT_CONVERSATION_HANDLERS['agent read']!({ ...context, json: false })
-+  expect(log.mock.calls[1]?.[0]).toBe('user: Update?\nassistant: Done')
-+})
-diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
-index d8bbbdc4735cbf69d4e402ecff77db4779e0649d..f098e461f8eeedc302d0c83e219371adddbfd51d 100644
---- a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
-+++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts
-@@ -31,6 +31,15 @@ const body = (value: string): AgentJournalItemBody => ({
- })
- const identity = { provider: 'claude', sessionId: THREAD, uuid: 'streamed-reply' } as const
- 
-+const expectedReply = (text: string) => ({
-+  kind: 'message',
-+  role: 'assistant',
-+  text,
-+  id: agentJournalItemKey(identity),
-+  createdAt: expect.any(Number),
-+  authorType: 'bot'
-+})
-+
- /** A running turn whose reply is saved with `saved` and streams on from the returned setter. */
- async function streamingReply(
-   saved: string,
-@@ -86,10 +95,11 @@ it('reads a working reply between saves with no viewer attached, without flushin
-   stream(text)
-   expect(chat.host.collaboratorsForTests().subscribers.subscriberCount(SESSION)).toBe(0)
-   expect(await chat.host.reads.agentReadPage(SESSION, 1)).toEqual({
--    entries: [{ kind: 'message', role: 'assistant', text }],
-+    entries: [expectedReply(text)],
-     limited: true,
-     state: 'working'
-   })
-+  expect(chat.host.collaboratorsForTests().subscribers.subscriberCount(SESSION)).toBe(0)
-   expect((await chat.journal().reads.item(agentJournalItemKey(identity)))?.body).toEqual(
-     body('The saved opening.')
-   )
-@@ -98,9 +108,7 @@ it('reads a working reply between saves with no viewer attached, without flushin
-   expect(await events.written!()).toEqual({ ok: true })
-   live?.dispose()
-   live = undefined
--  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toEqual([
--    { kind: 'message', role: 'assistant', text }
--  ])
-+  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toEqual([expectedReply(text)])
- })
- 
- it('reads live growth when the history window is nearly full of earlier output', async () => {
-@@ -109,7 +117,5 @@ it('reads live growth when the history window is nearly full of earlier output',
-   const { chat, stream } = await streamingReply('Opening.', 'o'.repeat(1800 * 1024))
-   const text = `Opening. ${'n'.repeat(200 * 1024)}`
-   stream(text)
--  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toEqual([
--    { kind: 'message', role: 'assistant', text }
--  ])
-+  expect((await chat.host.reads.agentReadPage(SESSION, 1)).entries).toEqual([expectedReply(text)])
- })
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 9006d92c6cfa9a96153b295a207d9584738294d6..916f6de9e34474a8ec7b59677ddbf1973dda0d55 100644
+index f2e196bba1344d87cced0619494b5c551b057861..a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -1,5 +1,8 @@
@@ -376,10 +270,10 @@ index cb83eda1160e32bf6f992ef06b064e7e571b298b..4f1353045e399029731375bad381a3af
      }
    }
 diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
-index 87a6d159c4ad6265fb4d7b4059ddc7ae1210867f..e2ec4124460b9bd9354a20595f67c0c477569ee2 100644
+index 3a519da3d6a8ac46d54bd5926cb13b468457cd53..95e29b2f5c8a4b0666d17ad995b3d01413236e66 100644
 --- a/src/shared/agent-conversations/agent-conversation-contracts.ts
 +++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
-@@ -38,8 +38,18 @@ export type AgentShowResult = {
+@@ -45,8 +45,18 @@ export type AgentShowResult = {
  
  export type AgentReadTool = { name: string; state?: string }
  
