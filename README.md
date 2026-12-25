@@ -189,8 +189,10 @@ Cron on `nq-tick` and on the sync only restarts a broken chain. To restart it by
 
 ## Mac app
 
-Each fork release gets `orca-nq-macos-arm64.zip` and `orca-nq-macos-x64.zip` about 40 minutes after
-its server files. It is upstream's desktop app with the same patches, plus `patches/mac/`.
+Each fork release gets `orca-nq-macos-arm64.zip` about 40 minutes after its server files. It is
+upstream's desktop app with the same patches, plus `patches/mac/`. It is for Apple silicon only:
+Intel Macs get no new builds, and the script below says so on one. To build for them again, add
+`"x64"` to `MAC_ARCHES` in `nq-mac-app.yml`.
 
 ### Install, update, go back
 
@@ -298,7 +300,7 @@ signing variables set.
 ### How it is built
 
 `nq-mac-app.yml` takes the newest fork release, checks out the patches that release was built from,
-and builds each architecture on its own macOS runner. It launches the zipped app, checks the version,
+and builds each architecture in `MAC_ARCHES` on its own macOS runner. It launches the zipped app, checks the version,
 the signature, that **Check for Updates** stays off and that a [plugin page](#plugin-pages) opens, then
 attaches it. On a clean Mac runner it
 then runs the commands above against the published files.
