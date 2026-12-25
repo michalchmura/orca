@@ -1,4 +1,4 @@
-From b994971f25836dd1614950089ef3731c893e817c Mon Sep 17 00:00:00 2001
+From bfd7a6de771572c7b0643f06b2f9657ef3255122 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Mon, 21 Dec 2026 10:03:45 +0000
 Subject: [PATCH] feat(native-chat): show files an agent reply names as cards
@@ -14,7 +14,7 @@ in code and in a reply still streaming stay text.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../journal-domain-find-texts.ts              |   8 +-
+ .../find/journal-domain-find-texts.ts         |   8 +-
  .../native-chat/files/NativeChatFileCard.tsx  |  31 ++++-
  .../files/NativeChatAttachmentThumbnail.tsx   |  54 ++++++++
  .../files/native-chat-attachment-thumbnail.ts |  73 ++++++++++
@@ -26,9 +26,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ...tive-chat-reply-attachment-display.test.ts | 104 ++++++++++++++
  .../native-chat-reply-attachment-display.ts   | 131 ++++++++++++++++++
  .../native-chat-text-attachment-references.ts |  94 +++++++++----
- .../find/native-chat-find-text.test.ts        |  28 +++-
  .../native-chat/find/native-chat-find-text.ts |  36 ++++-
- 14 files changed, 708 insertions(+), 81 deletions(-)
+ 13 files changed, 681 insertions(+), 80 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
  create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
  create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
@@ -36,22 +35,22 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/native-chat/attachments/native-chat-reply-attachment-display.test.ts
  create mode 100644 src/shared/native-chat/attachments/native-chat-reply-attachment-display.ts
 
-diff --git a/src/main/native-chat/agent-session-journal/journal-domain-find-texts.ts b/src/main/native-chat/agent-session-journal/journal-domain-find-texts.ts
-index e427d2b130d8fd533c3824c4d90274cf569b36b4..153789a508a25d8745f4c3b14d25debe278072cf 100644
---- a/src/main/native-chat/agent-session-journal/journal-domain-find-texts.ts
-+++ b/src/main/native-chat/agent-session-journal/journal-domain-find-texts.ts
+diff --git a/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts b/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
+index 349c0fc730e3ba84b3ebc6f904b421b9479b730b..40afee2fce03d4e467feb4b25f68b51e8586677a 100644
+--- a/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
++++ b/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
 @@ -1,10 +1,7 @@
- import type { AgentJournalRenderItem } from '../../../shared/agent-session/journal/agent-session-journal-types'
- import { findFoldedText } from '../../../shared/locale-lowercase-index'
- import { projectStructuredItemToNativeChat } from '../../../shared/agent-session/view/structured-agent-session-projection'
+ import type { AgentJournalRenderItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
+ import { findFoldedText } from '../../../../shared/locale-lowercase-index'
+ import { projectStructuredItemToNativeChat } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 -import {
 -  nativeChatFindSource,
 -  nativeChatFindText
--} from '../../../shared/native-chat/find/native-chat-find-text'
-+import { nativeChatFindMessageText } from '../../../shared/native-chat/find/native-chat-find-text'
- import { scanNativeChatFindMatches } from '../../../shared/native-chat/find/native-chat-find-match-count'
- import { hasJournalTextTailTable, hydrateJournalTextTail } from './journal-text-tail'
- import type { JournalSqlScope } from './journal-sql-scope'
+-} from '../../../../shared/native-chat/find/native-chat-find-text'
++import { nativeChatFindMessageText } from '../../../../shared/native-chat/find/native-chat-find-text'
+ import { scanNativeChatFindMatches } from '../../../../shared/native-chat/find/native-chat-find-match-count'
+ import { hasJournalTextTailTable, hydrateJournalTextTail } from '../text-tail/journal-text-tail'
+ import type { JournalSqlScope } from '../chat-reads/journal-sql-scope'
 @@ -104,6 +101,5 @@ function foldFindText(
    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the admitted payload holds the stored render item.
    const item = JSON.parse(String(payload)) as AgentJournalRenderItem
@@ -1057,52 +1056,6 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
      })
      .join('\n')
      .replace(EDGE_BLANK_LINES, '')
-diff --git a/src/shared/native-chat/find/native-chat-find-text.test.ts b/src/shared/native-chat/find/native-chat-find-text.test.ts
-index 7a43f45a248388a92f23e8dd1a87d23e762c392f..6c4a3342c88a23315d0554f8bce63abffec7ca4b 100644
---- a/src/shared/native-chat/find/native-chat-find-text.test.ts
-+++ b/src/shared/native-chat/find/native-chat-find-text.test.ts
-@@ -1,7 +1,11 @@
- import { describe, expect, it } from 'vitest'
- import type { NativeChatMessage } from '../native-chat-types'
- import { NATIVE_CHAT_FIND_SEGMENT_BREAK } from './native-chat-find-match-count'
--import { nativeChatFindSource, nativeChatFindText } from './native-chat-find-text'
-+import {
-+  nativeChatFindMessageText,
-+  nativeChatFindSource,
-+  nativeChatFindText
-+} from './native-chat-find-text'
- 
- function message(role: 'user' | 'assistant', text: string): NativeChatMessage {
-   return {
-@@ -31,6 +35,28 @@ describe('nativeChatFindSource with carded text attachments', () => {
-       'See @"/Users/alex/Downloads/quarterly report 2.pdf"'
-     )
-   })
-+
-+  it('counts a stored file an agent reply names once, by its card, and keeps other @ paths', () => {
-+    const stored =
-+      '/home/bot/.config/orca/agent-session-attachments/f36a7726-a8ef-4a43-be04-dc00aed42659/report.pdf'
-+    expect(
-+      nativeChatFindSource(message('assistant', `Attached @${stored}. Read @/src/app.ts.`))
-+    ).toBe('Attached. Read @/src/app.ts.')
-+  })
-+
-+  it('keeps card names of stored reply files findable, as drawn and after the prose', () => {
-+    const dir =
-+      '/home/bot/.config/orca/agent-session-attachments/f36a7726-a8ef-4a43-be04-dc00aed42659'
-+    expect(nativeChatFindMessageText(message('assistant', `@${dir}/report.pdf`))).toBe('report.pdf')
-+    expect(
-+      nativeChatFindMessageText(
-+        message('assistant', `Made @${dir}/__q3__.pdf and @${dir}/chart.png.`)
-+      )
-+    ).toBe('Made and.\u0000__q3__.pdf\u0000chart.png')
-+    // The pasted-text card shows a translated label, which the host can't know.
-+    expect(nativeChatFindMessageText(message('assistant', `@${dir}/orca-paste-1.txt`))).toBe('')
-+    expect(nativeChatFindMessageText(message('user', `@${dir}/report.pdf`))).toBe('')
-+  })
- })
- 
- it('reads a Claude Code insight as the callout the transcript draws', () => {
 diff --git a/src/shared/native-chat/find/native-chat-find-text.ts b/src/shared/native-chat/find/native-chat-find-text.ts
 index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb39676aa30 100644
 --- a/src/shared/native-chat/find/native-chat-find-text.ts
