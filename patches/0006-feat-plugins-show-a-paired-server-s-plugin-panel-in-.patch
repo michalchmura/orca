@@ -1,7 +1,7 @@
-From 2e849c7b4adfccc7851e172260cbe92e66163d78 Mon Sep 17 00:00:00 2001
+From dfbd86d6415e0dafef6e987ab7e9fb1398f98ec2 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 09:56:04 +0000
-Subject: [PATCH 6/7] feat(plugins): show a paired server's plugin panel in the
+Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
  desktop window
 
 While a workspace or bot of a paired server has the focus, a plugin panel that
@@ -44,7 +44,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../rpc/methods/lazy-rpc-method-groups.ts     |   5 +
  .../plugin-paired-frame-methods.test.ts       | 217 +++++++++++++
  .../plugins/plugin-paired-frame-methods.ts    | 206 ++++++++++++
- .../rpc/methods/rpc-method-registry.ts        |   2 +
  src/preload/api/plugins/plugin-host-api.ts    |   3 +
  src/preload/api/plugins/plugins-bridge.ts     |   3 +
  .../editor/panel/EditorEditFileSurface.tsx    |   1 +
@@ -56,7 +55,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/frames/plugin-frame-bridge.ts     |   3 +
  .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
  .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
- 32 files changed, 1701 insertions(+), 52 deletions(-)
+ 31 files changed, 1699 insertions(+), 52 deletions(-)
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
@@ -1101,10 +1100,10 @@ index 0000000000000000000000000000000000000000..c0336c2da9c9871ce29b2c9f721f2f07
 +  }
 +}
 diff --git a/src/main/plugins/panels/plugin-panel-bridge.ts b/src/main/plugins/panels/plugin-panel-bridge.ts
-index 4f88af81d4766213f583cc9b786ab4d5978ff748..417cc5059cca5141d7a8bf04c9a525a7ea234400 100644
+index 4858c7963616cc04dc97dcd1f0d7db7cdcc36bd3..35e6c1ff7f342f9a7200232f7b335fb053574959 100644
 --- a/src/main/plugins/panels/plugin-panel-bridge.ts
 +++ b/src/main/plugins/panels/plugin-panel-bridge.ts
-@@ -33,6 +33,7 @@ import type { ValidDiscoveredPlugin } from '../discovery/plugin-discovery'
+@@ -34,6 +34,7 @@ import type { ValidDiscoveredPlugin } from '../discovery/plugin-discovery'
  import type { PluginWorkerHandle } from '../workers/parent-process/plugin-host-process-types'
  import { PluginHostCallError } from '../workers/host-api/plugin-host-call-scope'
  import type { PluginRuntimeDelegate } from '../workers/host-api/plugin-host-service-bindings'
@@ -1112,7 +1111,7 @@ index 4f88af81d4766213f583cc9b786ab4d5978ff748..417cc5059cca5141d7a8bf04c9a525a7
  import { readPluginWorkspaceChange } from '../runtime/plugin-runtime-binding'
  import {
    pluginFrameEventPayload,
-@@ -116,13 +117,22 @@ export class PluginPanelBridge {
+@@ -117,13 +118,22 @@ export class PluginPanelBridge {
      // Why: a panel that subscribes after the last change (or before Orca focused a workspace)
      // would otherwise show nothing until the next one.
      if (event === 'workspace.changed') {
@@ -1139,7 +1138,7 @@ index 4f88af81d4766213f583cc9b786ab4d5978ff748..417cc5059cca5141d7a8bf04c9a525a7
    /** Delivers the current state for each subscription still owed it, once the channel is open. */
    private async replay(panelId: string): Promise<void> {
      const channel = this.channels.get(panelId)
-@@ -133,7 +143,9 @@ export class PluginPanelBridge {
+@@ -134,7 +144,9 @@ export class PluginPanelBridge {
      }
      this.replays.delete(panelId)
      for (const event of owed) {
@@ -1150,7 +1149,7 @@ index 4f88af81d4766213f583cc9b786ab4d5978ff748..417cc5059cca5141d7a8bf04c9a525a7
        const payload = { context: pluginFrameWorkspaceContext(context) }
        if (
          this.channels.get(panelId) === channel &&
-@@ -231,6 +243,8 @@ export class PluginPanelBridge {
+@@ -232,6 +244,8 @@ export class PluginPanelBridge {
      for (const [panelId, channel] of this.channels) {
        if (
          (!only || channel.pluginKey === only.pluginKey) &&
@@ -1160,7 +1159,7 @@ index 4f88af81d4766213f583cc9b786ab4d5978ff748..417cc5059cca5141d7a8bf04c9a525a7
          this.deps.findApprovedPlugin(channel.pluginKey) &&
          pluginEventCapabilityGranted(event, this.deps.grantedCapabilities(channel.pluginKey))
 diff --git a/src/main/plugins/panels/plugin-panel-controller.ts b/src/main/plugins/panels/plugin-panel-controller.ts
-index 164075d7a17760e0585009b02d184764fe961993..541cab9f7aaf0c3af430820df29590f5d7492b1c 100644
+index 3bc18035cac20dae2cdef00efe686435abf24a37..b64f9d0f856250171c0338b76dd6d8309fbbf318 100644
 --- a/src/main/plugins/panels/plugin-panel-controller.ts
 +++ b/src/main/plugins/panels/plugin-panel-controller.ts
 @@ -20,6 +20,7 @@ import type { PluginHostCaller } from '../runtime/plugin-service-host-call'
@@ -1171,7 +1170,7 @@ index 164075d7a17760e0585009b02d184764fe961993..541cab9f7aaf0c3af430820df29590f5
  import { readContainedPluginArtifactText } from '../artifacts/plugin-contained-artifact'
  import {
    PluginPanelSessions,
-@@ -76,6 +77,25 @@ export class PluginPanelController {
+@@ -77,6 +78,25 @@ export class PluginPanelController {
      return (await this.load(pluginKey, 'panel', panelId))?.entry ?? null
    }
  
@@ -1197,7 +1196,7 @@ index 164075d7a17760e0585009b02d184764fe961993..541cab9f7aaf0c3af430820df29590f5
    /** `shell: false` (desktop guests): the guest loads its own document, so no srcdoc HTML is
     *  read, verified or sent; the protocol verifies the tree when the guest navigates. */
    open(
-@@ -320,7 +340,12 @@ export class PluginPanelController {
+@@ -319,7 +339,12 @@ export class PluginPanelController {
  }
  
  function panelCaller(binding: ResolvedPluginPanelSession): PluginPanelCaller {
@@ -1233,10 +1232,10 @@ index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58
              desktop: input.desktop,
              panels: input.panels,
 diff --git a/src/main/runtime/rpc/callers/teammate-method-classes.json b/src/main/runtime/rpc/callers/teammate-method-classes.json
-index 45aeae61d4fb0a45ece1e345e01509f3250ccf9b..abb3519c7513eba3ed7777709cb5b7fb348cdef3 100644
+index 5c064c55722e447ab7722f3ffcb42bcaa6538928..a0d953fbf34211d6bf9df628176edd24cb383aeb 100644
 --- a/src/main/runtime/rpc/callers/teammate-method-classes.json
 +++ b/src/main/runtime/rpc/callers/teammate-method-classes.json
-@@ -1207,6 +1207,9 @@
+@@ -1230,6 +1230,9 @@
      "plugins.invokeCommand",
      "plugins.list",
      "plugins.open",
@@ -1247,11 +1246,11 @@ index 45aeae61d4fb0a45ece1e345e01509f3250ccf9b..abb3519c7513eba3ed7777709cb5b7fb
      "plugins.readPanelEntry",
      "plugins.refresh",
 diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
-index dbc21a21ed13b96be064165ef444e835228518ba..245f210a9cdfd27cbff148fd2143fe8a11f8f714 100644
+index 31cc45aa8715f37ca9fd7f5666dad6fd2076202b..0a9a243137a9988aea8619090a72b4a7d4bb339a 100644
 --- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
 +++ b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
-@@ -8,7 +8,14 @@ import type { ALL_RPC_METHODS } from '../methods/rpc-method-registry'
- type RegisteredMethod = (typeof ALL_RPC_METHODS)[number]
+@@ -6,7 +6,14 @@ import type { RpcAnyMethodDeclaration } from '../core'
+ import type { RegisteredRpcMethod } from '../methods/rpc-method-registry'
  
  // These schemas reach into src/main and have no shared catalog entry.
 -type UncataloguedMethod = 'emulator.install' | 'orchestration.send' | 'orchestration.taskUpdate'
@@ -1267,10 +1266,10 @@ index dbc21a21ed13b96be064165ef444e835228518ba..245f210a9cdfd27cbff148fd2143fe8a
  type IsAny<T> = 0 extends 1 & T ? true : false
  
 diff --git a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-index 103509a6cad6f127b6c94032cd4189098ee82cac..3b09c6b5e3de0ef87e09de781fbea71f030f491d 100644
+index baa67dcf2c6e75a8770d05249fb3c8d6209ca1b9..a672e901d97fc0371303ca82f3db66983982e7c6 100644
 --- a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
 +++ b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-@@ -17,6 +17,11 @@ export const DEFAULT_LAZY_RPC_METHOD_GROUPS: readonly LazyRpcMethodGroup[] = [
+@@ -18,6 +18,11 @@ const SERVICE_GROUPS = [
    group([], async () => (await import('./plugins/plugin-list-rpc')).PLUGIN_LIST_METHODS, {
      exactNames: ['plugins.list']
    }),
@@ -1717,26 +1716,6 @@ index 0000000000000000000000000000000000000000..8d4b06f0cefb7ec1b54aaa3a7c02d095
 +    }
 +  })
 +]
-diff --git a/src/main/runtime/rpc/methods/rpc-method-registry.ts b/src/main/runtime/rpc/methods/rpc-method-registry.ts
-index f9ecdb9324520ce7b56bb5adc001614b11795ccb..18af07802724903e34d3bc78e30eddcaca13371a 100644
---- a/src/main/runtime/rpc/methods/rpc-method-registry.ts
-+++ b/src/main/runtime/rpc/methods/rpc-method-registry.ts
-@@ -37,6 +37,7 @@ import { SSH_METHODS } from './ssh/ssh'
- import { PLUGIN_LIST_METHODS } from './plugins/plugin-list-rpc'
- import { PLUGIN_METHODS } from './plugins/plugins'
- import { PLUGIN_VIEW_METHODS } from './plugins/plugin-view'
-+import { PLUGIN_PAIRED_FRAME_METHODS } from './plugins/plugin-paired-frame-methods'
- import { PLUGIN_DEV_EMIT_METHODS } from './plugins/plugin-dev-emit'
- import { PLUGIN_DEV_REQUEST_METHODS } from './plugins/plugin-dev-request'
- import { PLUGIN_INSTALL_METHODS } from './plugins/plugin-install-methods'
-@@ -158,6 +159,7 @@ const SERVICE_RPC_METHODS = [
-   ...PLUGIN_LIST_METHODS,
-   ...PLUGIN_METHODS,
-   ...PLUGIN_VIEW_METHODS,
-+  ...PLUGIN_PAIRED_FRAME_METHODS,
-   ...PLUGIN_DEV_EMIT_METHODS,
-   ...PLUGIN_DEV_REQUEST_METHODS,
-   ...PLUGIN_INSTALL_METHODS,
 diff --git a/src/preload/api/plugins/plugin-host-api.ts b/src/preload/api/plugins/plugin-host-api.ts
 index 2abad51e56242416ea257113ba9f5a8397880e52..756f0293137bc2880c5d82abc5075e87b0b53717 100644
 --- a/src/preload/api/plugins/plugin-host-api.ts
@@ -1800,7 +1779,7 @@ index 3936a13718ec045d930fe51fb0058cab25c2e60d..214ce28fe69d672ce9772d5f2026f2e1
        readOnly={activeFile.readOnly === true}
        onContentChange={handleContentChange}
 diff --git a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
-index d05ca30963b0605b06c05ff4ddd97fe0100babd5..41ed88e7ae64f8af39186cd7e44fd0077875f745 100644
+index f669973c2d1bad9a6128d7f2a8686e60d50c7602..21fde7ed5621f574737609cb62d3a07663519c72 100644
 --- a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
 +++ b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
 @@ -15,6 +15,8 @@ import {
@@ -2211,7 +2190,7 @@ index f339ffd7417f1c28228bfaad4fb817d166ee4512..866d3ba3124ed52f00bf56dae448713a
 +  return { entry, paired, markUnresponsive, remountGone }
  }
 diff --git a/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx b/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
-index 4500248b353a0ceb95353155b3bbbb3658d53f1f..1d4d02793cf48423433b23f26dde21c092a1a6cd 100644
+index d94768fa2e1f96148576de9cb7b02ca458319b92..bb7570f3f42c2e7771dff9cefa7f8df41d893d4d 100644
 --- a/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
 +++ b/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
 @@ -9,6 +9,8 @@ import {

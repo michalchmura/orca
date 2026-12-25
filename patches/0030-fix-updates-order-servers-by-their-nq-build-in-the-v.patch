@@ -1,4 +1,4 @@
-From 8b05ef6ad653f6817338d8ceaa8e4eab678a5a15 Mon Sep 17 00:00:00 2001
+From bdb95faf0b127d8664d0033d67272f9ee8b01da1 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Tue, 22 Dec 2026 03:38:06 +0000
 Subject: [PATCH] fix(updates): order servers by their nq build in the version
@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../orcad-managed-update-decision.ts          |   2 +-
  .../managed-server-update-check.ts            |  16 +-
  .../src/ssh/ssh-host-server-update-copy.ts    |   3 +-
- .../remote-server-update-coordinator.ts       |  14 +-
+ .../remote-server-update-coordinator.ts       |  10 +-
  .../remote-server-version-skew.test.ts        | 151 ++++++++++++++++++
- .../remote-server-version-skew.ts             |  26 ++-
- 8 files changed, 262 insertions(+), 13 deletions(-)
+ .../remote-server-version-skew.ts             |  36 ++++-
+ 8 files changed, 267 insertions(+), 14 deletions(-)
  create mode 100644 src/main/managed-server/lifecycle/orcad-managed-update-decision.test.ts
  create mode 100644 src/shared/remote-runtime/host-updates/remote-server-version-skew.test.ts
 
@@ -115,10 +115,10 @@ index 0000000000000000000000000000000000000000..09cda815e7cc20d47fddde75f5209dce
 +  expect(admitOrcadRecordForIntent('force', appVersion)(record, candidateVersion)).toBeNull()
 +})
 diff --git a/src/main/managed-server/lifecycle/orcad-managed-update-decision.ts b/src/main/managed-server/lifecycle/orcad-managed-update-decision.ts
-index 919aaad078fa5dee3e0ca6c829c1d3b9f65d111d..cc53d125f3e17718c79e198b4d2030d5fe79d685 100644
+index 9a3736380ecd2de702b154ea679db7b6716f6a39..1cdc8005ff51e9c542fb56f4f65dd0bf5ad09a9d 100644
 --- a/src/main/managed-server/lifecycle/orcad-managed-update-decision.ts
 +++ b/src/main/managed-server/lifecycle/orcad-managed-update-decision.ts
-@@ -113,7 +113,7 @@ export function orcadUpdateSkipRefusal(
+@@ -116,7 +116,7 @@ export function orcadUpdateSkipRefusal(
      ? `This host's server rolled back from ${candidateVersion}, so a connect does not activate ` +
          'it again; choose Update or Force to retry it.'
      : `Orca ${record.activeAppVersion} last ran this host's server, newer than this ` +
@@ -128,10 +128,10 @@ index 919aaad078fa5dee3e0ca6c829c1d3b9f65d111d..cc53d125f3e17718c79e198b4d2030d5
  
  /** Content hashes cannot order updates: compare Orca versions, or for legacy hosts offer only this desktop's previously deferred build. */
 diff --git a/src/main/ssh/host-server/managed-server-update-check.ts b/src/main/ssh/host-server/managed-server-update-check.ts
-index 109f43e5b70d65f2fd122a8a479f173dc96931a6..5c226082e4834582b6214692948ebb32c0d5c5fc 100644
+index eb0bb9d92aa130abe4c101e541da25f894f9c39e..e87de48f1cce9e99269af8a57263205a07dfbd35 100644
 --- a/src/main/ssh/host-server/managed-server-update-check.ts
 +++ b/src/main/ssh/host-server/managed-server-update-check.ts
-@@ -79,17 +79,27 @@ export async function checkManagedServerUpdate(
+@@ -80,17 +80,27 @@ export async function checkManagedServerUpdate(
          recorded: false
        }
      case 'skipped':
@@ -177,7 +177,7 @@ index 9629e0f55751cc6ed0ca476ee2a9aaded759a8cb..83aa70ef9b75f3eae5bfcfbed14608a2
      case 'deferred':
        return {
 diff --git a/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts b/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
-index 642d524482d38af8082e3101a09c73530c1496e2..f89529866d4add91ac4080574f96ef062eebb042 100644
+index 6c38f2c78affa373de13560dadbf43c7cf06bb5c..20d216f25ae2d0d222dc3cc48df538fa4500c75b 100644
 --- a/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
 +++ b/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
 @@ -24,6 +24,7 @@ import {
@@ -185,10 +185,10 @@ index 642d524482d38af8082e3101a09c73530c1496e2..f89529866d4add91ac4080574f96ef06
  import {
    getRemoteServerNewerThanClientVersion,
 +  isRemoteServerOlderForkBuild,
-   isRemoteServerOlderThanClientVersion
+   isRemoteServerOlderThanClientVersion,
+   restingRemoteServerVersion
  } from './remote-server-version-skew'
- import {
-@@ -69,6 +70,8 @@ export async function inspectRemoteServerUpdate(
+@@ -71,6 +72,8 @@ export async function inspectRemoteServerUpdate(
    const versionComparable =
      currentVersion !== null && isValidAppVersion(currentVersion) && isValidAppVersion(clientVersion)
    const outdated = isRemoteServerOlderThanClientVersion(currentVersion, clientVersion)
@@ -197,16 +197,7 @@ index 642d524482d38af8082e3101a09c73530c1496e2..f89529866d4add91ac4080574f96ef06
    // A newer server is not heading to this app's version; offering it would read as a downgrade.
    const comparedTarget =
      getRemoteServerNewerThanClientVersion({ currentVersion, clientVersion }) === null
-@@ -89,14 +92,14 @@ export async function inspectRemoteServerUpdate(
-     const unmanaged: RemoteServerUpdateEntry = {
-       ...base,
-       ...statusFields,
--      phase: versionComparable && !outdated ? 'current' : 'manual',
--      targetVersion: versionComparable ? comparedTarget : null
-+      phase: versionComparable && (!outdated || olderForkBuild) ? 'current' : 'manual',
-+      targetVersion: olderForkBuild ? currentVersion : versionComparable ? comparedTarget : null
-     }
-     // Release-feed options don't apply: the SSH path always deploys this desktop's bundled build.
+@@ -97,7 +100,7 @@ export async function inspectRemoteServerUpdate(
      const managed = managedOverSshTransport(base, transport)
      return (
        (managed &&
@@ -215,7 +206,7 @@ index 642d524482d38af8082e3101a09c73530c1496e2..f89529866d4add91ac4080574f96ef06
          (await inspectManagedRemoteServerUpdate(unmanaged, managed))) ||
        unmanaged
      )
-@@ -151,7 +154,10 @@ export async function inspectRemoteServerUpdate(
+@@ -152,7 +155,10 @@ export async function inspectRemoteServerUpdate(
      return { ...base, ...statusFields, phase: 'current', targetVersion: comparedTarget }
    }
    // The host's updater refuses targets with no server build; SSH deploys the bundled build instead.
@@ -385,7 +376,7 @@ index 0000000000000000000000000000000000000000..ea93f63a429c11a9b8dfdaa752a1e156
 +  }
 +)
 diff --git a/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts b/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
-index 9679bb66b6f4ad0858ecad6424b41cb73fdd7ff9..f2f379cf419e0f730ea5327fc3d2acce7919bd9f 100644
+index dc59731d4ecd890d659a6684923d6429c7473c48..99eaaf2fe103635cade3671a8aecbe549c36edb5 100644
 --- a/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
 +++ b/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
 @@ -1,5 +1,15 @@
@@ -425,7 +416,26 @@ index 9679bb66b6f4ad0858ecad6424b41cb73fdd7ff9..f2f379cf419e0f730ea5327fc3d2acce
    )
  }
  
-@@ -26,7 +48,7 @@ export function getRemoteServerNewerThanClientVersion(entry: {
+@@ -30,11 +52,15 @@ export function restingRemoteServerVersion(entry: {
+   ) {
+     return { phase: 'manual', targetVersion: null }
+   }
+-  const skew = compareAppVersions(currentVersion, clientVersion)
++  if (compareAppVersions(currentVersion, clientVersion) < 0) {
++    return { phase: 'manual', targetVersion: clientVersion }
++  }
+   return {
+-    phase: skew < 0 ? 'manual' : 'current',
++    phase: 'current',
+     // A newer server is not heading to this app's version; offering it would read as a downgrade.
+-    targetVersion: skew > 0 ? currentVersion : clientVersion
++    // One behind only by fork builds has no official release to head to.
++    targetVersion:
++      compareServerSkew(currentVersion, clientVersion) === 0 ? clientVersion : currentVersion
+   }
+ }
+ 
+@@ -48,7 +74,7 @@ export function getRemoteServerNewerThanClientVersion(entry: {
      clientVersion &&
      isValidAppVersion(currentVersion) &&
      isValidAppVersion(clientVersion) &&
