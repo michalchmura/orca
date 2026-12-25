@@ -1,0 +1,2266 @@
+From 2d0fab81fe3426e6334e0b0b49a312305d87677e Mon Sep 17 00:00:00 2001
+From: rimusz <rimusz@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 11:15:16 +0000
+Subject: [PATCH] feat(orchestration): ordered fallback agents for unattended
+ workers
+
+Port of stablyai/orca#75867 at d380fe8102 by rimusz, squashed, on top of the port of #75866. Drop it
+when that merges.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../worker-fallback-agent-flag.test.ts        |  84 +++
+ .../workers/worker-launch-handler.ts          |  57 +-
+ src/cli/skills/bundled-skill-guides.ts        |  12 +
+ .../references/recovery-and-cleanup.md        |  12 +
+ src/cli/specs/orchestration-worker-specs.ts   |   5 +-
+ .../construction/runtime-service-state.ts     |   2 +-
+ .../construction/runtime-store-contract.ts    |   8 +-
+ .../runtime-orchestration-database-access.ts  |   9 +
+ .../awaiting-worker-start-report.ts           |  13 +-
+ .../worker-agent-fallback-handoff.ts          | 216 ++++++++
+ .../turn-stops/worker-turn-stop-host-deps.ts  |  19 +-
+ .../turn-stops/worker-turn-stop-report.ts     |  20 +-
+ .../orchestration/runs/reset-methods.ts       |   2 +
+ .../start/local-worker-start-dispatch.ts      |  55 ++
+ .../worker-start-background-readiness.ts      |   7 +-
+ .../start/worker-agent-fallback-move.test.ts  | 506 ++++++++++++++++++
+ .../start/worker-agent-fallback-move.ts       | 298 +++++++++++
+ .../worker/start/worker-start-input.ts        |   3 +
+ .../agents/behavior/fallback-agents-copy.ts   |  16 +-
+ .../orchestration-runtime-capabilities.ts     |   8 +
+ .../workers/worker-agent-fallback.test.ts     | 145 +++++
+ .../workers/worker-agent-fallback.ts          | 167 ++++++
+ .../workers/worker-fallback-entry-schema.ts   |  38 ++
+ .../orchestration-worker-start-params.ts      |  15 +
+ src/shared/settings/fallback-agent-entries.ts |  38 +-
+ .../settings/fallback-agent-entry-spec.ts     |   5 +-
+ 26 files changed, 1726 insertions(+), 34 deletions(-)
+ create mode 100644 src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts
+ create mode 100644 src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
+ create mode 100644 src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
+ create mode 100644 src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.ts
+ create mode 100644 src/shared/orchestration/workers/worker-agent-fallback.test.ts
+ create mode 100644 src/shared/orchestration/workers/worker-agent-fallback.ts
+ create mode 100644 src/shared/orchestration/workers/worker-fallback-entry-schema.ts
+
+diff --git a/src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts b/src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e46a91414120bfdeae72fdba1f02b24162ea347
+--- /dev/null
++++ b/src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts
+@@ -0,0 +1,84 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import {
++  ORCHESTRATION_CONTRACT_RUNTIME_CAPABILITY,
++  ORCHESTRATION_WORKER_FALLBACK_AGENTS_RUNTIME_CAPABILITY,
++  ORCHESTRATION_WORKER_FALLBACK_MODELS_RUNTIME_CAPABILITY
++} from '../../../shared/orchestration/orchestration-runtime-capabilities'
++import type { RuntimeClient } from '../../runtime/client'
++import { ORCHESTRATION_WORKER_LAUNCH_HANDLER } from './worker-launch-handler'
++
++async function sentParams(
++  flag: string | undefined,
++  capabilities: string[]
++): Promise<Record<string, unknown> | undefined> {
++  let sent: Record<string, unknown> | undefined
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the CLI worker-start handler calls only client.call.
++  const client = {
++    call: async (method: string, params?: Record<string, unknown>) => {
++      if (method === 'orchestration.workerStart') {
++        sent = params
++      }
++      return method === 'status.get'
++        ? { result: { capabilities }, meta: { runtimeId: 'rt_cli' } }
++        : {
++            result: { dispatchId: 'ctx_new', taskId: 'task_1', state: 'ready' },
++            meta: { runtimeId: 'rt_cli' }
++          }
++    }
++  } as unknown as RuntimeClient
++  vi.spyOn(console, 'log').mockImplementation(() => {})
++  const fallbackFlag: [string, string][] = flag === undefined ? [] : [['fallback-agent', flag]]
++  await ORCHESTRATION_WORKER_LAUNCH_HANDLER['orchestration worker-start']({
++    flags: new Map<string, string | boolean>([
++      ['task', 'task_1'],
++      ['agent', 'claude'],
++      ['from', 'term_coord'],
++      ...fallbackFlag
++    ]),
++    client,
++    cwd: '/tmp',
++    json: true
++  })
++  return sent
++}
++
++describe('worker-start --fallback-agent on the wire', () => {
++  afterEach(() => vi.restoreAllMocks())
++
++  it('sends none as an empty list, distinct from no flag, which leaves the host its shared list', async () => {
++    const current = [
++      ORCHESTRATION_CONTRACT_RUNTIME_CAPABILITY,
++      ORCHESTRATION_WORKER_FALLBACK_AGENTS_RUNTIME_CAPABILITY
++    ]
++    expect(await sentParams(undefined, current)).not.toHaveProperty('fallbackAgents')
++    expect((await sentParams('none', current))?.fallbackAgents).toEqual([])
++    expect((await sentParams('codex,gemini', current))?.fallbackAgents).toEqual(['codex', 'gemini'])
++    // An older host has no shared list, so none sends nothing it would reject.
++    expect(
++      await sentParams('none', [ORCHESTRATION_CONTRACT_RUNTIME_CAPABILITY])
++    ).not.toHaveProperty('fallbackAgents')
++  })
++
++  it('sends models beside the agent names only to a host that takes them', async () => {
++    const agentsOnly = [
++      ORCHESTRATION_CONTRACT_RUNTIME_CAPABILITY,
++      ORCHESTRATION_WORKER_FALLBACK_AGENTS_RUNTIME_CAPABILITY
++    ]
++    const withModels = [...agentsOnly, ORCHESTRATION_WORKER_FALLBACK_MODELS_RUNTIME_CAPABILITY]
++    expect(await sentParams('claude:opus@high,claude:sonnet,codex', withModels)).toMatchObject({
++      fallbackAgents: ['claude', 'codex'],
++      fallbackEntries: [
++        { agent: 'claude', model: 'opus', effort: 'high' },
++        { agent: 'claude', model: 'sonnet' },
++        { agent: 'codex' }
++      ]
++    })
++    expect(await sentParams('codex,gemini', agentsOnly)).not.toHaveProperty('fallbackEntries')
++    await expect(sentParams('claude:opus', agentsOnly)).rejects.toThrow(
++      'does not support a model on a worker fallback agent'
++    )
++    await expect(sentParams('gemini:gemini-2.5-pro@high', withModels)).rejects.toThrow(
++      'does not offer effort'
++    )
++  })
++})
+diff --git a/src/cli/orchestration/workers/worker-launch-handler.ts b/src/cli/orchestration/workers/worker-launch-handler.ts
+index ef31720f2b1ce64294110ed47ee39cb3ab5d4932..8208844fb32c277ee75fcd3373966be2137ef6a8 100644
+--- a/src/cli/orchestration/workers/worker-launch-handler.ts
++++ b/src/cli/orchestration/workers/worker-launch-handler.ts
+@@ -3,13 +3,22 @@ import { printResult } from '../../output/command-result-output'
+ import { withReceiptNext } from '../receipt-next-text'
+ import {
+   getOptionalStringFlag,
++  getPresentNonBlankRepeatedStringFlag,
+   getPresentNonBlankStringFlag,
+   getPresentStringFlag
+ } from '../../arguments/flags'
+ import { RuntimeClientError } from '../../runtime/connection/types'
+ import type { RuntimeClient } from '../../runtime/client'
+ import type { RuntimeStatus } from '../../../shared/remote-runtime/session-graph/runtime-session-contracts'
+-import { ORCHESTRATION_WORKER_LAUNCH_PREFERENCES_RUNTIME_CAPABILITY } from '../../../shared/orchestration/orchestration-runtime-capabilities'
++import {
++  ORCHESTRATION_WORKER_FALLBACK_AGENTS_RUNTIME_CAPABILITY,
++  ORCHESTRATION_WORKER_FALLBACK_MODELS_RUNTIME_CAPABILITY,
++  ORCHESTRATION_WORKER_LAUNCH_PREFERENCES_RUNTIME_CAPABILITY
++} from '../../../shared/orchestration/orchestration-runtime-capabilities'
++import {
++  parseWorkerFallbackAgents,
++  workerFallbackFields
++} from '../../../shared/orchestration/workers/worker-agent-fallback'
+ import { callOrchestrationMutation } from '../recovery/mutation-request'
+ import { getOptionalPositiveIntegerValueFlag } from '../numeric-flags'
+ import { isDevCliInvocation } from '../recovery/runtime-compatibility'
+@@ -56,6 +65,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+         )
+       }
+     }
++    const fallbackAgents = await readFallbackAgents(flags, client)
+     const task = getPresentNonBlankStringFlag(flags, 'task')
+     const spec = await readTextOrFileFlag(flags, cwd, 'spec', false)
+     const taskTitle = getOptionalStringFlag(flags, 'task-title')
+@@ -93,6 +103,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+       agent: getOptionalStringFlag(flags, 'agent'),
+       model,
+       effort,
++      ...fallbackAgents,
+       terminal,
+       retryOf: getPresentNonBlankStringFlag(flags, 'retry-of'),
+       timeoutMs: getOptionalPositiveIntegerValueFlag(flags, 'timeout-ms'),
+@@ -165,6 +176,50 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+   }
+ }
+ 
++/** The flag's list, `[]` for `none` so the host skips its shared list, or nothing with no flag.
++ *  Models ride in `fallbackEntries` beside the agent names, only where an entry has one. */
++async function readFallbackAgents(
++  flags: Map<string, string | boolean>,
++  client: RuntimeClient
++): Promise<{ fallbackAgents?: string[]; fallbackEntries?: { agent: string }[] }> {
++  const values = getPresentNonBlankRepeatedStringFlag(flags, 'fallback-agent')
++  if (values.length === 0) {
++    return {}
++  }
++  const parsed = parseWorkerFallbackAgents(values)
++  if ('invalid' in parsed) {
++    throw new RuntimeClientError(
++      'invalid_argument',
++      `--fallback-agent takes agent[:model[@effort]] entries separated by commas, or none; "${parsed.invalid}" is not one.`
++    )
++  }
++  if ('error' in parsed) {
++    throw new RuntimeClientError('invalid_argument', `--fallback-agent: ${parsed.error}`)
++  }
++  const status = await client.call<RuntimeStatus>('status.get')
++  const capabilities = status.result.capabilities ?? []
++  const supported = capabilities.includes(ORCHESTRATION_WORKER_FALLBACK_AGENTS_RUNTIME_CAPABILITY)
++  if (parsed.entries.length === 0) {
++    // An older host has no shared list to turn off.
++    return supported ? { fallbackAgents: [] } : {}
++  }
++  const fields = workerFallbackFields(parsed.entries)
++  // An older host drops the field and would run the worker with no fallback, which this flag promised.
++  if (
++    !supported ||
++    (fields.fallbackEntries &&
++      !capabilities.includes(ORCHESTRATION_WORKER_FALLBACK_MODELS_RUNTIME_CAPABILITY))
++  ) {
++    throw new RuntimeClientError(
++      'incompatible_runtime',
++      supported
++        ? 'The connected Orca runtime does not support a model on a worker fallback agent. Update or restart Orca, or list agents without models.'
++        : 'The connected Orca runtime does not support worker fallback agents. Update or restart Orca and try again.'
++    )
++  }
++  return fields
++}
++
+ // Hosts that predate keepOpenByDefault keep every new-workspace worker open, its chat.
+ function startsInNewWorkspace(flags: Map<string, string | boolean>): boolean {
+   const worktree = getOptionalStringFlag(flags, 'worktree')
+diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
+index 484de05ce4e3a08ca33de3b1b23c184208c84c84..c7f30f884d7462742763cf3864435bd543d42e19 100644
+--- a/src/cli/skills/bundled-skill-guides.ts
++++ b/src/cli/skills/bundled-skill-guides.ts
+@@ -5516,6 +5516,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
+   "Never retry, replace or restart work the user cancelled, such as a Task with",
+   "result `cancelled`, unless the user asks for it again; Orca does not refuse it.",
+   "",
++  "A worker started without `--on`, `--model` or `--terminal` may retry itself on the",
++  "next agent in its fallback list when its agent hits a usage limit or waits on",
++  "a sign-in. With no `--fallback-agent` the list is the host's shared Fallback",
++  "agents setting; `--fallback-agent a,b` replaces it for that worker and",
++  "`--fallback-agent none` turns it off. An entry may name a model and effort as",
++  "`agent[:model[@effort]]`, for example `claude:opus@high,claude:sonnet,codex`. Only a \"Worker moved to fallback agent\" status means it did: wait for",
++  "the report of the Dispatch it names instead of retrying. A usual stop report",
++  "means no fallback worker started; act on it as usual. A \"Worker could not",
++  "move to a fallback agent\" escalation names the Dispatch to retry; when it",
++  "says a start may still be running, check `worker-show` on that Dispatch",
++  "before any retry.",
++  "",
+   "`worker-stop` exits 1 with `stop_unknown` when it cannot prove the agent",
+   "stopped; check `worker-show` before acting again.",
+   "",
+diff --git a/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md b/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
+index 799e75fb16e0cc48506ac5d49ce2ee07ffa04a6d..f20832f2bcc0020dd55d3d121d0db3c696f6c1c3 100644
+--- a/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
++++ b/src/cli/skills/guides/orchestration/references/recovery-and-cleanup.md
+@@ -23,6 +23,18 @@ fails the same way, so report it instead.
+ Never retry, replace or restart work the user cancelled, such as a Task with
+ result `cancelled`, unless the user asks for it again; Orca does not refuse it.
+ 
++A worker started without `--on`, `--model` or `--terminal` may retry itself on the
++next agent in its fallback list when its agent hits a usage limit or waits on
++a sign-in. With no `--fallback-agent` the list is the host's shared Fallback
++agents setting; `--fallback-agent a,b` replaces it for that worker and
++`--fallback-agent none` turns it off. An entry may name a model and effort as
++`agent[:model[@effort]]`, for example `claude:opus@high,claude:sonnet,codex`. Only a "Worker moved to fallback agent" status means it did: wait for
++the report of the Dispatch it names instead of retrying. A usual stop report
++means no fallback worker started; act on it as usual. A "Worker could not
++move to a fallback agent" escalation names the Dispatch to retry; when it
++says a start may still be running, check `worker-show` on that Dispatch
++before any retry.
++
+ `worker-stop` exits 1 with `stop_unknown` when it cannot prove the agent
+ stopped; check `worker-show` before acting again.
+ 
+diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
+index 8b197da5dd727889f44c8d1757d38fe00df90754..80410ebcbd808bf5eddfa00791c698b637e9eeb6 100644
+--- a/src/cli/specs/orchestration-worker-specs.ts
++++ b/src/cli/specs/orchestration-worker-specs.ts
+@@ -10,7 +10,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+       summary: 'Start a supervised worker locally or on a connected Orca server'
+     },
+     usage:
+-      'orca orchestration worker-start (--task <task_id> | --spec <text> | --spec-file <path|->) [--keep-open] [--on <saved-environment>] [--worktree <current|selector|new-child|new-top-level>] (--agent <agent> | --terminal <handle>) [--task-title <text>] [--deps <json_array>] [--parent <task_id>] [--model <id>] [--effort <level>] [--name <name>] [--repo <selector>] [--base-branch <ref>] [--display-name <text>] [--comment <text>] [--setup <run|skip|inherit>] [--retry-of <dispatch_id>] [--timeout-ms <n>] [--run <run_id>] [--from <handle>] [--retry-request <id>] [--item <n>] [--for <message_id>] [--json]',
++      'orca orchestration worker-start (--task <task_id> | --spec <text> | --spec-file <path|->) [--keep-open] [--on <saved-environment>] [--worktree <current|selector|new-child|new-top-level>] (--agent <agent> | --terminal <handle>) [--task-title <text>] [--deps <json_array>] [--parent <task_id>] [--model <id>] [--effort <level>] [--fallback-agent <agent[:model[@effort]][,…]>] [--name <name>] [--repo <selector>] [--base-branch <ref>] [--display-name <text>] [--comment <text>] [--setup <run|skip|inherit>] [--retry-of <dispatch_id>] [--timeout-ms <n>] [--run <run_id>] [--from <handle>] [--retry-request <id>] [--item <n>] [--for <message_id>] [--json]',
+     allowedFlags: [
+       ...GLOBAL_FLAGS,
+       'task',
+@@ -31,6 +31,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+       'agent',
+       'model',
+       'effort',
++      'fallback-agent',
+       'terminal',
+       'retry-of',
+       'timeout-ms',
+@@ -40,6 +41,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+       'item',
+       'for'
+     ],
++    repeatableFlags: ['fallback-agent'],
+     identityFlagRoles: { from: 'caller', terminal: 'target' },
+     notes: [
+       "--item <n> (from a bot's own chat) links the worker to that item and moves your own item to In progress, unless it still asks your owner a question (it stays Needs you); another bot's item keeps its status. It can't be combined with --on. Link every worker you start for an item, reviewers included.",
+@@ -51,6 +53,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
+       'A terminal the user kept open takes --terminal work and stays kept open.',
+       '--agent takes an Orca agent id enabled on the worker server, such as claude, codex, copilot, cursor, antigravity, dsh, muse, kiro, zcode, opencode, or opencode2.',
+       '--model supports Claude, Codex, Copilot, Cursor, Antigravity, Grok, and Muse opaque provider model ids; --effort requires --model. OMP also takes its model roles and selectors (such as @worker or provider/model:level), with --effort as its thinking level. Neither can combine with --terminal. OpenCode model selection requires an existing worktree, a verified execution-host CLI, and an available model, with optional --effort (none, minimal, low, medium, high, xhigh, max, default; terminal non-default effort requires OpenCode 2.x). Pi takes a provider/id --model and maps --effort to its --thinking level (off, minimal, low, medium, high, xhigh, max). DeepSeek Harness (dsh) takes a provider/model or bare model id and optional --effort in Chat mode. Other agents, including zcode, launch with the model from their own config.',
++      "--fallback-agent <agent[:model[@effort]][,…]> (repeat it or comma-separate) gives the worker an ordered list of other agents, each optionally on a model and effort, for example claude:opus@high,claude:sonnet,codex; no model is the agent's default. The model id is the one --model takes; only a last @ followed by an effort word splits off the effort, so ids holding : or @ still work. The same agent may appear again on another model. The worker starts and stays on --agent. When that agent hits a confirmed usage, quota or rate limit, or cannot start because it waits on an interactive sign-in, Orca stops it and starts the same Task on the next agent in the list, in the same workspace, and tells the coordinator; worker-show names the agent that actually ran. An ordinary error, a failed build, a review comment or a worker started with --model (a model belongs to one agent) never moves it. Without the flag the worker uses the host's shared Fallback agents list from Settings; --fallback-agent a,b replaces it for this worker, and --fallback-agent none (or an empty shared list) keeps the worker on --agent. The agent and model it starts on, and an entry with no model for that agent, are dropped from the list. A move to an entry with a model is Orca's, so that worker may move on again. An explicit list can't be combined with --terminal or --on; those starts and --model starts ignore the shared list.",
+       'Finished workers close on their own unless started with --keep-open; a worker started in a new worktree (new-child or new-top-level) is kept open when the receipt says keepOpenByDefault, so release it when no one will use its chat.',
+       'New worktrees use agent-first creation; without --setup, setup runs only when the project runs it by default, and setup that includes shared orca.yaml commands is skipped until they are approved for the repository (approve them in Orca or pass --setup run). Repository start-immediately runs setup beside the agent; wait-for-setup gates agent readiness and task input.',
+       'New worktrees without --name get the name Orca gives an unnamed workspace; the receipt names it. Servers older than this change still require --name.',
+diff --git a/src/main/runtime/construction/runtime-service-state.ts b/src/main/runtime/construction/runtime-service-state.ts
+index c05cf6be8e6ce93bcb688434e1742af5709b9851..4c78cc4dc51c80aca1e2eee0b200729069909cef 100644
+--- a/src/main/runtime/construction/runtime-service-state.ts
++++ b/src/main/runtime/construction/runtime-service-state.ts
+@@ -307,7 +307,7 @@ export abstract class OrcaRuntimeWithStopRequestedPtyIds extends RuntimeWorkspac
+       (mailbox) => this.orchestrationMailboxDeliveryTarget.resolveTerminal(mailbox)
+     ),
+     coordinatorApprovals: () => this.coordinatorApprovalsEnabled(),
+-    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps)
++    ...hostWorkerTurnStopDeps(() => this.workerTurnStopReportDeps, this)
+   }
+ 
+   /** This machine's own setting: it runs the worker, so it decides whether an agent may allow its prompts. */
+diff --git a/src/main/runtime/construction/runtime-store-contract.ts b/src/main/runtime/construction/runtime-store-contract.ts
+index a6475e933c36b152dec33efc9c42612c7c931dee..cbb9a392b49c60f4ba967be1b4d033153994342d 100644
+--- a/src/main/runtime/construction/runtime-store-contract.ts
++++ b/src/main/runtime/construction/runtime-store-contract.ts
+@@ -295,7 +295,13 @@ export type RuntimeStore = {
+     sourceControlAi?: GlobalSettings['sourceControlAi']
+     commitMessageAi?: GlobalSettings['commitMessageAi']
+   } & NativeChatPromptSuggestionSettingsSlice &
+-    Pick<GlobalSettings, 'nativeChatCiResultLines' | 'nativeChatLinkBareGitHubReferences'>
++    Pick<
++      GlobalSettings,
++      | 'nativeChatCiResultLines'
++      | 'nativeChatLinkBareGitHubReferences'
++      | 'sharedFallbackAgents'
++      | 'sharedFallbackEntries'
++    >
+   updateSettings?: (
+     updates: Partial<GlobalSettings>,
+     options?: { notifyListeners?: boolean; originWebContentsId?: number }
+diff --git a/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts b/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
+index 759fcc9ffe299d2e35909f95cfbc54a71f5c10e6..741d692998e085696f54638647f3c3c5b31220ba 100644
+--- a/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
++++ b/src/main/runtime/orchestration/db/runtime-orchestration-database-access.ts
+@@ -1,4 +1,8 @@
+ import { resolveNestedWorkerMaxDepth } from '#shared/orchestration/workers/nested-worker-depth'
++import {
++  readSharedFallbackEntries,
++  type FallbackAgentEntry
++} from '#shared/settings/fallback-agent-entries'
+ import type { AgentActivityOrchestrationResult } from '#shared/rpc-contract/agent-activity/agent-activity-params'
+ import { getAppEnvironment } from '#shared/app-lifecycle/app-environment'
+ import type { AgentTransitionDetector } from '../../../agent-hooks/observations/agent-transition-detector'
+@@ -202,6 +206,11 @@ export abstract class RuntimeOrchestrationDatabaseAccess extends OrcaRuntimeWith
+     }
+   }
+ 
++  /** The host's shared fallback list, which workers started without `--fallback-agent` use. */
++  getSharedFallbackAgents(): FallbackAgentEntry[] {
++    return readSharedFallbackEntries(this.store?.getSettings?.())
++  }
++
+   getNestedWorkerMaxDepth(): number {
+     return resolveNestedWorkerMaxDepth({
+       nestedWorkerMaxDepth: this.store?.getSettings?.()?.nestedWorkerMaxDepth
+diff --git a/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts b/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
+index b0ad311fbcbe89b0be9f038c8e9d36381515d58c..e94e56daf08b4419a7aee5afdc3f030f3fc70837 100644
+--- a/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
++++ b/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
+@@ -10,6 +10,7 @@ import {
+ } from '../../db/worker-dispatch/restart-cut-worker-start'
+ import { isWorkerAwaitingAgent } from '../../db/worker-dispatch/worker-awaiting-agent-stage'
+ import { reportFailedWorkerStart } from './failed-worker-start-report'
++import type { WorkerTurnStopReportDeps } from './worker-turn-stop-report'
+ import { isStructuredWorkerHandle } from '../../../../../shared/orchestration/workers/structured-worker-handle'
+ import {
+   closeStructuredAgentSessionChild,
+@@ -58,7 +59,8 @@ export async function reportBlockedWorkerStart(
+   dispatchId: string,
+   handle: string,
+   reason: RuntimeTerminalWaitBlockedReason,
+-  readyBy: number
++  readyBy: number,
++  agentFallback?: WorkerTurnStopReportDeps['agentFallback']
+ ): Promise<void> {
+   const screen = await readWorkerStartScreen(runtime, handle)
+   const dispatch = db.getDispatchContextById(dispatchId)
+@@ -75,14 +77,19 @@ export async function reportBlockedWorkerStart(
+       rest: {
+         from: handle,
+         reason: 'start-blocked',
+-        blockedStart: { screen: BLOCKED_SCREENS[reason], readyBy },
++        blockedStart: {
++          screen: BLOCKED_SCREENS[reason],
++          readyBy,
++          ...(reason === 'agent-sign-in-prompt' ? { signIn: true as const } : {})
++        },
+         lastOutput: screen
+       }
+     },
+     {
+       getDb: () => db,
+       isWaitingForMail: () => false,
+-      notify: (to, type) => runtime.notifyMessageArrived(to, type)
++      notify: (to, type) => runtime.notifyMessageArrived(to, type),
++      ...(agentFallback ? { agentFallback } : {})
+     }
+   )
+ }
+diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ecb155bee7b45a8b5940aabd0c6995825ac89ff0
+--- /dev/null
++++ b/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
+@@ -0,0 +1,216 @@
++import { z } from 'zod'
++import { lazyZodSchema } from '../../../../../shared/schema/lazy-zod-schema'
++import {
++  decideWorkerAgentFallback,
++  readWorkerFallbackEntries,
++  workerFallbackTrigger,
++  type WorkerFallbackEntry,
++  type WorkerFallbackTrigger
++} from '../../../../../shared/orchestration/workers/worker-agent-fallback'
++import { parseRecordedWorkerLaunchOptions } from '../../../rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options'
++import type { OrcaRuntimeService } from '../../../orca-runtime'
++import type { OrchestrationDb } from '../../db/orchestration-db'
++import type { DispatchContextRow } from '../../db/orchestration-records'
++import { WORKER_SETTLED_STATES } from '../../terminal-authority/release/worker-terminal-ownership'
++import type { WorkerTurnStop } from './worker-turn-stop-report'
++
++/** A worker Orca moves on: the agents to try in order, and the usual report should none start. */
++export type WorkerAgentFallbackMove = {
++  dispatch: DispatchContextRow
++  stop: WorkerTurnStop
++  trigger: WorkerFallbackTrigger
++  fromAgent: string | null
++  /** Entries to try in order; each one that starts keeps the rest as its own list. */
++  candidates: WorkerFallbackEntry[]
++  /** Every agent the Task ran on before this move, the stopped worker's last. */
++  ran: string[]
++  /** Sends the usual stop report; one that cannot be written now is retried. */
++  report: () => boolean
++  /** Writes the move's own outcome mail, true once it exists; one that cannot be written now is retried. */
++  deliver: (write: () => boolean) => boolean
++}
++
++const RecordedFallback = lazyZodSchema(() =>
++  z.looseObject({
++    terminal: z.string().nullish(),
++    fallbackAgents: z.array(z.string()).nullish(),
++    fallbackEntries: z.array(z.unknown()).nullish(),
++    agentFallback: z.looseObject({ ran: z.array(z.string()) }).nullish()
++  })
++)
++
++/** The move a stop calls for, or null when it stays with the usual report. */
++export function planWorkerAgentFallback(
++  db: OrchestrationDb,
++  dispatch: DispatchContextRow,
++  stop: WorkerTurnStop
++): Omit<WorkerAgentFallbackMove, 'report' | 'deliver'> | null {
++  const trigger = workerFallbackTrigger(stop)
++  if (!trigger || (dispatch.status !== 'pending' && dispatch.status !== 'dispatched')) {
++    return null
++  }
++  const worker = db.getWorkerDispatch(dispatch.id)
++  if (
++    !worker ||
++    WORKER_SETTLED_STATES.includes(worker.state) ||
++    db.isWorkerStopRequested(dispatch.id)
++  ) {
++    return null
++  }
++  const options = parseRecordedWorkerLaunchOptions(worker.start_options)
++  const recorded = readRecordedFallback(worker.start_options)
++  const decision = decideWorkerAgentFallback({
++    agent: options.agent,
++    model: options.model,
++    fallbackAgents: readWorkerFallbackEntries(recorded?.fallbackAgents, recorded?.fallbackEntries),
++    // A model a move carried over from its entry is Orca's, so that worker may move on again.
++    modelPinned: options.model !== undefined && !recorded?.agentFallback,
++    reusedTerminal: Boolean(recorded?.terminal?.trim()),
++    trigger
++  })
++  if (!decision.switch) {
++    return null
++  }
++  const fromAgent = options.agent ?? null
++  return {
++    dispatch,
++    stop,
++    trigger,
++    fromAgent,
++    candidates: [decision.next, ...decision.remaining],
++    ran: recorded?.agentFallback?.ran ?? (fromAgent ? [fromAgent] : [])
++  }
++}
++
++function readRecordedFallback(raw: string): z.infer<typeof RecordedFallback> | undefined {
++  try {
++    const parsed = RecordedFallback.safeParse(JSON.parse(raw))
++    return parsed.success ? parsed.data : undefined
++  } catch {
++    return undefined
++  }
++}
++
++/** Mail the move owes retries this often while it cannot be written, then slower until it is. */
++const REPORT_RETRY_MS = 30_000
++const REPORT_RETRIES = 20
++const REPORT_SLOW_RETRY_MS = 5 * 60_000
++
++/** `released`: a reset removed the mailbox, so this move's mail is owed no more. */
++type Handoff = { running: boolean; released?: true; retry?: ReturnType<typeof setTimeout> }
++
++/** One move per Dispatch: while it runs, or its mail still owes the coordinator, the same stop seen
++ *  again stays quiet. */
++export class WorkerAgentFallbackHandoffs {
++  private readonly handoffs = new Map<string, Handoff>()
++
++  constructor(private readonly move: (move: WorkerAgentFallbackMove) => Promise<void>) {}
++
++  handOff(
++    db: OrchestrationDb,
++    dispatch: DispatchContextRow,
++    stop: WorkerTurnStop,
++    report: () => boolean
++  ): boolean {
++    const id = dispatch.id
++    if (this.handoffs.has(id)) {
++      return workerFallbackTrigger(stop) !== null
++    }
++    const plan = planWorkerAgentFallback(db, dispatch, stop)
++    if (!plan) {
++      return false
++    }
++    const entry: Handoff = { running: true }
++    this.handoffs.set(id, entry)
++    const settle = () => {
++      if (!entry.running && !entry.retry && this.handoffs.get(id) === entry) {
++        this.handoffs.delete(id)
++      }
++    }
++    const retry = (write: () => boolean, left: number) => {
++      entry.retry = setTimeout(
++        () => {
++          entry.retry = undefined
++          if (write()) {
++            settle()
++          } else {
++            retry(write, left - 1)
++          }
++        },
++        left > 0 ? REPORT_RETRY_MS : REPORT_SLOW_RETRY_MS
++      )
++      entry.retry.unref?.()
++    }
++    let delivered = false
++    const deliver = (write: () => boolean) => {
++      delivered = true
++      if (entry.released) {
++        return false
++      }
++      const sent = write()
++      // Mail that could not be written stays owed until it is.
++      if (!sent && !entry.retry) {
++        retry(write, REPORT_RETRIES)
++      }
++      return sent
++    }
++    // After the report's transaction: the move stops this worker and starts another.
++    setImmediate(() => {
++      this.move({ ...plan, report: () => deliver(report), deliver })
++        .catch((error: unknown) => {
++          console.warn('[orchestration] moving a worker to its fallback agent failed', id, error)
++          // The coordinator must still hear of the stop.
++          if (!delivered) {
++            deliver(report)
++          }
++        })
++        .finally(() => {
++          entry.running = false
++          settle()
++        })
++    })
++    return true
++  }
++
++  /** A reset removed the mailbox owed mail would land in: none is owed any more. */
++  releaseOwedMail(): void {
++    for (const [id, entry] of this.handoffs) {
++      clearTimeout(entry.retry)
++      entry.retry = undefined
++      // A running move stays for the same stop seen again, but writes nothing.
++      entry.released = true
++      if (!entry.running) {
++        this.handoffs.delete(id)
++      }
++    }
++  }
++}
++
++export type WorkerAgentFallbackHandOff = WorkerAgentFallbackHandoffs['handOff']
++
++const runtimeHandoffs = new WeakMap<
++  object,
++  { handoffs: WorkerAgentFallbackHandoffs; handOff: WorkerAgentFallbackHandOff }
++>()
++
++/** This runtime's hand-off; the move, which starts workers, loads on first use. */
++export function workerAgentFallbackHandOff(
++  runtime: OrcaRuntimeService
++): WorkerAgentFallbackHandOff {
++  let entry = runtimeHandoffs.get(runtime)
++  if (!entry) {
++    const handoffs = new WorkerAgentFallbackHandoffs(async (move) => {
++      const { moveWorkerToFallbackAgent } =
++        await import('../../../rpc/methods/orchestration/worker/start/worker-agent-fallback-move')
++      return moveWorkerToFallbackAgent(runtime, move)
++    })
++    entry = { handoffs, handOff: handoffs.handOff.bind(handoffs) }
++    runtimeHandoffs.set(runtime, entry)
++  }
++  return entry.handOff
++}
++
++/** Drops the mail this runtime's moves still owe, after a reset removed its mailbox. */
++export function releaseWorkerAgentFallbackMail(runtime: object): void {
++  runtimeHandoffs.get(runtime)?.handoffs.releaseOwedMail()
++}
+diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
+index 88343a5c2473f521dd0859487214532d16d0fc3b..60c7e8f0509faae7cd9f2e12fbba85c926039ae0 100644
+--- a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
++++ b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
+@@ -4,19 +4,30 @@ import {
+   type UsageLimitStallTimers
+ } from './chat-worker-usage-limit-stall'
+ import type { WorkerTurnStopReportDeps } from './worker-turn-stop-report'
++import type { OrcaRuntimeService } from '../../../orca-runtime'
++import { workerAgentFallbackHandOff } from './worker-agent-fallback-handoff'
+ 
+-/** The report deps this host adds: background waits read from its status rows, and its timers for
+- *  held workers' usage-limit stalls. */
++/** The report deps this host adds: background waits read from its status rows, its timers for
++ *  held workers' usage-limit stalls, and moving a worker on to its fallback agents. */
+ export function hostWorkerTurnStopDeps(
+-  deps: () => WorkerTurnStopReportDeps
++  deps: () => WorkerTurnStopReportDeps,
++  /** The runtime these deps report for; only ever an OrcaRuntimeService. */
++  runtime: object
+ ): Pick<
+   WorkerTurnStopReportDeps,
+   | 'chatWaitsOnBackground'
+   | 'chatRunsInTurnBackgroundCommand'
+   | 'backgroundStopRequestedSince'
+   | 'usageLimitStall'
++  | 'agentFallback'
+ > {
+-  return { ...backgroundWaitReportDeps(), usageLimitStall: usageLimitStallTimers(deps) }
++  return {
++    ...backgroundWaitReportDeps(),
++    usageLimitStall: usageLimitStallTimers(deps),
++    agentFallback: (...args) =>
++      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the runtime's abstract bases are only ever instantiated as OrcaRuntimeService, their sole concrete subclass.
++      workerAgentFallbackHandOff(runtime as OrcaRuntimeService)(...args)
++  }
+ }
+ 
+ function unrefTimer(run: () => unknown, delayMs: number): { cancel: () => void } {
+diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
+index 872a3264afff52334ea09f8580286a4fb3e5f76b..3262d497f41b00f7c7e478236dee2dd749e308fa 100644
+--- a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
++++ b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
+@@ -64,7 +64,7 @@ export type WorkerTurnStop = {
+   neverStarted?: true
+   /** For `start-blocked`: the screen a person must answer, and when the start fails if its agent
+    *  is still not ready. */
+-  blockedStart?: { screen: string; readyBy: number }
++  blockedStart?: { screen: string; readyBy: number; signIn?: true }
+   /** For `start-unconfirmed`: where the brief waits, which decides how to check it. */
+   startSurface?: 'terminal' | 'chat'
+   /** For `start-unconfirmed`: when the brief and its Enter went in, and what the terminal showed since. */
+@@ -143,6 +143,14 @@ export type WorkerTurnStopReportDeps = {
+   bindPendingFallback?: (hasPendingFallback: (paneKey: string) => boolean) => void
+   /** A chat worker's usage limit Orca promised to continue: its coordinator hears again if it never does. */
+   usageLimitStall?: UsageLimitStallTimers
++  /** True when Orca takes this stop over by starting the Task on the worker's next fallback agent;
++   *  `report` sends the usual report instead, when that move cannot happen. */
++  agentFallback?: (
++    db: OrchestrationDb,
++    dispatch: DispatchContextRow,
++    stop: WorkerTurnStop,
++    report: () => boolean
++  ) => boolean
+ }
+ 
+ export function workerTurnStopDispatchId(target: WorkerTurnStopDispatch): string {
+@@ -194,6 +202,16 @@ export function sendWorkerReport(
+   stored: () => void = () => {}
+ ): boolean {
+   const dispatchId = workerTurnStopDispatchId(target)
++  if (
++    target.kind === 'local' &&
++    deps.agentFallback?.(db, target.dispatch, stop, () =>
++      // `stored` already ran below; a later run would write back a row read before the move.
++      sendWorkerReport(db, target, stop, id, { ...deps, agentFallback: undefined })
++    )
++  ) {
++    stored()
++    return true
++  }
+   const subject = describeStopSubject(stop)
+   const payload = {
+     dispatchId,
+diff --git a/src/main/runtime/rpc/methods/orchestration/runs/reset-methods.ts b/src/main/runtime/rpc/methods/orchestration/runs/reset-methods.ts
+index 5070fe1d179484f337424a99eb55a07e521739a0..a0dbf41a85b94ef41c6423c52ea7a33cee13e377 100644
+--- a/src/main/runtime/rpc/methods/orchestration/runs/reset-methods.ts
++++ b/src/main/runtime/rpc/methods/orchestration/runs/reset-methods.ts
+@@ -3,6 +3,7 @@ import { ResetParams } from '../../../../../../shared/rpc-contract/orchestration
+ import type { OrcaRuntimeService } from '../../../../orca-runtime'
+ import { structuredWorkerIdentities } from '../../../../orchestration/terminal-authority/structured-sessions/structured-worker-identity'
+ import { listLiveRemoteRunLinkEnvironments } from '../../../../orchestration/db/remote-owned/remote-run-links'
++import { releaseWorkerAgentFallbackMail } from '../../../../orchestration/workers/turn-stops/worker-agent-fallback-handoff'
+ 
+ export const ORCHESTRATION_RESET_METHODS = [
+   defineOrchestrationMethod({
+@@ -18,6 +19,7 @@ export const ORCHESTRATION_RESET_METHODS = [
+       const resetting = <T>(result: T): T => {
+         runtime.withdrawStaleChatMail()
+         runtime.releaseUsageLimitStalls()
++        releaseWorkerAgentFallbackMail(runtime)
+         return result
+       }
+       // Workers' records go with their Dispatches: a kept-open worker chat is then read by its stamp.
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
+index 00da7bea687e3851c88129dca7b14869385c21d0..aea4777f145e11b2d0b82884743d0d7023ac73d9 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
+@@ -1,10 +1,18 @@
+ import type { TuiAgent } from '../../../../../../../shared/agent-launch/catalog/tui-agent'
++import { isTuiAgent } from '../../../../../../../shared/agent-launch/catalog/tui-agent-config'
++import type { OrcaRuntimeService } from '../../../../../orca-runtime'
+ import type { AgentLaunchModeReceipt as WorkerStartModeReceipt } from '../../../../../../../shared/agent-launch/contracts/agent-launch-intent'
+ import {
+   reusedWorkerLaunchReceipt,
+   type OrchestrationWorkerLaunchReceipt
+ } from './launch/worker-launch-preferences'
+ import { resolveDispatchAssigneeParty } from '../../../../../orchestration/addressing/orchestration-party'
++import {
++  normalizeWorkerFallbackEntries,
++  readWorkerFallbackEntries,
++  resolveWorkerFallbackAgents,
++  workerFallbackFields
++} from '../../../../../../../shared/orchestration/workers/worker-agent-fallback'
+ import type { WorkerStartInput } from './worker-start-input'
+ import type { startLocalWorker } from './local-worker-start'
+ import { startingDispatchCreator } from '../../runs/dispatch-creator'
+@@ -14,6 +22,52 @@ import { prepareRetainedWorkerChat } from '../follow-up/worker-follow-up-placeme
+ import { assertWorkerFollowUpUnclaimed } from '../../../../../orchestration/db/dispatch-context/worker-follow-up-lineage'
+ import type { WorkerEffect } from './placement/worker-placement-topology'
+ 
++/** The agents still to try after this one, and, on a Dispatch started by a switch, where it came from.
++ *  A launcher alias counts as the agent it starts, so it is never tried twice. */
++function fallbackStartOptions(
++  runtime: Pick<
++    OrcaRuntimeService,
++    'resolveOrchestrationAgentLauncher' | 'getSharedFallbackAgents'
++  >,
++  params: WorkerStartInput,
++  agent: string | undefined
++) {
++  const requested =
++    params.fallbackAgents === undefined
++      ? undefined
++      : readWorkerFallbackEntries(params.fallbackAgents, params.fallbackEntries)
++  const list = resolveWorkerFallbackAgents({
++    requested,
++    shared: requested === undefined ? runtime.getSharedFallbackAgents() : [],
++    movedByFallback: params.agentFallbackFrom !== undefined,
++    modelPinned: params.model !== undefined,
++    reusedTerminal: Boolean(params.terminal),
++    onServer: Boolean(params.on)
++  })
++  const entries = normalizeWorkerFallbackEntries(
++    { agent, model: params.model },
++    list.map((entry) => ({ ...entry, agent: resolvedAgent(runtime, entry.agent) }))
++  )
++  return {
++    ...workerFallbackFields(entries),
++    ...(params.agentFallbackFrom ? { agentFallback: params.agentFallbackFrom } : {})
++  }
++}
++
++function resolvedAgent(
++  runtime: Pick<OrcaRuntimeService, 'resolveOrchestrationAgentLauncher'>,
++  selector: string
++): string {
++  if (isTuiAgent(selector)) {
++    return selector
++  }
++  try {
++    return runtime.resolveOrchestrationAgentLauncher?.(selector) ?? selector
++  } catch {
++    return selector
++  }
++}
++
+ export function createLocalWorkerStartDispatch(
+   {
+     runtime,
+@@ -94,6 +148,7 @@ export function createLocalWorkerStartDispatch(
+     baseBranch: params.baseBranch ?? null,
+     terminal: params.terminal ?? null,
+     agent: agent ?? null,
++    ...fallbackStartOptions(runtime, params, agent),
+     // Mail from a reuse start that never binds still names the agent already running there.
+     launch: params.terminal
+       ? reusedWorkerLaunchReceipt(
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
+index 19f046985ecff4d920153af9285a74ec5a7cfb63..04043d0639268fa0dba3c08f367796649d8eb3ab 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
+@@ -14,6 +14,7 @@ import {
+   reportNeverReadyWorkerStart,
+   readWorkerStartScreen
+ } from '../../../../../../orchestration/workers/turn-stops/awaiting-worker-start-report'
++import { workerAgentFallbackHandOff } from '../../../../../../orchestration/workers/turn-stops/worker-agent-fallback-handoff'
+ import {
+   freshLaunchPtyId,
+   waitForWorkerAgentReady
+@@ -153,7 +154,8 @@ async function watch(start: AwaitingWorkerStart, signal: AbortSignal, clock: Rea
+         dispatchId,
+         terminalHandle,
+         blocked,
+-        clock.readyBy()
++        clock.readyBy(),
++        workerAgentFallbackHandOff(runtime)
+       )
+     }
+     for (;;) {
+@@ -234,7 +236,8 @@ async function watch(start: AwaitingWorkerStart, signal: AbortSignal, clock: Rea
+           dispatchId,
+           terminalHandle,
+           wait.blockedReason,
+-          clock.readyBy()
++          clock.readyBy(),
++          workerAgentFallbackHandOff(runtime)
+         )
+       }
+       blocked = wait.blockedReason
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c17ccde643fa77d8d0c37fbae3472757c97a8821
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
+@@ -0,0 +1,506 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
++import {
++  sendWorkerReport,
++  stopReportId,
++  type WorkerTurnStop
++} from '../../../../../orchestration/workers/turn-stops/worker-turn-stop-report'
++import {
++  planWorkerAgentFallback,
++  workerAgentFallbackHandOff,
++  WorkerAgentFallbackHandoffs
++} from '../../../../../orchestration/workers/turn-stops/worker-agent-fallback-handoff'
++import { moveWorkerToFallbackAgent } from './worker-agent-fallback-move'
++import { stopWorkerAndHelpers } from '../worker-stop'
++import { createWorkerReleaseFixture, isStartReceipt } from '../release/worker-release.test-fixture'
++
++const usageLimit: Pick<WorkerTurnStop, 'reason' | 'requestError'> = {
++  reason: 'errored',
++  requestError: { text: 'Codex hit its usage limit.', kind: 'usageLimitReached', facts: {} }
++}
++
++function workerHandles(fixture: ReturnType<typeof createWorkerReleaseFixture>) {
++  const { runtime } = fixture
++  let seq = 0
++  vi.mocked(runtime.createTerminal).mockImplementation(async () => {
++    seq += 1
++    return { handle: `term_worker_${seq}`, worktreeId: 'repo::worktree', title: 'worker' }
++  })
++  const pane = (handle: string) => {
++    const match = /^term_worker_(\d+)$/.exec(handle)
++    return match
++      ? `tab_worker_${match[1]}:bbbbbbbb-bbbb-4bbb-8bbb-${match[1].padStart(12, '0')}`
++      : null
++  }
++  const incarnation = (handle: string) => {
++    const match = /^term_worker_(\d+)$/.exec(handle)
++    return match
++      ? `pty-worker-${match[1]}:11111111-1111-4111-8111-${match[1].padStart(12, '0')}`
++      : null
++  }
++  vi.mocked(runtime.getTerminalPaneKey).mockImplementation((handle) =>
++    handle === 'term_coord' ? 'tab_coord:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' : pane(handle)
++  )
++  vi.mocked(runtime.getTerminalProcessIncarnation).mockImplementation(incarnation)
++  vi.mocked(runtime.getOrchestrationDispatchAuthority).mockImplementation((handle) => {
++    const paneKey = pane(handle)
++    const processIncarnation = incarnation(handle)
++    return paneKey && processIncarnation
++      ? // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker start reads only these authority fields.
++        ({
++          terminalHandle: handle,
++          paneKey,
++          processIncarnation,
++          hostScope: { kind: 'local', hostId: 'local' }
++        } as never)
++      : null
++  })
++}
++
++async function startWithFallback(
++  fixture: ReturnType<typeof createWorkerReleaseFixture>,
++  extra: Record<string, unknown>
++) {
++  const task = fixture.db.createTask({ spec: 'fallback task', runId: fixture.activeRunId })
++  const started: unknown = await fixture.call('orchestration.workerStart', {
++    task: task.id,
++    from: 'term_coord',
++    agent: 'codex',
++    ...extra
++  })
++  if (!isStartReceipt(started)) {
++    throw new Error(`expected a start receipt, got ${JSON.stringify(started)}`)
++  }
++  return { taskId: task.id, dispatchId: started.dispatchId }
++}
++
++function limitedStop(): WorkerTurnStop {
++  return { from: 'term_worker_1', lastOutput: undefined, ...usageLimit }
++}
++
++function startOptions(db: OrchestrationDb, dispatchId: string): Record<string, unknown> {
++  return JSON.parse(db.getWorkerDispatch(dispatchId)?.start_options ?? '{}')
++}
++
++describe('worker fallback agents', () => {
++  let db: OrchestrationDb | null = null
++  afterEach(() => {
++    db?.close()
++    db = null
++    vi.restoreAllMocks()
++  })
++
++  it('moves a limited worker to the next agent, in the same workspace and Task, and records it', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, {
++      fallbackAgents: ['codex', 'claude', 'gemini']
++    })
++    // The agent it starts on is dropped from its own list.
++    expect(startOptions(fixture.db, first.dispatchId)).toMatchObject({
++      agent: 'codex',
++      fallbackAgents: ['claude', 'gemini']
++    })
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    const deps = {
++      getDb: () => fixture.db,
++      isWaitingForMail: () => false,
++      notify: () => {},
++      agentFallback: workerAgentFallbackHandOff(fixture.runtime)
++    }
++    const usualReport = stopReportId(first.dispatchId, 'usage-limit')
++
++    expect(
++      sendWorkerReport(
++        fixture.db,
++        { kind: 'local', dispatch },
++        { from: 'term_worker_1', lastOutput: undefined, ...usageLimit },
++        usualReport,
++        deps
++      )
++    ).toBe(true)
++
++    await vi.waitFor(() =>
++      expect(
++        fixture.db.getMessageById(stopReportId(first.dispatchId, 'agent-fallback'))
++      ).toBeDefined()
++    )
++    expect(fixture.db.getMessageById(usualReport)).toBeUndefined()
++    expect(fixture.db.getWorkerDispatch(first.dispatchId)?.state).toBe('stopped')
++    const next = fixture.db.getDispatchContext(first.taskId)!
++    expect(next.id).not.toBe(first.dispatchId)
++    expect(next.retry_of_dispatch_id).toBe(first.dispatchId)
++    expect(fixture.db.getWorkerDispatch(next.id)?.worktree_id).toBe(
++      fixture.db.getWorkerDispatch(first.dispatchId)?.worktree_id
++    )
++    expect(startOptions(fixture.db, next.id)).toMatchObject({
++      agent: 'claude',
++      fallbackAgents: ['gemini'],
++      agentFallback: {
++        fromDispatchId: first.dispatchId,
++        fromAgent: 'codex',
++        trigger: 'usage-limit',
++        ran: ['codex', 'claude']
++      }
++    })
++  })
++
++  it('moves a worker onto each entry’s model and effort, and on again from a moved model', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const opusHigh = { agent: 'claude', model: 'opus', effort: 'high' }
++    const sonnet = { agent: 'claude', model: 'sonnet' }
++    const first = await startWithFallback(fixture, {
++      fallbackAgents: ['claude', 'gemini'],
++      fallbackEntries: [opusHigh, sonnet, { agent: 'gemini' }]
++    })
++    expect(startOptions(fixture.db, first.dispatchId)).toMatchObject({
++      fallbackAgents: ['claude', 'gemini'],
++      fallbackEntries: [opusHigh, sonnet, { agent: 'gemini' }]
++    })
++    const moveOn = async (dispatchId: string, from: string) => {
++      sendWorkerReport(
++        fixture.db,
++        { kind: 'local', dispatch: fixture.db.getDispatchContextById(dispatchId)! },
++        { from, lastOutput: undefined, ...usageLimit },
++        stopReportId(dispatchId, 'usage-limit'),
++        {
++          getDb: () => fixture.db,
++          isWaitingForMail: () => false,
++          notify: () => {},
++          agentFallback: workerAgentFallbackHandOff(fixture.runtime)
++        }
++      )
++      await vi.waitFor(() =>
++        expect(fixture.db.getDispatchContext(first.taskId)?.id).not.toBe(dispatchId)
++      )
++      return fixture.db.getDispatchContext(first.taskId)!.id
++    }
++    const second = await moveOn(first.dispatchId, 'term_worker_1')
++    expect(startOptions(fixture.db, second)).toMatchObject({
++      agent: 'claude',
++      launch: { requested: { model: 'opus', effort: 'high' } },
++      fallbackAgents: ['claude', 'gemini'],
++      fallbackEntries: [sonnet, { agent: 'gemini' }],
++      agentFallback: { ran: ['codex', 'claude:opus@high'] }
++    })
++    // The model came from its entry, so this worker is not pinned to it.
++    const third = await moveOn(second, 'term_worker_2')
++    expect(startOptions(fixture.db, third)).toMatchObject({
++      agent: 'claude',
++      launch: { requested: { model: 'sonnet' } },
++      fallbackAgents: ['gemini'],
++      agentFallback: { ran: ['codex', 'claude:opus@high', 'claude:sonnet'] }
++    })
++    expect(JSON.stringify(startOptions(fixture.db, third).launch)).not.toContain('high')
++  })
++
++  it('starts a flagless worker on the shared list, and never reapplies it on a move', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    vi.spyOn(fixture.runtime, 'getSharedFallbackAgents').mockReturnValue([
++      { agent: 'codex' },
++      { agent: 'claude' },
++      { agent: 'gemini' }
++    ])
++    const moveOn = async (dispatchId: string, from: string, taskId: string) => {
++      const deps = {
++        getDb: () => fixture.db,
++        isWaitingForMail: () => false,
++        notify: () => {},
++        agentFallback: workerAgentFallbackHandOff(fixture.runtime)
++      }
++      sendWorkerReport(
++        fixture.db,
++        { kind: 'local', dispatch: fixture.db.getDispatchContextById(dispatchId)! },
++        { from, lastOutput: undefined, ...usageLimit },
++        stopReportId(dispatchId, 'usage-limit'),
++        deps
++      )
++      await vi.waitFor(() => expect(fixture.db.getDispatchContext(taskId)?.id).not.toBe(dispatchId))
++      return fixture.db.getDispatchContext(taskId)!.id
++    }
++
++    const first = await startWithFallback(fixture, {})
++    expect(startOptions(fixture.db, first.dispatchId).fallbackAgents).toEqual(['claude', 'gemini'])
++    const second = await moveOn(first.dispatchId, 'term_worker_1', first.taskId)
++    expect(startOptions(fixture.db, second)).toMatchObject({
++      agent: 'claude',
++      fallbackAgents: ['gemini']
++    })
++    const third = await moveOn(second, 'term_worker_2', first.taskId)
++    expect(startOptions(fixture.db, third).agent).toBe('gemini')
++    expect(startOptions(fixture.db, third).fallbackAgents).toBeUndefined()
++
++    const flagged = await startWithFallback(fixture, { fallbackAgents: ['gemini'] })
++    expect(startOptions(fixture.db, flagged.dispatchId).fallbackAgents).toEqual(['gemini'])
++    const none = await startWithFallback(fixture, { fallbackAgents: [] })
++    expect(startOptions(fixture.db, none.dispatchId).fallbackAgents).toBeUndefined()
++    const pinned = await startWithFallback(fixture, { model: 'gpt-5.5' })
++    expect(startOptions(fixture.db, pinned.dispatchId).fallbackAgents).toBeUndefined()
++  })
++
++  it('leaves an ordinary error, an empty list and a named model to the usual report', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const listed = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    const plain = await startWithFallback(fixture, {})
++    const pinned = await startWithFallback(fixture, {
++      fallbackAgents: ['claude'],
++      model: 'gpt-5.5'
++    })
++    const handOff = (dispatchId: string, stop: Pick<WorkerTurnStop, 'reason' | 'requestError'>) =>
++      workerAgentFallbackHandOff(fixture.runtime)(
++        fixture.db,
++        fixture.db.getDispatchContextById(dispatchId)!,
++        { from: 'term_worker', lastOutput: undefined, ...stop },
++        () => true
++      )
++
++    expect(
++      handOff(listed.dispatchId, {
++        reason: 'errored',
++        requestError: { text: 'error: build failed', facts: {} }
++      })
++    ).toBe(false)
++    expect(handOff(listed.dispatchId, { reason: 'finished' })).toBe(false)
++    expect(handOff(plain.dispatchId, usageLimit)).toBe(false)
++    expect(handOff(pinned.dispatchId, usageLimit)).toBe(false)
++    for (const { dispatchId } of [listed, plain, pinned]) {
++      expect(fixture.db.getWorkerDispatch(dispatchId)?.state).not.toBe('stopped')
++    }
++  })
++
++  it('counts a launcher alias as the agent it starts, so the move never starts that agent again', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    fixture.runtime.resolveOrchestrationAgentLauncher = (selector: string) =>
++      selector === 'mycodex' ? 'codex' : undefined
++    const first = await startWithFallback(fixture, { fallbackAgents: ['mycodex', 'claude'] })
++    expect(startOptions(fixture.db, first.dispatchId)).toMatchObject({
++      agent: 'codex',
++      fallbackAgents: ['claude']
++    })
++  })
++
++  it('leaves a worker someone else stopped before the move began where it is', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    const plan = planWorkerAgentFallback(fixture.db, dispatch, limitedStop())!
++    expect(plan).not.toBeNull()
++    await stopWorkerAndHelpers(fixture.runtime, first.dispatchId, undefined)
++    const report = vi.fn(() => true)
++    await moveWorkerToFallbackAgent(fixture.runtime, {
++      ...plan,
++      report,
++      deliver: (write) => write()
++    })
++    expect(report).toHaveBeenCalledTimes(1)
++    expect(fixture.db.getDispatchContext(first.taskId)?.id).toBe(first.dispatchId)
++  })
++
++  it('escalates with the failed fallback Dispatch to retry, and starts no later agent', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude', 'gemini'] })
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    const plan = planWorkerAgentFallback(fixture.db, dispatch, limitedStop())!
++    const terminals = vi.mocked(fixture.runtime.createTerminal)
++    const startsBefore = terminals.mock.calls.length
++    terminals.mockRejectedValueOnce(new Error('terminal could not open'))
++    await moveWorkerToFallbackAgent(fixture.runtime, {
++      ...plan,
++      report: () => true,
++      deliver: (write) => write()
++    })
++    expect(terminals.mock.calls.length).toBe(startsBefore + 1)
++    expect(
++      fixture.db.getMessageById(stopReportId(first.dispatchId, 'agent-fallback'))
++    ).toBeUndefined()
++    const attempted = fixture.db.getDispatchContext(first.taskId)!.id
++    expect(attempted).not.toBe(first.dispatchId)
++    const escalation = fixture.db.getMessageById(
++      stopReportId(first.dispatchId, 'agent-fallback-failed')
++    )
++    expect(escalation?.body).toContain(
++      `worker-start --task ${first.taskId} --retry-of ${attempted} --agent`
++    )
++    expect(escalation?.body).not.toContain(`--retry-of ${first.dispatchId}`)
++  })
++
++  it('tells the coordinator to ask the user, not retry, when the fallback start broke the circuit', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    fixture.db.db
++      .prepare('UPDATE dispatch_contexts SET failure_count = 2 WHERE id = ?')
++      .run(first.dispatchId)
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    const plan = planWorkerAgentFallback(fixture.db, dispatch, limitedStop())!
++    vi.mocked(fixture.runtime.createTerminal).mockRejectedValueOnce(new Error('no terminal'))
++    await moveWorkerToFallbackAgent(fixture.runtime, {
++      ...plan,
++      report: () => true,
++      deliver: (write) => write()
++    })
++    const attempted = fixture.db.getDispatchContext(first.taskId)!
++    expect(attempted.id).not.toBe(first.dispatchId)
++    expect(attempted.status).toBe('circuit_broken')
++    const escalation = fixture.db.getMessageById(
++      stopReportId(first.dispatchId, 'agent-fallback-failed')
++    )
++    expect(escalation?.body).toContain('circuit breaker')
++    expect(escalation?.body).not.toContain('--retry-of')
++  })
++
++  it('keeps the escalation owed when its mail cannot be written', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    const plan = planWorkerAgentFallback(fixture.db, dispatch, limitedStop())!
++    vi.mocked(fixture.runtime.createTerminal).mockRejectedValueOnce(new Error('no terminal'))
++    const id = stopReportId(first.dispatchId, 'agent-fallback-failed')
++    const insertMessage = fixture.db.insertMessage.bind(fixture.db)
++    const insert = vi.spyOn(fixture.db, 'insertMessage').mockImplementation((message) => {
++      if (message.id === id) {
++        throw new Error('database is locked')
++      }
++      return insertMessage(message)
++    })
++    const writes: (() => boolean)[] = []
++    const report = vi.fn(() => true)
++    await moveWorkerToFallbackAgent(fixture.runtime, {
++      ...plan,
++      report,
++      deliver: (write) => {
++        writes.push(write)
++        return write()
++      }
++    })
++    expect(writes).toHaveLength(1)
++    expect(fixture.db.getMessageById(id)).toBeUndefined()
++    insert.mockRestore()
++    expect(writes[0]()).toBe(true)
++    expect(fixture.db.getMessageById(id)).toBeDefined()
++    expect(report).not.toHaveBeenCalled()
++  })
++
++  it('drops owed mail when a reset clears the mailbox', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
++    try {
++      const write = vi.fn(() => false)
++      const handoffs = new WorkerAgentFallbackHandoffs(async (move) => {
++        move.deliver(write)
++      })
++      expect(handoffs.handOff(fixture.db, dispatch, limitedStop(), () => true)).toBe(true)
++      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
++      handoffs.releaseOwedMail()
++      await vi.advanceTimersByTimeAsync(5 * 30_000)
++      expect(write).toHaveBeenCalledTimes(1)
++    } finally {
++      vi.useRealTimers()
++    }
++  })
++
++  it('keeps owed mail after the fast retries run out, until it is written', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
++    try {
++      let writable = false
++      const write = vi.fn(() => writable)
++      const handoffs = new WorkerAgentFallbackHandoffs(async (move) => {
++        move.deliver(write)
++      })
++      expect(handoffs.handOff(fixture.db, dispatch, limitedStop(), () => true)).toBe(true)
++      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
++      await vi.advanceTimersByTimeAsync(60 * 60_000)
++      const calls = write.mock.calls.length
++      expect(calls).toBeGreaterThan(21)
++      writable = true
++      await vi.advanceTimersByTimeAsync(60 * 60_000)
++      expect(write.mock.results.at(-1)?.value).toBe(true)
++      await vi.advanceTimersByTimeAsync(60 * 60_000)
++      expect(write.mock.calls.length).toBe(calls + 1)
++    } finally {
++      vi.useRealTimers()
++    }
++  })
++
++  it('drops the mail of a move still running when a reset clears the mailbox', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
++    try {
++      let started!: () => void
++      const starting = new Promise<void>((resolve) => (started = resolve))
++      let moving = false
++      const write = vi.fn(() => false)
++      const handoffs = new WorkerAgentFallbackHandoffs(async (move) => {
++        moving = true
++        await starting
++        move.deliver(write)
++      })
++      expect(handoffs.handOff(fixture.db, dispatch, limitedStop(), () => true)).toBe(true)
++      await vi.waitFor(() => expect(moving).toBe(true))
++      handoffs.releaseOwedMail()
++      // Still running: the same stop seen again stays quiet.
++      expect(handoffs.handOff(fixture.db, dispatch, limitedStop(), () => true)).toBe(true)
++      started()
++      await vi.advanceTimersByTimeAsync(5 * 30_000)
++      expect(write).not.toHaveBeenCalled()
++    } finally {
++      vi.useRealTimers()
++    }
++  })
++
++  it('keeps retrying the usual report a refused move falls back to until its mail is written', async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    const dispatch = fixture.db.getDispatchContextById(first.dispatchId)!
++    vi.useFakeTimers({ toFake: ['setTimeout'] })
++    try {
++      let moves = 0
++      const handoffs = new WorkerAgentFallbackHandoffs(async (move) => {
++        moves += 1
++        move.report()
++      })
++      const report = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
++      expect(handoffs.handOff(fixture.db, dispatch, limitedStop(), report)).toBe(true)
++      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1))
++      // Still owed: the same stop seen again stays quiet rather than starting a second move.
++      expect(handoffs.handOff(fixture.db, dispatch, limitedStop(), () => true)).toBe(true)
++      await new Promise((resolve) => setImmediate(resolve))
++      expect(moves).toBe(1)
++      await vi.advanceTimersByTimeAsync(30_000)
++      expect(report).toHaveBeenCalledTimes(2)
++    } finally {
++      vi.useRealTimers()
++    }
++  })
++})
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2d61e17cbc70f430d61ca7ee1a18e94cd06cf8c
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.ts
+@@ -0,0 +1,298 @@
++import { ORCA_SESSION_ADDRESS_PREFIX } from '../../../../../../../shared/agent-session/identity/orca-session-address-prefix'
++import type { OrcaRuntimeService } from '../../../../../orca-runtime'
++import type { OrchestrationSessionCaller } from '../../../../../orchestration/addressing/orchestration-caller-identity'
++import { resolveOrcaSessionParty } from '../../../../../orchestration/addressing/orchestration-party'
++import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
++import type { DispatchContextRow } from '../../../../../orchestration/db/orchestration-records'
++import { OrchestrationError } from '../../../../../orchestration/orchestration-error'
++import { dispatchReportMailbox } from '../../../../../orchestration/workers/reports/dispatch-report-mailbox'
++import { escalateWorkerFailure } from '../../../../../orchestration/workers/reports/worker-failure-escalation'
++import {
++  planWorkerAgentFallback,
++  type WorkerAgentFallbackMove
++} from '../../../../../orchestration/workers/turn-stops/worker-agent-fallback-handoff'
++import { stopReportId } from '../../../../../orchestration/workers/turn-stops/worker-turn-stop-report'
++import { readActingSessionRecord } from '../../../../orchestration/callers/orchestration-session-caller'
++import { startWorker } from '../worker-start-method'
++import { stopWorkerAndHelpers } from '../worker-stop'
++import { WORKER_AGENT_UNAVAILABLE } from './launch/worker-agent-host-preflight'
++import type { WorkerStartInput } from './worker-start-input'
++import { workerFallbackFields } from '../../../../../../../shared/orchestration/workers/worker-agent-fallback'
++import { formatFallbackEntry } from '../../../../../../../shared/settings/fallback-agent-entry-spec'
++
++const TRIGGER_WORDS = {
++  'usage-limit': 'hit a usage, quota or rate limit',
++  'sign-in': 'is waiting on a sign-in'
++} as const
++
++/** Stops the limited or signed-out worker and starts its Task on the first fallback agent that starts,
++ *  in the same workspace, as its creator retrying it would. */
++export async function moveWorkerToFallbackAgent(
++  runtime: OrcaRuntimeService,
++  move: WorkerAgentFallbackMove
++): Promise<void> {
++  const { dispatch, stop } = move
++  const from = creatorAddress(dispatch)
++  const db = runtime.getOrchestrationDb()
++  // The move runs later than the stop it answers: a worker stopped or settled since stays put.
++  const current = db.getDispatchContextById(dispatch.id)
++  if (!from || !current || !planWorkerAgentFallback(db, current, stop)) {
++    move.report()
++    return
++  }
++  const stopped = await stopWorkerAndHelpers(runtime, dispatch.id, undefined).catch(
++    (error: unknown) => {
++      console.warn('[orchestration] could not stop a worker to move it on', dispatch.id, error)
++      return null
++    }
++  )
++  if (stopped?.state !== 'stopped' || stopped.alreadySettled) {
++    // Still running, kept open, or stopped by someone else: its creator hears of the stop as before.
++    move.report()
++    return
++  }
++  const orchestrationCaller = await creatorSession(runtime, dispatch)
++  const refusals: string[] = []
++  let failedReceipt: unknown
++  for (const [index, entry] of move.candidates.entries()) {
++    const agent = formatFallbackEntry(entry)
++    const rest = workerFallbackFields(move.candidates.slice(index + 1))
++    const params: WorkerStartInput = {
++      from,
++      run: dispatch.run_id,
++      task: dispatch.task_id,
++      retryOf: dispatch.id,
++      // The entry's model and effort, or none: a named model keeps the retry from inheriting one.
++      agent: entry.agent,
++      ...(entry.model ? { model: entry.model } : {}),
++      ...(entry.model && entry.effort ? { effort: entry.effort } : {}),
++      fallbackAgents: rest.fallbackAgents ?? [],
++      ...(rest.fallbackEntries ? { fallbackEntries: rest.fallbackEntries } : {}),
++      agentFallbackFrom: {
++        fromDispatchId: dispatch.id,
++        fromAgent: move.fromAgent,
++        trigger: move.trigger,
++        ran: [...move.ran, agent]
++      }
++    }
++    try {
++      const receipt = await startWorker(params, {
++        runtime,
++        orchestrationMutation: undefined,
++        orchestrationCaller
++      })
++      const failure = failedStart(receipt)
++      if (failure === undefined) {
++        tellCreator(runtime, move, { agent, receipt, refusals })
++        return
++      }
++      // A start that went this far may hold the Task, so no other agent starts after it.
++      refusals.push(`${agent}: ${failure}`)
++      failedReceipt = receipt
++      break
++    } catch (error) {
++      refusals.push(`${agent}: ${error instanceof Error ? error.message : String(error)}`)
++      // Only a start that changed nothing leaves the Task free for the next agent.
++      if (!startChangedNothing(error)) {
++        break
++      }
++    }
++  }
++  const attempt = attemptedDispatch(db, dispatch, failedReceipt)
++  const id = stopReportId(dispatch.id, 'agent-fallback-failed')
++  move.deliver(() => {
++    escalateWorkerFailure(
++      db,
++      dispatch,
++      {
++        id,
++        from: stop.from,
++        mailbox: () => dispatchReportMailbox(db, dispatch),
++        describe: (task) => ({
++          subject: 'Worker could not move to a fallback agent',
++          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]} on task ${task}. Orca stopped it to start the task on its fallback agents, and none is known to have started (${refusals.join('; ')}). ${recoveryAdvice(dispatch, attempt)}`
++        }),
++        payload: {
++          taskId: dispatch.task_id,
++          dispatchId: dispatch.id,
++          handle: stop.from,
++          agentFallback: {
++            fromAgent: move.fromAgent,
++            trigger: move.trigger,
++            refusals,
++            ...(attempt ? { attemptedDispatchId: attempt.id } : {})
++          }
++        }
++      },
++      (handle, type) => runtime.notifyMessageArrived(handle, type)
++    )
++    return db.getMessageById(id) !== undefined
++  })
++}
++
++type AttemptedDispatch = { id: string; failed: boolean; circuitBroken?: true }
++
++/** The fallback start that became the Task's latest attempt, if any did, and whether it is known
++ *  failed or broke the Task's circuit. */
++function attemptedDispatch(
++  db: OrchestrationDb,
++  dispatch: DispatchContextRow,
++  receipt: unknown
++): AttemptedDispatch | undefined {
++  const fromReceipt = receiptDispatchId(receipt)
++  if (fromReceipt && fromReceipt !== dispatch.id) {
++    return {
++      id: fromReceipt,
++      failed: receiptState(receipt) === 'failed',
++      ...(receiptCircuitBroken(receipt) ? { circuitBroken: true as const } : {})
++    }
++  }
++  const latest = db.getDispatchContext(dispatch.task_id)
++  return latest && latest.id !== dispatch.id ? { id: latest.id, failed: false } : undefined
++}
++
++function recoveryAdvice(
++  dispatch: DispatchContextRow,
++  attempt: AttemptedDispatch | undefined
++): string {
++  const retry = (of: string) =>
++    `Start it again with worker-start --task ${dispatch.task_id} --retry-of ${of} --agent <agent>, or tell the user.`
++  if (!attempt) {
++    return retry(dispatch.id)
++  }
++  // A retry of a circuit-broken Dispatch is refused.
++  if (attempt.circuitBroken) {
++    return `Its start as Dispatch ${attempt.id} tripped the circuit breaker, so a retry of it is refused: tell the user.`
++  }
++  if (attempt.failed) {
++    return retry(attempt.id)
++  }
++  return `Its start as Dispatch ${attempt.id} may still be running: check worker-show --dispatch ${attempt.id} before acting, and retry with --retry-of ${attempt.id} only once it shows failed, or tell the user.`
++}
++
++function tellCreator(
++  runtime: OrcaRuntimeService,
++  move: WorkerAgentFallbackMove,
++  started: { agent: string; receipt: unknown; refusals: string[] }
++): void {
++  const { dispatch, stop } = move
++  const db = runtime.getOrchestrationDb()
++  const next = receiptDispatchId(started.receipt)
++  const skipped = started.refusals.length
++    ? ` Agents before it could not start (${started.refusals.join('; ')}).`
++    : ''
++  const id = stopReportId(dispatch.id, 'agent-fallback')
++  // The new worker already runs: only this status is retried, never the stop or the start.
++  move.deliver(() => {
++    escalateWorkerFailure(
++      db,
++      dispatch,
++      {
++        id,
++        from: stop.from,
++        mailbox: () => dispatchReportMailbox(db, dispatch),
++        describe: (task) => ({
++          subject: `Worker moved to fallback agent ${started.agent}`,
++          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]}, so Orca stopped it and started task ${task} on ${started.agent}${next ? ` as Dispatch ${next}` : ''}, in the same workspace.${skipped} Its report comes from that worker.`
++        }),
++        payload: {
++          taskId: dispatch.task_id,
++          dispatchId: dispatch.id,
++          handle: stop.from,
++          agentFallback: {
++            fromAgent: move.fromAgent,
++            agent: started.agent,
++            trigger: move.trigger,
++            ...(next ? { dispatchId: next } : {})
++          }
++        },
++        notice: true
++      },
++      (handle, type) => runtime.notifyMessageArrived(handle, type)
++    )
++    return db.getMessageById(id) !== undefined
++  })
++}
++
++function creatorAddress(dispatch: DispatchContextRow): string | null {
++  return dispatch.creator_orca_session_id
++    ? `${ORCA_SESSION_ADDRESS_PREFIX}${dispatch.creator_orca_session_id}`
++    : dispatch.creator_handle
++}
++
++/** A chat creator starts the worker as it would have; one no longer live acts by its address alone. */
++async function creatorSession(
++  runtime: OrcaRuntimeService,
++  dispatch: DispatchContextRow
++): Promise<OrchestrationSessionCaller | undefined> {
++  if (!dispatch.creator_orca_session_id) {
++    return undefined
++  }
++  try {
++    const { sessionId, record } = await readActingSessionRecord(
++      runtime,
++      dispatch.creator_orca_session_id,
++      'orchestration.workerStart'
++    )
++    return Object.freeze({
++      ...resolveOrcaSessionParty(sessionId, runtime.getOrchestrationDb()),
++      sessionId,
++      workspaceId: record.location.workspaceId
++    })
++  } catch {
++    return undefined
++  }
++}
++
++function startChangedNothing(error: unknown): boolean {
++  if (!(error instanceof OrchestrationError)) {
++    return false
++  }
++  // Agent checks run before any effect, whether or not their refusal says so.
++  if (error.code === 'agent_unconfigured' || error.code === WORKER_AGENT_UNAVAILABLE) {
++    return true
++  }
++  const { data } = error
++  return (
++    typeof data === 'object' &&
++    data !== null &&
++    'effectsApplied' in data &&
++    data.effectsApplied === false
++  )
++}
++
++/** Why a start that returned a receipt did not start its worker; undefined when it did. */
++function failedStart(receipt: unknown): string | undefined {
++  if (!receipt || typeof receipt !== 'object') {
++    return 'the start returned no receipt'
++  }
++  const state = receiptState(receipt)
++  if (state !== 'failed' && state !== 'outcome_unknown' && !('failedStage' in receipt)) {
++    return undefined
++  }
++  const lastError =
++    'lastError' in receipt && typeof receipt.lastError === 'string' ? receipt.lastError : undefined
++  return `start ${typeof state === 'string' ? state.replaceAll('_', ' ') : 'failed'}${lastError ? ` (${lastError})` : ''}`
++}
++
++function receiptDispatchId(receipt: unknown): string | undefined {
++  return receipt &&
++    typeof receipt === 'object' &&
++    'dispatchId' in receipt &&
++    typeof receipt.dispatchId === 'string'
++    ? receipt.dispatchId
++    : undefined
++}
++
++function receiptCircuitBroken(receipt: unknown): boolean {
++  return Boolean(
++    receipt &&
++    typeof receipt === 'object' &&
++    'circuitBroken' in receipt &&
++    receipt.circuitBroken === true
++  )
++}
++
++function receiptState(receipt: unknown): unknown {
++  return receipt && typeof receipt === 'object' && 'state' in receipt ? receipt.state : undefined
++}
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
+index f457965df292eb14b0839b43b3bdb670757939b2..ff4f28fdf8599b7438d5873c31a2701530573787 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
+@@ -13,6 +13,7 @@ import type { CoordinatorChatPermission } from './worker-chat-permission'
+ import type { WorkerStartMutation } from './worker-start-mutation'
+ import type { WorkerFollowUp } from '../follow-up/worker-follow-up-placement'
+ import type { z } from 'zod'
++import type { WorkerAgentFallbackRecord } from '../../../../../../../shared/orchestration/workers/worker-agent-fallback'
+ import type { WorkerStartParams } from '../../../../../../../shared/rpc-contract/orchestration/orchestration-worker-start-params'
+ 
+ export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
+@@ -20,6 +21,8 @@ export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
+   inheritedLaunchPreferences?: boolean
+   /** Set internally when `worktree` was defaulted from `--retry-of`, never supplied by callers. */
+   inheritedWorktree?: boolean
++  /** Set internally when Orca moves a Task to the next fallback agent, never supplied by callers. */
++  agentFallbackFrom?: WorkerAgentFallbackRecord
+ }
+ 
+ export type LocalWorkerStartRequest = {
+diff --git a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts b/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
+index a8c0fd4364eec960dd0fc6ed1412d5da9e123239..2a1e8a47945272dc1490ae8f5e5123a7d25a1520 100644
+--- a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
++++ b/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
+@@ -1,7 +1,7 @@
+ import { translate } from '@/i18n/i18n'
+ import type { Translate } from '@/i18n/use-translate'
+ import type { SettingsSearchEntry } from '../../search/settings-search'
+-import { translateSearchKeyword } from '../../search/settings-search-keywords'
++import { searchKeywords } from '../../search/settings-search-keywords'
+ 
+ /** The Agents pane section holding the shared fallback-agent list. */
+ export const AGENT_FALLBACK_AGENTS_SECTION_ID = 'agents-fallback-agents'
+@@ -33,12 +33,12 @@ export function getFallbackAgentsSearchEntry(): SettingsSearchEntry {
+     targetSectionId: AGENT_FALLBACK_AGENTS_SECTION_ID,
+     title: getFallbackAgentsTitle(),
+     description: getFallbackAgentsDescription(),
+-    keywords: [
+-      ...translateSearchKeyword('settings.fallbackAgents.searchLimit', 'usage limit'),
+-      ...translateSearchKeyword('settings.fallbackAgents.searchBackup', 'backup agent'),
+-      ...translateSearchKeyword('settings.fallbackAgents.searchQuota', 'quota'),
+-      ...translateSearchKeyword('settings.fallbackAgents.searchWorkers', 'workers'),
+-      ...translateSearchKeyword('settings.fallbackAgents.searchBots', 'bots')
+-    ]
++    keywords: searchKeywords([
++      ['settings.fallbackAgents.searchLimit', 'usage limit'],
++      ['settings.fallbackAgents.searchBackup', 'backup agent'],
++      ['settings.fallbackAgents.searchQuota', 'quota'],
++      ['settings.fallbackAgents.searchWorkers', 'workers'],
++      ['settings.fallbackAgents.searchBots', 'bots']
++    ])
+   }
+ }
+diff --git a/src/shared/orchestration/orchestration-runtime-capabilities.ts b/src/shared/orchestration/orchestration-runtime-capabilities.ts
+index 4c688f8cb3f2b0a11623ac6672445e1f3778d587..76d25ee58e549e50a5d4d95cb4502a93ea4c9b7b 100644
+--- a/src/shared/orchestration/orchestration-runtime-capabilities.ts
++++ b/src/shared/orchestration/orchestration-runtime-capabilities.ts
+@@ -10,6 +10,12 @@ export const ORCHESTRATION_WORKER_STOP_HELPERS_RUNTIME_CAPABILITY =
+   'orchestration.worker-stop-helpers.v1' as const
+ export const ORCHESTRATION_WORKER_LAUNCH_PREFERENCES_RUNTIME_CAPABILITY =
+   'orchestration.worker-launch-preferences.v1' as const
++/** worker-start takes an ordered fallback agent list, and the host moves a limited or signed-out worker on. */
++export const ORCHESTRATION_WORKER_FALLBACK_AGENTS_RUNTIME_CAPABILITY =
++  'orchestration.worker-fallback-agents.v1' as const
++/** worker-start's fallback entries may name a model and effort (`fallbackEntries`). */
++export const ORCHESTRATION_WORKER_FALLBACK_MODELS_RUNTIME_CAPABILITY =
++  'orchestration.worker-fallback-models.v1' as const
+ export const ORCHESTRATION_FEDERATION_STRUCTURED_READ_RUNTIME_CAPABILITY =
+   'orchestration.federation-structured-read.v1' as const
+ export const ORCHESTRATION_FEDERATION_FLEET_SNAPSHOT_RUNTIME_CAPABILITY =
+@@ -115,6 +121,8 @@ export const ORCHESTRATION_RUNTIME_CAPABILITIES = [
+   ORCHESTRATION_WORKER_STOP_VERDICT_RUNTIME_CAPABILITY,
+   ORCHESTRATION_WORKER_STOP_HELPERS_RUNTIME_CAPABILITY,
+   ORCHESTRATION_WORKER_LAUNCH_PREFERENCES_RUNTIME_CAPABILITY,
++  ORCHESTRATION_WORKER_FALLBACK_AGENTS_RUNTIME_CAPABILITY,
++  ORCHESTRATION_WORKER_FALLBACK_MODELS_RUNTIME_CAPABILITY,
+   ORCHESTRATION_FEDERATION_STRUCTURED_READ_RUNTIME_CAPABILITY,
+   ORCHESTRATION_FEDERATION_FLEET_SNAPSHOT_RUNTIME_CAPABILITY,
+   ORCHESTRATION_FEDERATION_RELEASE_ARCHIVE_RUNTIME_CAPABILITY,
+diff --git a/src/shared/orchestration/workers/worker-agent-fallback.test.ts b/src/shared/orchestration/workers/worker-agent-fallback.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4fe29e9c859a2becf9d792db90ae66c935e58c53
+--- /dev/null
++++ b/src/shared/orchestration/workers/worker-agent-fallback.test.ts
+@@ -0,0 +1,145 @@
++import { describe, expect, it } from 'vitest'
++import {
++  decideWorkerAgentFallback,
++  normalizeWorkerFallbackEntries,
++  parseWorkerFallbackAgents,
++  resolveWorkerFallbackAgents,
++  workerFallbackTrigger
++} from './worker-agent-fallback'
++
++describe('parseWorkerFallbackAgents', () => {
++  it('reads repeated and comma-separated flags in order, and none clears', () => {
++    expect(parseWorkerFallbackAgents(['codex,gemini', 'claude'])).toEqual({
++      entries: [{ agent: 'codex' }, { agent: 'gemini' }, { agent: 'claude' }]
++    })
++    expect(parseWorkerFallbackAgents(['none'])).toEqual({ entries: [] })
++    expect(parseWorkerFallbackAgents([])).toEqual({ entries: [] })
++    expect(parseWorkerFallbackAgents(['codex,../x'])).toEqual({ invalid: '../x' })
++  })
++
++  it('reads agent[:model[@effort]], refusing a model the agent lacks or an effort it does not offer', () => {
++    expect(parseWorkerFallbackAgents(['claude:opus@high,claude:sonnet', 'MyCodex'])).toEqual({
++      entries: [
++        { agent: 'claude', model: 'opus', effort: 'high' },
++        { agent: 'claude', model: 'sonnet' },
++        { agent: 'MyCodex' }
++      ]
++    })
++    expect(parseWorkerFallbackAgents(['gemini:opus'])).toMatchObject({
++      error: expect.stringContaining('no model "opus"')
++    })
++    expect(parseWorkerFallbackAgents(['gemini:gemini-2.5-pro@high'])).toMatchObject({
++      error: expect.stringContaining('does not offer effort')
++    })
++    // A configured alias has no catalog until it resolves, so its effort is checked then.
++    const alias = { agent: 'MyClaude', model: 'opus', effort: 'high' }
++    expect(parseWorkerFallbackAgents(['MyClaude:opus@high'])).toEqual({ entries: [alias] })
++    expect(normalizeWorkerFallbackEntries({ agent: 'codex' }, [alias])).toEqual([alias])
++  })
++})
++
++describe('workerFallbackTrigger', () => {
++  it('moves only on a confirmed limit or a sign-in wait', () => {
++    expect(
++      workerFallbackTrigger({ reason: 'errored', requestError: { kind: 'usageLimitReached' } })
++    ).toBe('usage-limit')
++    expect(workerFallbackTrigger({ reason: 'start-blocked', blockedStart: { signIn: true } })).toBe(
++      'sign-in'
++    )
++    expect(
++      workerFallbackTrigger({ reason: 'errored', requestError: { kind: 'notSignedIn' } })
++    ).toBe('sign-in')
++    // An ordinary error, a failed build, a finished turn or any other start screen never does.
++    expect(workerFallbackTrigger({ reason: 'errored', requestError: {} })).toBeNull()
++    expect(
++      workerFallbackTrigger({ reason: 'errored', requestError: { kind: 'providerError' } })
++    ).toBeNull()
++    expect(workerFallbackTrigger({ reason: 'finished' })).toBeNull()
++    expect(workerFallbackTrigger({ reason: 'start-blocked', blockedStart: {} })).toBeNull()
++  })
++})
++
++describe('decideWorkerAgentFallback', () => {
++  const named = (...agents: string[]) => agents.map((agent) => ({ agent }))
++  const base = {
++    agent: 'claude',
++    fallbackAgents: named('codex', 'claude', 'gemini', 'codex'),
++    modelPinned: false,
++    reusedTerminal: false,
++    trigger: 'usage-limit' as const
++  }
++
++  it('starts the next agent in order, without the one that ran or repeats', () => {
++    expect(decideWorkerAgentFallback(base)).toEqual({
++      switch: true,
++      next: { agent: 'codex' },
++      remaining: named('gemini'),
++      trigger: 'usage-limit'
++    })
++  })
++
++  it('moves to another model of the same agent, skipping the model it runs on', () => {
++    const opus = { agent: 'claude', model: 'opus' }
++    const sonnet = { agent: 'claude', model: 'sonnet', effort: 'low' }
++    const list = [opus, sonnet, { agent: 'codex' }]
++    expect(decideWorkerAgentFallback({ ...base, fallbackAgents: list })).toMatchObject({
++      next: opus,
++      remaining: [sonnet, { agent: 'codex' }]
++    })
++    expect(
++      decideWorkerAgentFallback({ ...base, model: 'opus', fallbackAgents: list })
++    ).toMatchObject({ next: sonnet, remaining: [{ agent: 'codex' }] })
++  })
++
++  it('keeps the worker where it is otherwise', () => {
++    expect(decideWorkerAgentFallback({ ...base, fallbackAgents: [] })).toEqual({
++      switch: false,
++      why: 'no-list'
++    })
++    expect(decideWorkerAgentFallback({ ...base, trigger: null })).toEqual({
++      switch: false,
++      why: 'no-trigger'
++    })
++    expect(decideWorkerAgentFallback({ ...base, modelPinned: true })).toEqual({
++      switch: false,
++      why: 'model-pinned'
++    })
++    expect(decideWorkerAgentFallback({ ...base, reusedTerminal: true })).toEqual({
++      switch: false,
++      why: 'reused-terminal'
++    })
++    expect(decideWorkerAgentFallback({ ...base, fallbackAgents: named('claude') })).toEqual({
++      switch: false,
++      why: 'exhausted'
++    })
++  })
++})
++
++describe('resolveWorkerFallbackAgents', () => {
++  const shared = ['codex', 'claude']
++  const start = {
++    shared,
++    movedByFallback: false,
++    modelPinned: false,
++    reusedTerminal: false,
++    onServer: false
++  }
++
++  it('uses the shared list only for a flagless start that can move', () => {
++    expect(resolveWorkerFallbackAgents({ ...start, requested: undefined })).toEqual(shared)
++    expect(resolveWorkerFallbackAgents({ ...start, requested: ['gemini'] })).toEqual(['gemini'])
++    expect(resolveWorkerFallbackAgents({ ...start, requested: [] })).toEqual([])
++    for (const pinned of [{ modelPinned: true }, { reusedTerminal: true }, { onServer: true }]) {
++      expect(resolveWorkerFallbackAgents({ ...start, ...pinned, requested: undefined })).toEqual([])
++    }
++  })
++
++  it('never gives a move the shared list back, so it cannot return to an agent it left', () => {
++    expect(
++      resolveWorkerFallbackAgents({ ...start, movedByFallback: true, requested: undefined })
++    ).toEqual([])
++    expect(
++      resolveWorkerFallbackAgents({ ...start, movedByFallback: true, requested: ['gemini'] })
++    ).toEqual(['gemini'])
++  })
++})
+diff --git a/src/shared/orchestration/workers/worker-agent-fallback.ts b/src/shared/orchestration/workers/worker-agent-fallback.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d28413c8e245d203d8dcd8f66767f362abd30f23
+--- /dev/null
++++ b/src/shared/orchestration/workers/worker-agent-fallback.ts
+@@ -0,0 +1,167 @@
++// An unattended worker's ordered fallback agents: when it may move to the next one.
++import {
++  fallbackAgentsOfEntries,
++  isCurrentFallbackEntry,
++  needsFallbackEntries,
++  normalizeFallbackEntryList,
++  readFallbackEntries,
++  type FallbackAgentEntry
++} from '../../settings/fallback-agent-entries'
++import { parseFallbackEntrySpec } from '../../settings/fallback-agent-entry-spec'
++
++export const WORKER_FALLBACK_AGENTS_MAX = 8
++
++const AGENT_WORD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
++
++export type WorkerFallbackEntry = FallbackAgentEntry<string>
++
++/** `--fallback-agent a,b` (or repeated) as entries of agent[:model[@effort]]; `none` or an empty
++ *  value clears it. `invalid` names the first word whose agent cannot be an agent id. */
++export function parseWorkerFallbackAgents(
++  values: readonly string[]
++): { entries: WorkerFallbackEntry[] } | { invalid: string } | { error: string } {
++  const words = values
++    .flatMap((value) => value.split(/[\s,]+/))
++    .map((word) => word.trim())
++    .filter((word) => word.length > 0)
++  if (words.length === 1 && (words[0] === 'none' || words[0] === 'off')) {
++    return { entries: [] }
++  }
++  const entries: WorkerFallbackEntry[] = []
++  for (const word of words) {
++    const agent = word.split(':', 1)[0]!
++    if (!AGENT_WORD.test(agent)) {
++      return { invalid: word }
++    }
++    const entry = parseFallbackEntrySpec(word, [agent])
++    if ('error' in entry) {
++      return { error: entry.error }
++    }
++    entries.push(entry)
++  }
++  return { entries }
++}
++
++/** The list a new worker starts with, before its start agent is dropped. `requested` is the flag's list
++ *  (`[]` for `none`), undefined when no flag was given. Only a flagless start takes the shared list, and
++ *  never one Orca made to move a worker on, which carries its remaining agents explicitly. */
++export function resolveWorkerFallbackAgents<T>(args: {
++  requested: readonly T[] | undefined
++  shared: readonly T[]
++  /** Started by Orca moving a worker to its next agent. */
++  movedByFallback: boolean
++  modelPinned: boolean
++  reusedTerminal: boolean
++  onServer: boolean
++}): readonly T[] {
++  if (args.movedByFallback) {
++    return args.requested ?? []
++  }
++  if (args.requested !== undefined) {
++    return args.requested
++  }
++  // These starts never move, so the shared list would only be noise in their start options.
++  return args.modelPinned || args.reusedTerminal || args.onServer ? [] : args.shared
++}
++
++/** The list as recorded: entries the worker already runs (its agent on its model, or that agent with no
++ *  model) and repeats dropped, first mention kept. */
++export function normalizeWorkerFallbackEntries(
++  current: { agent: string | undefined; model?: string | undefined },
++  list: readonly WorkerFallbackEntry[] | undefined
++): WorkerFallbackEntry[] {
++  const runsOn = current.agent === undefined ? undefined : { ...current, agent: current.agent }
++  return normalizeFallbackEntryList(list, null, WORKER_FALLBACK_AGENTS_MAX).filter(
++    (entry) => runsOn === undefined || !isCurrentFallbackEntry(entry, runsOn)
++  )
++}
++
++/** The recorded entries: agent names (an older host's) and, beside them, the entries with models. */
++export function readWorkerFallbackEntries(
++  agents: unknown,
++  entries: unknown
++): WorkerFallbackEntry[] {
++  return readFallbackEntries(agents, entries, null, WORKER_FALLBACK_AGENTS_MAX)
++}
++
++/** The start-option fields for `entries`: agent names an older host reads, models only when needed. */
++export function workerFallbackFields(entries: readonly WorkerFallbackEntry[]): {
++  fallbackAgents?: string[]
++  fallbackEntries?: WorkerFallbackEntry[]
++} {
++  return {
++    ...(entries.length ? { fallbackAgents: fallbackAgentsOfEntries(entries) } : {}),
++    ...(needsFallbackEntries(entries) ? { fallbackEntries: [...entries] } : {})
++  }
++}
++
++export type WorkerFallbackTrigger = 'usage-limit' | 'sign-in'
++
++/** What a stop shows of why the worker cannot go on, in the fields every report already carries. */
++export type WorkerStopFacts = {
++  reason: string
++  requestError?: { kind?: string | undefined } | undefined
++  blockedStart?: { signIn?: true | undefined } | undefined
++}
++
++/** Only a typed usage, quota or rate limit failure, a start parked on a sign-in screen, or a chat agent
++ *  that says it is signed out qualifies: an ordinary error, a failed build or a review comment never does. */
++export function workerFallbackTrigger(stop: WorkerStopFacts): WorkerFallbackTrigger | null {
++  if (stop.reason === 'start-blocked') {
++    return stop.blockedStart?.signIn === true ? 'sign-in' : null
++  }
++  const kind = stop.requestError?.kind
++  return kind === 'usageLimitReached' ? 'usage-limit' : kind === 'notSignedIn' ? 'sign-in' : null
++}
++
++export type WorkerFallbackDecision =
++  | {
++      switch: true
++      next: WorkerFallbackEntry
++      remaining: WorkerFallbackEntry[]
++      trigger: WorkerFallbackTrigger
++    }
++  | {
++      switch: false
++      why: 'no-list' | 'no-trigger' | 'model-pinned' | 'reused-terminal' | 'exhausted'
++    }
++
++export function decideWorkerAgentFallback(args: {
++  /** The agent the worker ran on, and the model when one was named. */
++  agent: string | undefined
++  model?: string | undefined
++  /** The entries recorded after it, in order. */
++  fallbackAgents: readonly WorkerFallbackEntry[]
++  /** The caller named a model for this run, which belongs to its agent alone; a model a move carried
++   *  over from an entry does not count. */
++  modelPinned: boolean
++  /** The worker was an agent already running in a terminal the caller named. */
++  reusedTerminal: boolean
++  trigger: WorkerFallbackTrigger | null
++}): WorkerFallbackDecision {
++  if (args.fallbackAgents.length === 0) {
++    return { switch: false, why: 'no-list' }
++  }
++  if (args.trigger === null) {
++    return { switch: false, why: 'no-trigger' }
++  }
++  if (args.reusedTerminal) {
++    return { switch: false, why: 'reused-terminal' }
++  }
++  if (args.modelPinned) {
++    return { switch: false, why: 'model-pinned' }
++  }
++  const [next, ...remaining] = normalizeWorkerFallbackEntries(args, args.fallbackAgents)
++  return next === undefined
++    ? { switch: false, why: 'exhausted' }
++    : { switch: true, next, remaining, trigger: args.trigger }
++}
++
++/** Kept on the Dispatch Orca started on the next agent: where the Task came from and why it moved. */
++export type WorkerAgentFallbackRecord = {
++  fromDispatchId: string
++  fromAgent: string | null
++  trigger: WorkerFallbackTrigger
++  /** Every agent the Task has run on so far, as agent[:model[@effort]], this Dispatch's last. */
++  ran: string[]
++}
+diff --git a/src/shared/orchestration/workers/worker-fallback-entry-schema.ts b/src/shared/orchestration/workers/worker-fallback-entry-schema.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f36a53600cde783b48e01b176e85eb36327fac5
+--- /dev/null
++++ b/src/shared/orchestration/workers/worker-fallback-entry-schema.ts
+@@ -0,0 +1,38 @@
++// worker-start's fallback entries: each model belongs to its agent and each effort is one it offers.
++import { z } from 'zod'
++import { lazyZodSchema } from '../../schema/lazy-zod-schema'
++import { WORKER_FALLBACK_AGENTS_MAX } from './worker-agent-fallback'
++import { fallbackEffortOffered, fallbackModelRefusal } from '../../settings/fallback-agent-entries'
++
++export const WorkerFallbackEntriesSchema = lazyZodSchema(() =>
++  z
++    .array(
++      z
++        .object({
++          agent: z.string().min(1).max(64),
++          model: z.string().min(1).max(512).optional(),
++          effort: z.string().min(1).max(64).optional()
++        })
++        .strict()
++        .superRefine((entry, ctx) => {
++          const refusal = entry.model
++            ? fallbackModelRefusal(entry.agent, entry.model)
++            : entry.effort
++              ? 'An effort needs a model.'
++              : undefined
++          if (refusal) {
++            ctx.addIssue({ code: 'custom', message: refusal })
++          } else if (
++            entry.model &&
++            entry.effort &&
++            !fallbackEffortOffered(entry.agent, entry.model, entry.effort)
++          ) {
++            ctx.addIssue({
++              code: 'custom',
++              message: `${entry.agent} model "${entry.model}" does not offer effort "${entry.effort}".`
++            })
++          }
++        })
++    )
++    .max(WORKER_FALLBACK_AGENTS_MAX)
++)
+diff --git a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
+index b849dc9f8ecb4b7f6e509e4339fe6119f0801757..a4723fdaa5b9b400e7a6a640c52247d9706c46c7 100644
+--- a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
++++ b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
+@@ -1,4 +1,6 @@
+ import { z } from 'zod'
++import { WORKER_FALLBACK_AGENTS_MAX } from '../../orchestration/workers/worker-agent-fallback'
++import { WorkerFallbackEntriesSchema } from '../../orchestration/workers/worker-fallback-entry-schema'
+ import { lazyZodSchema } from '../../schema/lazy-zod-schema'
+ import { OptionalFiniteNumber, OptionalString, requiredString } from '../rpc-param-primitives'
+ import {
+@@ -39,6 +41,12 @@ export const WorkerStartParams = lazyZodSchema(() =>
+       agent: OptionalString,
+       model: OptionalWorkerLaunchPreference,
+       effort: OptionalWorkerLaunchPreference,
++      /** Agents after `agent`, in order, that take the same Task over when the worker's agent hits a usage
++       *  limit or waits on a sign-in; empty keeps today's behavior. */
++      fallbackAgents: z.array(z.string().min(1).max(64)).max(WORKER_FALLBACK_AGENTS_MAX).optional(),
++      /** `fallbackAgents` with each entry's model and effort; sent only when an entry has one or names
++       *  an agent twice, and read only while its agents match `fallbackAgents`. */
++      fallbackEntries: WorkerFallbackEntriesSchema.optional(),
+       retryOf: OptionalString,
+       timeoutMs: OptionalFiniteNumber,
+       devMode: z.boolean().optional(),
+@@ -82,5 +90,12 @@ export const WorkerStartParams = lazyZodSchema(() =>
+             '--retry-of needs --task <task_id> naming the failed Task; --spec creates a new one'
+         })
+       }
++      if (params.fallbackAgents?.length && (params.on || params.terminal)) {
++        ctx.addIssue({
++          code: z.ZodIssueCode.custom,
++          path: ['fallbackAgents'],
++          message: `--fallback-agent starts the Task on another agent here, which ${params.on ? '--on' : '--terminal'} cannot do`
++        })
++      }
+     })
+ )
+diff --git a/src/shared/settings/fallback-agent-entries.ts b/src/shared/settings/fallback-agent-entries.ts
+index 8b2018d6a1b3c5f434bfa099d76a513c4d6ba587..87d2ba3e09fcea3e9d899cce3cc697b0fe4c47da 100644
+--- a/src/shared/settings/fallback-agent-entries.ts
++++ b/src/shared/settings/fallback-agent-entries.ts
+@@ -67,7 +67,11 @@ export function fallbackModelRefusal(agent: string, model: string): string | und
+ 
+ /** Whether `model` (on `agent`) offers `effort`, as a bot's launch keeps only offered efforts. */
+ export function fallbackEffortOffered(agent: string, model: string, effort: string): boolean {
+-  return optionsModelOffers(optionCatalogAgent(agent), model, { effort }).effort === effort
++  // An agent with no catalog here (a worker's configured alias) is checked once it resolves.
++  return (
++    !catalogOf(agent) ||
++    optionsModelOffers(optionCatalogAgent(agent), model, { effort }).effort === effort
++  )
+ }
+ 
+ /** The models Orca's launch catalog lists for `agent`, for the Settings picker. */
+@@ -99,12 +103,22 @@ const isFields = (raw: unknown): raw is Record<string, unknown> =>
+ const isKnownAgent = (agent: string): boolean =>
+   FALLBACK_AGENT_CHOICES.some((known) => known === agent)
+ 
++/** Bots and chats take known agents; a worker list (`null`) any agent id, checked where it is set. */
++type AllowedAgents<A extends string> = readonly A[] | null
++
+ function readEntry<A extends string>(
+   raw: unknown,
+-  allowed: readonly A[]
++  allowed: AllowedAgents<A>
+ ): FallbackAgentEntry<A> | null {
+   const fields = typeof raw === 'string' ? { agent: raw } : isFields(raw) ? raw : null
+-  const agent = allowed.find((entry) => entry === fields?.agent)
++  const named = fields?.agent
++  const agent =
++    allowed === null
++      ? typeof named === 'string' && named
++        ? // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: with no allowed list A is string.
++          (named as A)
++        : undefined
++      : allowed.find((entry) => entry === named)
+   if (!fields || agent === undefined) {
+     return null
+   }
+@@ -118,7 +132,8 @@ function readEntry<A extends string>(
+   const effort = typeof fields.effort === 'string' && fields.effort ? fields.effort : undefined
+   // An effort the model does not offer is cleared, as a bot's launch clears it; a newer host's
+   // agent this build has no catalog for keeps the effort it was written with.
+-  return effort && (!isKnownAgent(agent) || fallbackEffortOffered(agent, model, effort))
++  return effort &&
++    ((allowed !== null && !isKnownAgent(agent)) || fallbackEffortOffered(agent, model, effort))
+     ? { agent, model, effort }
+     : { agent, model }
+ }
+@@ -140,16 +155,18 @@ function unknownFallbackAgents(list: unknown): string[] {
+ export function normalizeFallbackEntryList(list: unknown): FallbackAgentEntry[]
+ export function normalizeFallbackEntryList<A extends string>(
+   list: unknown,
+-  allowed: readonly A[]
++  allowed: AllowedAgents<A>,
++  max?: number
+ ): FallbackAgentEntry<A>[]
+ export function normalizeFallbackEntryList(
+   list: unknown,
+-  allowed: readonly string[] = FALLBACK_AGENT_CHOICES
++  allowed: AllowedAgents<string> = FALLBACK_AGENT_CHOICES,
++  max = FALLBACK_AGENTS_MAX
+ ): FallbackAgentEntry<string>[] {
+   const kept: FallbackAgentEntry<string>[] = []
+   const keys = new Set<string>()
+   for (const raw of Array.isArray(list) ? list : []) {
+-    const entry = kept.length < FALLBACK_AGENTS_MAX ? readEntry(raw, allowed) : null
++    const entry = kept.length < max ? readEntry(raw, allowed) : null
+     if (entry && !keys.has(fallbackEntryKey(entry))) {
+       keys.add(fallbackEntryKey(entry))
+       kept.push(entry)
+@@ -170,10 +187,11 @@ export function fallbackAgentsOfEntries<A extends string>(
+ export function readFallbackEntries<A extends string>(
+   agents: unknown,
+   entries: unknown,
+-  allowed: readonly A[]
++  allowed: AllowedAgents<A>,
++  max?: number
+ ): FallbackAgentEntry<A>[] {
+-  const named = normalizeFallbackEntryList(agents, allowed)
+-  const full = normalizeFallbackEntryList(entries, allowed)
++  const named = normalizeFallbackEntryList(agents, allowed, max)
++  const full = normalizeFallbackEntryList(entries, allowed, max)
+   const same =
+     full.length > 0 &&
+     fallbackAgentsOfEntries(full).join(',') === fallbackAgentsOfEntries(named).join(',')
+diff --git a/src/shared/settings/fallback-agent-entry-spec.ts b/src/shared/settings/fallback-agent-entry-spec.ts
+index 1c24c6b11065e77fd11d3ae705ed22f76493a0c0..ca06cbe77388650c418ad6233c63f6c4479552e9 100644
+--- a/src/shared/settings/fallback-agent-entry-spec.ts
++++ b/src/shared/settings/fallback-agent-entry-spec.ts
+@@ -23,8 +23,9 @@ export function parseFallbackEntrySpec<A extends string>(
+   allowed: readonly A[]
+ ): FallbackAgentEntry<A> | { error: string; unknownAgent?: string } {
+   const colon = word.indexOf(':')
+-  const name = (colon === -1 ? word : word.slice(0, colon)).trim().toLowerCase()
+-  const agent = allowed.find((entry) => entry === name)
++  const raw = (colon === -1 ? word : word.slice(0, colon)).trim()
++  const name = raw.toLowerCase()
++  const agent = allowed.find((entry) => entry === raw) ?? allowed.find((entry) => entry === name)
+   if (agent === undefined) {
+     return { error: `Unknown agent "${name}".`, unknownAgent: name }
+   }
+-- 
+2.43.0
+

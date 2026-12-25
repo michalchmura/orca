@@ -1,0 +1,905 @@
+From 3ab0f067a36d1c25e257c1447c46182eead91d42 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 20:53:31 +0000
+Subject: [PATCH] fix(plugins): let a replaced worker finish its accepted
+ requests in the background
+
+An update stopped the running worker at once, so a panel request, hook or event it was answering
+failed with "unavailable". Now the update sends everything new to the new worker, which starts at
+once, and the old one finishes only what it already took: in the background, for at most five
+minutes, the longest a worker event may run, and with no capability the update added. A plugin that
+is disabled, removed or no longer approved stops at once, old and new worker alike.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/main/ipc/plugins/plugin-badge-ipc.test.ts |   1 +
+ src/main/plugins/plugin-service.ts            |   4 +-
+ .../runtime/plugin-service-host-call.ts       |  14 +-
+ .../plugin-worker-host-call-grant.test.ts     |  35 ++++
+ .../plugin-host-process-types.ts              |   2 +
+ .../plugin-host-process.test.ts               |  43 +++++
+ .../parent-process/plugin-host-process.ts     |  46 ++---
+ .../parent-process/plugin-worker-in-flight.ts |  56 ++++++
+ .../parent-process/plugin-worker-requests.ts  |   2 +
+ .../workers/plugin-worker-controller.test.ts  | 175 ++++++++++++++++++
+ .../workers/plugin-worker-controller.ts       |  45 +++--
+ .../plugins/workers/plugin-worker-manager.ts  |  55 +++---
+ .../plugin-worker-drains.ts                   |  39 ++++
+ .../plugin-worker-manager-options.ts          |  18 ++
+ 14 files changed, 457 insertions(+), 78 deletions(-)
+ create mode 100644 src/main/plugins/runtime/plugin-worker-host-call-grant.test.ts
+ create mode 100644 src/main/plugins/workers/parent-process/plugin-worker-in-flight.ts
+ create mode 100644 src/main/plugins/workers/plugin-worker-controller.test.ts
+ create mode 100644 src/main/plugins/workers/worker-supervision/plugin-worker-drains.ts
+ create mode 100644 src/main/plugins/workers/worker-supervision/plugin-worker-manager-options.ts
+
+diff --git a/src/main/ipc/plugins/plugin-badge-ipc.test.ts b/src/main/ipc/plugins/plugin-badge-ipc.test.ts
+index 5b8d169aaf4086acfcee4c2a4885a6ab9f5ec139..c3a7bd18879799805a89c2ea688253102ca07b85 100644
+--- a/src/main/ipc/plugins/plugin-badge-ipc.test.ts
++++ b/src/main/ipc/plugins/plugin-badge-ipc.test.ts
+@@ -52,6 +52,7 @@ const startWorker: PluginWorkerFactory = async ({ pluginId, executeHostCall }) =
+     notifyDataChanged: () => undefined,
+     lastActivityAt: () => 0,
+     inFlightCount: () => 0,
++    whenIdle: async () => undefined,
+     dispose: async () => undefined,
+     kill: () => undefined,
+     onExit: (exit) => void exits.push(exit)
+diff --git a/src/main/plugins/plugin-service.ts b/src/main/plugins/plugin-service.ts
+index 0f450196854661c7303794fb9519040c75019bff..59d4927a3bb7b155b8d2d50ded5ca9c67258be93 100644
+--- a/src/main/plugins/plugin-service.ts
++++ b/src/main/plugins/plugin-service.ts
+@@ -121,8 +121,8 @@ export class PluginService {
+       capabilities: (pluginKey) => this.getGrantedCapabilities(pluginKey),
+       isCurrentApproved: (spec) => isApprovedWorkerSpec(spec, resolveApproved(spec.pluginKey)),
+       isApprovalKept: (spec) => isApprovedWorkerSpec(spec, resolveApproved(spec.pluginKey, true)),
+-      executeHostCall: (pluginKey, method, params, signal) =>
+-        this.executeHostCall(pluginKey, method, params, 'worker', signal ? { signal } : undefined),
++      executeHostCall: (worker, method, params, signal) =>
++        this.executeHostCall(worker.pluginKey, method, params, 'worker', { signal, worker }),
+       onPanelPost: (pluginKey, post) => this.panelBridge.onWorkerPost(pluginKey, post),
+       log: (pluginKey) => this.installed.logs.capture(pluginKey),
+       onStateChanged: () => this.notifyChanged(false)
+diff --git a/src/main/plugins/runtime/plugin-service-host-call.ts b/src/main/plugins/runtime/plugin-service-host-call.ts
+index 9a360d686e309f0650f16139bf195e10d2096beb..efa1edf275fbc28afdc0002f2aba62e9cab735f8 100644
+--- a/src/main/plugins/runtime/plugin-service-host-call.ts
++++ b/src/main/plugins/runtime/plugin-service-host-call.ts
+@@ -1,4 +1,7 @@
+-import { capabilityKinds } from '../../../shared/plugins/capabilities/plugin-capabilities'
++import {
++  capabilityKinds,
++  type PluginCapabilityKind
++} from '../../../shared/plugins/capabilities/plugin-capabilities'
+ import type { ValidDiscoveredPlugin } from '../discovery/plugin-discovery'
+ import type { PluginAuditLog } from '../logging/plugin-audit-log'
+ import type {
+@@ -71,6 +74,8 @@ export type PluginHostCaller = {
+   click?: PluginLinkClick
+   /** Aborts when a worker cancels the call or exits. */
+   signal?: AbortSignal
++  /** What the calling worker was started with: one an update replaced gets no newer grant. */
++  worker?: { grantedCapabilities: readonly PluginCapabilityKind[] }
+ }
+ 
+ type FindApprovedPlugin = (
+@@ -121,8 +126,13 @@ export function resolvePluginServiceHostCallPolicy(input: {
+   log?: (pluginKey: string) => (line: string) => void
+ }): PluginHostCallPolicy {
+   const plugin = input.findApprovedPlugin(input.pluginKey)
++  const workerGrants = input.caller?.worker?.grantedCapabilities
+   return {
+-    grantedCapabilities: plugin ? capabilityKinds(plugin.manifest.capabilities) : null,
++    grantedCapabilities: plugin
++      ? capabilityKinds(plugin.manifest.capabilities).filter(
++          (kind) => !workerGrants || workerGrants.includes(kind)
++        )
++      : null,
+     allowProposed: plugin?.isDev === true,
+     services:
+       input.runtimeDelegate && hostCallRuntime
+diff --git a/src/main/plugins/runtime/plugin-worker-host-call-grant.test.ts b/src/main/plugins/runtime/plugin-worker-host-call-grant.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2bbf4d6f6bae28777ae71b7ae855eee55a942fa5
+--- /dev/null
++++ b/src/main/plugins/runtime/plugin-worker-host-call-grant.test.ts
+@@ -0,0 +1,35 @@
++import { expect, it } from 'vitest'
++import type { PluginCapabilityKind } from '../../../shared/plugins/capabilities/plugin-capabilities'
++import { testPluginManifest } from '../plugin-service.test-fixture'
++import { resolvePluginServiceHostCallPolicy } from './plugin-service-host-call'
++import { PluginAuditLog } from '../logging/plugin-audit-log'
++
++it('gives a worker that an update replaced no capability the update added', () => {
++  const updated = {
++    pluginKey: 'samples.demo',
++    rootDir: '/plugins/samples.demo',
++    isDev: false,
++    manifest: testPluginManifest({
++      id: 'demo',
++      main: 'worker.js',
++      capabilities: [{ kind: 'storage:own' }, { kind: 'agent:launch' }]
++    }),
++    consentFingerprint: 'consent-fingerprint',
++    contentHash: null
++  }
++  const grants = (grantedCapabilities?: PluginCapabilityKind[]) =>
++    resolvePluginServiceHostCallPolicy({
++      pluginKey: updated.pluginKey,
++      caller: grantedCapabilities && { worker: { grantedCapabilities } },
++      findApprovedPlugin: () => updated,
++      runtimeDelegate: null,
++      pluginsDataDir: '',
++      desktop: null,
++      panels: null,
++      sinks: {},
++      audit: new PluginAuditLog('')
++    }).grantedCapabilities
++
++  expect(grants(['storage:own', 'secrets:own'])).toEqual(['storage:own'])
++  expect(grants()).toEqual(['storage:own', 'agent:launch'])
++})
+diff --git a/src/main/plugins/workers/parent-process/plugin-host-process-types.ts b/src/main/plugins/workers/parent-process/plugin-host-process-types.ts
+index c606e6367aba4235a322feaf3c1acc330e16e684..a4679382a2b40c0d0ce19d9738c3d8a6a2193d89 100644
+--- a/src/main/plugins/workers/parent-process/plugin-host-process-types.ts
++++ b/src/main/plugins/workers/parent-process/plugin-host-process-types.ts
+@@ -45,6 +45,8 @@ export type PluginWorkerHandle = {
+   /** Last completed work timestamp, in milliseconds, for idle reaping. */
+   lastActivityAt(): number
+   inFlightCount(): number
++  /** Resolves once nothing is in flight: all answered, cancelled, timed out, or the worker exited. */
++  whenIdle(): Promise<void>
+   dispose(): Promise<void>
+   kill(): void
+   onExit(callback: (code: number | null) => void): void
+diff --git a/src/main/plugins/workers/parent-process/plugin-host-process.test.ts b/src/main/plugins/workers/parent-process/plugin-host-process.test.ts
+index 8da0da8cc06b972eeb748d1438fda946757de74f..dd7877e141b61b96b001f00a6bac9c569734cff5 100644
+--- a/src/main/plugins/workers/parent-process/plugin-host-process.test.ts
++++ b/src/main/plugins/workers/parent-process/plugin-host-process.test.ts
+@@ -104,3 +104,46 @@ describe('startPluginWorker event delivery', () => {
+     expect(lines).toContain('[plugin:test.plugin] exceeded the pending event limit')
+   })
+ })
++
++describe('startPluginWorker whenIdle', () => {
++  it('resolves only once every accepted request and event is settled', async () => {
++    const { handle, child, deliveries } = await startReadyWorker()
++    const command = handle.invokeCommand('demo.run')
++    for (let index = 0; index < 65; index++) {
++      handle.deliverEvent('agent.status.changed', index)
++    }
++    let idle = false
++    const whenIdle = handle.whenIdle().then(() => (idle = true))
++    // The 65th event is queued until an ack frees its slot.
++    for (let acked = 0; acked < 65; acked++) {
++      child.emit('message', pluginResult(deliveries()[acked].id, null))
++    }
++    await command
++    expect(idle).toBe(false)
++    child.emit('message', pluginResult(deliveries()[65].id, null))
++    await whenIdle
++    expect(handle.inFlightCount()).toBe(0)
++  })
++
++  it('resolves when the last request is cancelled or the worker exits', async () => {
++    const { handle, child } = await startReadyWorker()
++    const cancel = new AbortController()
++    const request = handle.requestFromPanel({
++      name: 'load',
++      input: null,
++      panel: { id: 'panel', surface: 'panel', contributionId: 'main' },
++      timeoutMs: 60_000,
++      signal: cancel.signal
++    })
++    const cancelled = handle.whenIdle()
++    cancel.abort()
++    await expect(request).rejects.toThrow('was cancelled')
++    await cancelled
++
++    const command = handle.invokeCommand('demo.run')
++    const exited = handle.whenIdle()
++    child.emit('exit', 1)
++    await expect(command).rejects.toThrow('worker exited before responding')
++    await exited
++  })
++})
+diff --git a/src/main/plugins/workers/parent-process/plugin-host-process.ts b/src/main/plugins/workers/parent-process/plugin-host-process.ts
+index ef9370cf8f1b6d6e999a14ffcbfa03577a976f19..a37f8195c1ca27b70d4f10facdd5b5be756ca6f5 100644
+--- a/src/main/plugins/workers/parent-process/plugin-host-process.ts
++++ b/src/main/plugins/workers/parent-process/plugin-host-process.ts
+@@ -13,20 +13,15 @@ import {
+   pluginEvent,
+   pluginOutcomeResponse,
+   pluginRequest,
+-  normalizePluginErrorCode,
+   readPluginEnvelope,
+   type PluginEnvelope
+ } from '../../../../shared/plugins/frames/plugin-protocol'
+ import type { PluginWorkerHandle, StartPluginWorkerOptions } from './plugin-host-process-types'
+-import {
+-  requestError,
+-  sendPluginWorkerRequest,
+-  type PendingCall,
+-  type PluginWorkerRequestChannel
+-} from './plugin-worker-requests'
++import { sendPluginWorkerRequest, type PluginWorkerRequestChannel } from './plugin-worker-requests'
+ import * as workerEnv from './plugin-worker-env'
+ import { pipePluginWorkerOutput } from './plugin-worker-output-buffer'
+ import { PluginWorkerHostCalls } from './plugin-worker-host-calls'
++import { PluginWorkerInFlight } from './plugin-worker-in-flight'
+ import { createPluginWorkerEventWindow } from './plugin-worker-event-window'
+ 
+ const PLUGIN_WORKER_EVENT_TIMEOUT_MS = 5 * 60_000
+@@ -67,7 +62,6 @@ export async function startPluginWorker(
+   pipePluginWorkerOutput(child.stderr, 'error', log)
+   workerEnv.attachPluginWorkerWatchdogPipe(child)
+ 
+-  const pendingCommands = new Map<number, PendingCall>()
+   const exitCallbacks: ((code: number | null) => void)[] = []
+   // One id space for host → worker requests: commands and event deliveries share `res`.
+   let nextId = 0
+@@ -94,26 +88,19 @@ export async function startPluginWorker(
+     }
+   })
+ 
+-  function rejectAllPending(reason: string): void {
+-    for (const [callId, entry] of pendingCommands) {
+-      clearTimeout(entry.timer)
+-      pendingCommands.delete(callId)
+-      entry.reject(requestError('unavailable', reason))
+-    }
+-    events.clear()
+-  }
++  const inFlight = new PluginWorkerInFlight(events)
+ 
+   child.on('exit', (code) => {
+     exited = true
+     exitCode = code
+-    rejectAllPending(`${tag} worker exited before responding`)
++    inFlight.rejectAll(`${tag} worker exited before responding`)
+     for (const callback of exitCallbacks) {
+       callback(code)
+     }
+   })
+   child.on('disconnect', () => {
+     // IPC may close while the worker remains alive; kill it to enter normal supervision.
+-    rejectAllPending(`${tag} worker disconnected before responding`)
++    inFlight.rejectAll(`${tag} worker disconnected before responding`)
+     if (!exited) {
+       child.kill('SIGKILL')
+     }
+@@ -143,7 +130,7 @@ export async function startPluginWorker(
+       fail(failure)
+       child.kill('SIGKILL')
+       // fail() stops acting after readiness; reject post-ready in-flight calls here too.
+-      rejectAllPending(failure.message)
++      inFlight.rejectAll(failure.message)
+     })
+     child.on('exit', (code) => fail(new Error(`${tag} worker exited before ready (code ${code})`)))
+     const inFlightHostCalls = new PluginWorkerHostCalls()
+@@ -157,18 +144,7 @@ export async function startPluginWorker(
+       switch (message.kind) {
+         case 'res': {
+           lastActivityAt = Date.now()
+-          const entry = pendingCommands.get(message.id)
+-          if (events.settle(message.id) || !entry) {
+-            return
+-          }
+-          clearTimeout(entry.timer)
+-          pendingCommands.delete(message.id)
+-          if (message.error) {
+-            const code = normalizePluginErrorCode(message.error.code)
+-            entry.reject(requestError(code, message.error.message || 'plugin command failed'))
+-          } else {
+-            entry.resolve(message.result)
+-          }
++          inFlight.settle(message)
+           return
+         }
+         case 'req': {
+@@ -207,7 +183,7 @@ export async function startPluginWorker(
+           log('error', reason)
+         }
+         fail(new Error(reason))
+-        rejectAllPending(reason)
++        inFlight.rejectAll(reason)
+         child.kill('SIGKILL')
+       }
+     })
+@@ -226,10 +202,11 @@ export async function startPluginWorker(
+   })
+ 
+   const requests: PluginWorkerRequestChannel = {
+-    pending: pendingCommands,
++    pending: inFlight.requests,
+     send: sendToChild,
+     nextId: () => nextId++,
+     isRunning: () => !exited && !disposed,
++    onSettled: inFlight.onSettled,
+     tag
+   }
+ 
+@@ -276,7 +253,8 @@ export async function startPluginWorker(
+       events.deliver(event, payload)
+     },
+     lastActivityAt: () => lastActivityAt,
+-    inFlightCount: () => pendingCommands.size + events.inFlightCount(),
++    inFlightCount: inFlight.count,
++    whenIdle: inFlight.whenIdle,
+     async dispose() {
+       if (disposed) {
+         return
+diff --git a/src/main/plugins/workers/parent-process/plugin-worker-in-flight.ts b/src/main/plugins/workers/parent-process/plugin-worker-in-flight.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..953dda48abb21146345c26fd2f572b108efbcfe6
+--- /dev/null
++++ b/src/main/plugins/workers/parent-process/plugin-worker-in-flight.ts
+@@ -0,0 +1,56 @@
++import {
++  normalizePluginErrorCode,
++  type PluginEnvelope
++} from '../../../../shared/plugins/frames/plugin-protocol'
++import type { createPluginWorkerEventWindow } from './plugin-worker-event-window'
++import { requestError, type PendingCall } from './plugin-worker-requests'
++
++/** What one worker took and has not answered yet: requests, and event deliveries. */
++export class PluginWorkerInFlight {
++  readonly requests = new Map<number, PendingCall>()
++  private readonly idleWaiters: (() => void)[] = []
++
++  constructor(private readonly events: ReturnType<typeof createPluginWorkerEventWindow>) {}
++
++  readonly count = (): number => this.requests.size + this.events.inFlightCount()
++
++  readonly whenIdle = (): Promise<void> =>
++    new Promise((resolve) => {
++      this.idleWaiters.push(resolve)
++      this.onSettled()
++    })
++
++  /** To call after anything leaves; wakes the waiters once nothing is left. */
++  readonly onSettled = (): void => {
++    if (this.count() === 0) {
++      for (const resolve of this.idleWaiters.splice(0)) {
++        resolve()
++      }
++    }
++  }
++
++  settle(answer: Extract<PluginEnvelope, { kind: 'res' }>): void {
++    const entry = this.requests.get(answer.id)
++    if (!this.events.settle(answer.id) && entry) {
++      clearTimeout(entry.timer)
++      this.requests.delete(answer.id)
++      if (answer.error) {
++        const code = normalizePluginErrorCode(answer.error.code)
++        entry.reject(requestError(code, answer.error.message || 'plugin command failed'))
++      } else {
++        entry.resolve(answer.result)
++      }
++    }
++    this.onSettled()
++  }
++
++  rejectAll(reason: string): void {
++    for (const [callId, entry] of this.requests) {
++      clearTimeout(entry.timer)
++      this.requests.delete(callId)
++      entry.reject(requestError('unavailable', reason))
++    }
++    this.events.clear()
++    this.onSettled()
++  }
++}
+diff --git a/src/main/plugins/workers/parent-process/plugin-worker-requests.ts b/src/main/plugins/workers/parent-process/plugin-worker-requests.ts
+index 30ef1969624d7fd86cd980a3e431ac11affcdfb9..37c4effed4532ad4a4c73160cb2f09c8ac5ad287 100644
+--- a/src/main/plugins/workers/parent-process/plugin-worker-requests.ts
++++ b/src/main/plugins/workers/parent-process/plugin-worker-requests.ts
+@@ -21,6 +21,7 @@ export type PluginWorkerRequestChannel = {
+   send: (message: PluginEnvelope) => void
+   nextId: () => number
+   isRunning: () => boolean
++  onSettled: () => void
+   tag: string
+ }
+ 
+@@ -49,6 +50,7 @@ export function sendPluginWorkerRequest(
+         // Tell the handler too, so it stops instead of running on unobserved.
+         send(pluginCancel(callId))
+         reject(error)
++        channel.onSettled()
+       }
+     }
+     const onAbort = (): void => stop(requestError('cancelled', `${tag} ${label} was cancelled`))
+diff --git a/src/main/plugins/workers/plugin-worker-controller.test.ts b/src/main/plugins/workers/plugin-worker-controller.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..339e1a90c12aa29001cf48c669f831e8b9e26682
+--- /dev/null
++++ b/src/main/plugins/workers/plugin-worker-controller.test.ts
+@@ -0,0 +1,175 @@
++import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { PluginContentVerifier } from '../artifacts/plugin-content-integrity'
++import type { ValidDiscoveredPlugin } from '../discovery/plugin-discovery'
++import { testPluginManifest } from '../plugin-service.test-fixture'
++import type { PluginWorkerHandle } from './parent-process/plugin-host-process-types'
++import { PluginWorkerController } from './plugin-worker-controller'
++import { buildPluginWorkerSpawnSpec } from './worker-admission/plugin-worker-spawn-spec'
++
++const roots: string[] = []
++
++function plugin(revision: string): ValidDiscoveredPlugin {
++  const rootDir = mkdtempSync(join(tmpdir(), 'plugin-drain-'))
++  roots.push(rootDir)
++  writeFileSync(join(rootDir, 'worker.js'), '')
++  return {
++    pluginKey: 'samples.demo',
++    rootDir,
++    isDev: true,
++    devRevision: revision,
++    manifest: testPluginManifest({ id: 'demo', main: 'worker.js' }),
++    consentFingerprint: 'consent-fingerprint',
++    contentHash: null
++  }
++}
++
++type FakeWorker = PluginWorkerHandle & { disposed: boolean; finish: () => void }
++
++function worker(busy = false): FakeWorker {
++  const idle = Promise.withResolvers<void>()
++  let inFlight = busy ? 1 : 0
++  const finish = (): void => {
++    inFlight = 0
++    idle.resolve()
++  }
++  if (!busy) {
++    finish()
++  }
++  const handle: FakeWorker = {
++    disposed: false,
++    finish,
++    commands: [],
++    invokeCommand: async () => undefined,
++    deliverEvent: () => undefined,
++    requestFromPanel: async () => undefined,
++    runHook: async () => undefined,
++    notifyDataChanged: () => undefined,
++    lastActivityAt: () => 0,
++    inFlightCount: () => inFlight,
++    whenIdle: () => idle.promise,
++    dispose: async () => {
++      handle.disposed = true
++    },
++    kill: () => undefined,
++    onExit: () => undefined
++  }
++  return handle
++}
++
++/** Starts the first worker as revision 1; one slot, so a replacement cannot wait for the old one's. */
++async function running(...handles: (FakeWorker | 'hangs')[]): Promise<PluginWorkerController> {
++  const workers = new PluginWorkerController({
++    entryPath: '',
++    maxActive: 1,
++    workerFactory: async ({ signal }) => {
++      const next = handles.shift() ?? worker()
++      if (next !== 'hangs') {
++        return next
++      }
++      return new Promise((_resolve, reject) =>
++        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
++      )
++    },
++    contentVerifier: new PluginContentVerifier(),
++    capabilities: () => [],
++    isCurrentApproved: () => true,
++    executeHostCall: vi.fn(),
++    log: () => () => undefined,
++    onStateChanged: () => undefined
++  })
++  await workers.ensure(plugin('1'))
++  return workers
++}
++
++function update(workers: PluginWorkerController, next = plugin('2')): Promise<void> {
++  return workers.reconcile(
++    new Map([[next.pluginKey, buildPluginWorkerSpawnSpec(next, [])]]),
++    () => next
++  )
++}
++
++afterEach(() => {
++  vi.useRealTimers()
++  for (const root of roots.splice(0)) {
++    rmSync(root, { recursive: true, force: true })
++  }
++})
++
++describe('PluginWorkerController.reconcile', () => {
++  it('serves from the new worker at once while the old one finishes what it took', async () => {
++    const [old, fresh] = [worker(true), worker(true)]
++    const workers = await running(old, fresh)
++    const next = plugin('2')
++    await update(workers, next)
++    await expect(workers.ensure(next)).resolves.toBe(fresh)
++    expect(old.disposed).toBe(false)
++    old.finish()
++    await vi.waitFor(() => expect(old.disposed).toBe(true))
++    expect(fresh.disposed).toBe(false)
++    expect(workers.runningHandle(next.pluginKey)).toBe(fresh)
++  })
++
++  it('keeps the accepted work when a request starts the new worker before the refresh does', async () => {
++    const [old, fresh] = [worker(true), worker()]
++    const workers = await running(old, fresh)
++    const next = plugin('2')
++    await expect(workers.ensure(next)).resolves.toBe(fresh)
++    await update(workers, next)
++    expect(old.disposed).toBe(false)
++    expect(fresh.disposed).toBe(false)
++  })
++
++  it('stops an old worker that is still busy after five minutes', async () => {
++    const old = worker(true)
++    const workers = await running(old)
++    vi.useFakeTimers()
++    const updated = update(workers)
++    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1000)
++    await updated
++    expect(old.disposed).toBe(false)
++    await vi.advanceTimersByTimeAsync(1000)
++    expect(old.disposed).toBe(true)
++  })
++
++  it('does not wait for a slow replacement, so a revocation still stops the old worker', async () => {
++    const old = worker(true)
++    const workers = await running(old, 'hangs')
++    await update(workers)
++    await workers.reconcile(new Map())
++    expect(old.disposed).toBe(true)
++  })
++
++  it('keeps the drain when the next update lands while the replacement is starting', async () => {
++    const old = worker(true)
++    const workers = await running(old)
++    await update(workers)
++    await update(workers, plugin('3'))
++    await vi.waitFor(() => expect(workers.runningHandle('samples.demo')).not.toBeNull())
++    expect(old.disposed).toBe(false)
++  })
++
++  it('returns once the replacement can be cancelled', async () => {
++    const workers = await running(worker(true), 'hangs')
++    await update(workers)
++    expect(workers.state('samples.demo').state).toBe('running')
++    await workers.deactivate('samples.demo')
++    expect(workers.state('samples.demo').state).toBe('inactive')
++  })
++
++  it.each([
++    ['its approval is gone', (workers: PluginWorkerController) => workers.reconcile(new Map())],
++    ['it is removed', (workers: PluginWorkerController) => workers.deactivate('samples.demo')],
++    ['Orca quits', (workers: PluginWorkerController) => workers.dispose()]
++  ])('stops the old and the new worker at once when %s', async (_case, stop) => {
++    const [old, fresh] = [worker(true), worker(true)]
++    const workers = await running(old, fresh)
++    const next = plugin('2')
++    await update(workers, next)
++    await workers.ensure(next)
++    await stop(workers)
++    expect([old.disposed, fresh.disposed]).toEqual([true, true])
++  })
++})
+diff --git a/src/main/plugins/workers/plugin-worker-controller.ts b/src/main/plugins/workers/plugin-worker-controller.ts
+index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff1a3a166a 100644
+--- a/src/main/plugins/workers/plugin-worker-controller.ts
++++ b/src/main/plugins/workers/plugin-worker-controller.ts
+@@ -1,9 +1,9 @@
+ import type { PluginCapabilityKind } from '../../../shared/plugins/capabilities/plugin-capabilities'
+-import type { PluginHostCallOutcome } from '../../../shared/plugins/frames/plugin-protocol'
+ import type { ValidDiscoveredPlugin } from '../discovery/plugin-discovery'
+ import { resolveContainedPluginArtifact } from '../artifacts/plugin-contained-artifact'
+ import type { PluginContentVerifier } from '../artifacts/plugin-content-integrity'
+ import { PluginWorkerManager } from './plugin-worker-manager'
++import type { PluginWorkerManagerOptions } from './worker-supervision/plugin-worker-manager-options'
+ import type {
+   PluginWorkerFactory,
+   PluginWorkerSpawnSpec
+@@ -27,12 +27,7 @@ export type PluginWorkerControllerOptions = {
+   isCurrentApproved: (spec: PluginWorkerSpawnSpec) => boolean
+   /** Gates crash restarts: a refresh's temporary pause is not revocation. */
+   isApprovalKept?: (spec: PluginWorkerSpawnSpec) => boolean
+-  executeHostCall: (
+-    pluginKey: string,
+-    method: string,
+-    params: unknown,
+-    signal?: AbortSignal
+-  ) => Promise<PluginHostCallOutcome>
++  executeHostCall: PluginWorkerManagerOptions['executeHostCall']
+   onPanelPost?: (pluginKey: string, post: PluginWorkerPanelPost) => void
+   log: (pluginKey: string) => (level: 'info' | 'warn' | 'error', line: string) => void
+   onStateChanged: (pluginKey: string) => void
+@@ -73,7 +68,10 @@ export class PluginWorkerController {
+     return this.activationErrors.get(pluginKey) ?? null
+   }
+ 
+-  async ensure(plugin: ValidDiscoveredPlugin): Promise<PluginWorkerHandle> {
++  async ensure(
++    plugin: ValidDiscoveredPlugin,
++    onActivating?: () => void
++  ): Promise<PluginWorkerHandle> {
+     if (!plugin.manifest.main) {
+       throw new Error(`plugin ${plugin.pluginKey} has no worker entry`)
+     }
+@@ -91,7 +89,7 @@ export class PluginWorkerController {
+       this.assertCurrentApproved(spec)
+       // Why per spawn and uncached: an integrity check (not a sandbox) that bytes didn't change
+       // between a crash and its restart; an already running worker is reused without hashing.
+-      const handle = await this.manager.ensureActive(spec, {
++      const activation = this.manager.ensureActive(spec, {
+         assertApproved: () => {
+           if (!(this.options.isApprovalKept ?? this.options.isCurrentApproved)(spec)) {
+             throw new Error(`plugin ${spec.pluginKey} changed or is no longer approved`)
+@@ -104,8 +102,10 @@ export class PluginWorkerController {
+             contentHash: spec.reviewedContentHash ?? null
+           })
+       })
++      onActivating?.()
++      const handle = await activation
+       if (!this.options.isCurrentApproved(spec)) {
+-        await this.manager.deactivate(plugin.pluginKey)
++        await this.manager.stopCurrent(plugin.pluginKey)
+         throw new Error(`plugin ${plugin.pluginKey} changed or was disabled during activation`)
+       }
+       const declaredCommands = new Set(
+@@ -115,7 +115,7 @@ export class PluginWorkerController {
+       )
+       const undeclaredCommand = handle.commands.find((command) => !declaredCommands.has(command))
+       if (undeclaredCommand) {
+-        await this.manager.deactivate(plugin.pluginKey)
++        await this.manager.stopCurrent(plugin.pluginKey)
+         throw new Error(
+           `plugin ${plugin.pluginKey} registered undeclared command ${undeclaredCommand}`
+         )
+@@ -139,7 +139,8 @@ export class PluginWorkerController {
+   }
+ 
+   /** Stops workers whose spec changed. With `resolveUpdated`, a worker that was running
+-   *  restarts on its new spec so an update doesn't leave it stopped until the next trigger. */
++   *  restarts on its new spec so an update doesn't leave it stopped until the next trigger;
++   *  the old worker finishes in the background what it already took. */
+   async reconcile(
+     nextSpecs: ReadonlyMap<string, PluginWorkerSpawnSpec>,
+     resolveUpdated?: (pluginKey: string) => ValidDiscoveredPlugin | null
+@@ -148,6 +149,8 @@ export class PluginWorkerController {
+     const running = this.manager.trackedSpecs()
+     const current = new Map([...this.registeredSpecs, ...running])
+     const restarts: ValidDiscoveredPlugin[] = []
++    // Started together: no stop waits for another plugin's worker.
++    const stops = [this.manager.replaced.stop((pluginKey) => !nextSpecs.has(pluginKey))]
+     for (const [pluginKey, spec] of current) {
+       const next = nextSpecs.get(pluginKey)
+       if (next && pluginWorkerSpawnSpecsEqual(spec, next)) {
+@@ -156,17 +159,31 @@ export class PluginWorkerController {
+       this.registeredSpecs.delete(pluginKey)
+       this.activationErrors.delete(pluginKey)
+       this.bumpStopToken(pluginKey)
+-      await this.manager.deactivate(pluginKey)
+       const updated = next && running.has(pluginKey) ? resolveUpdated?.(pluginKey) : null
+       if (updated) {
++        stops.push(this.manager.replace(pluginKey))
+         restarts.push(updated)
++      } else {
++        stops.push(this.manager.deactivate(pluginKey))
+       }
+     }
++    await Promise.all(stops)
+     // Why after every stop and generation-checked: a newer reconcile or dispose owns the workers.
+     if (generation !== this.reconcileGeneration) {
+       return
+     }
+-    await Promise.all(restarts.map((plugin) => this.ensure(plugin).catch(() => undefined)))
++    await Promise.all(restarts.map((plugin) => this.beginRestart(plugin)))
++  }
++
++  /** Resolves once a later stop or update can cancel the start, not once the worker is ready: a
++   *  disable or revocation queued behind a refresh must not wait for a slow one. */
++  private beginRestart(plugin: ValidDiscoveredPlugin): Promise<void> {
++    return new Promise((resolve) => {
++      this.ensure(plugin, resolve).then(
++        () => resolve(),
++        () => resolve()
++      )
++    })
+   }
+ 
+   async deactivate(pluginKey: string): Promise<void> {
+diff --git a/src/main/plugins/workers/plugin-worker-manager.ts b/src/main/plugins/workers/plugin-worker-manager.ts
+index 9fd5ecf07ca9ed11fa11f680144f012702c67abe..a9c7bc380560f21c8ab65a4cc7d8565cbbc1822b 100644
+--- a/src/main/plugins/workers/plugin-worker-manager.ts
++++ b/src/main/plugins/workers/plugin-worker-manager.ts
+@@ -7,17 +7,13 @@ import {
+   type PluginRestartDecision,
+   type PluginRunState
+ } from './worker-supervision/plugin-supervisor'
+-import type {
+-  PluginWorkerHandle,
+-  PluginWorkerHostCallExecutor
+-} from './parent-process/plugin-host-process-types'
+-import type { PluginWorkerPanelPost } from '../../../shared/plugins/workers/plugin-panel-bridge-protocol'
++import type { PluginWorkerHandle } from './parent-process/plugin-host-process-types'
++import type { PluginWorkerManagerOptions } from './worker-supervision/plugin-worker-manager-options'
+ import { errorMessage } from '../../../shared/errors/error-message'
+ import { PluginWorkerSlots } from './worker-supervision/plugin-worker-slot-pool'
+ import {
+   startPluginWorkerAttempt,
+   type PluginWorkerAdmission,
+-  type PluginWorkerFactory,
+   type PluginWorkerSpawnSpec,
+   type StartedPluginWorker
+ } from './worker-supervision/plugin-worker-startup'
+@@ -28,24 +24,9 @@ import {
+   nextPluginWorkerGeneration
+ } from './worker-supervision/plugin-worker-generation-retention'
+ import { finishPluginWorkerActivation } from './worker-supervision/plugin-worker-lifecycle'
++import { PluginWorkerDrains } from './worker-supervision/plugin-worker-drains'
+ import { PluginWorkerIdleClock } from './worker-supervision/plugin-worker-idle-clock'
+ 
+-export type PluginWorkerManagerOptions = {
+-  entryPath: string
+-  maxActive?: number
+-  idleReapMs?: number
+-  workerFactory?: PluginWorkerFactory
+-  executeHostCall: (
+-    pluginKey: string,
+-    method: string,
+-    params: unknown,
+-    signal?: AbortSignal
+-  ) => ReturnType<PluginWorkerHostCallExecutor>
+-  onPanelPost?: (pluginKey: string, post: PluginWorkerPanelPost) => void
+-  log: (pluginKey: string) => (level: 'info' | 'warn' | 'error', line: string) => void
+-  onWorkerStateChange: (pluginKey: string) => void
+-}
+-
+ type ActivationRecord = {
+   spec: PluginWorkerSpawnSpec
+   generation: number
+@@ -60,6 +41,7 @@ export class PluginWorkerManager {
+   private readonly known = new Map<string, PluginWorkerAdmission>()
+   private readonly generations = new Map<string, number>()
+   private readonly stoppingWorkers = new Set<Promise<void>>()
++  readonly replaced = new PluginWorkerDrains()
+   private readonly slots: PluginWorkerSlots
+   private readonly idleClock: PluginWorkerIdleClock
+   private disposed = false
+@@ -113,8 +95,8 @@ export class PluginWorkerManager {
+       if (pluginWorkerSpawnSpecsEqual(activeSpec, spec) && !pending?.controller.signal.aborted) {
+         return existing?.handle ?? pending!.task
+       }
+-      // Refresh may replace a dev manifest mid-activation, and an aborted activation must not be joined; cancel and recheck.
+-      await this.deactivate(spec.pluginKey)
++      // Refresh may replace a dev manifest mid-activation, and an aborted activation must not be joined; replace and recheck.
++      await this.replace(spec.pluginKey)
+       if (this.disposed) {
+         throw new Error('plugin workers are shut down')
+       }
+@@ -160,8 +142,7 @@ export class PluginWorkerManager {
+           slots: this.slots.for(spec, log),
+           entryPath: this.options.entryPath,
+           factory: this.options.workerFactory,
+-          executeHostCall: (method, params, callSignal) =>
+-            this.options.executeHostCall(spec.pluginKey, method, params, callSignal),
++          executeHostCall: (...call) => this.options.executeHostCall(spec, ...call),
+           onPanelPost: (post) => this.options.onPanelPost?.(spec.pluginKey, post),
+           log,
+           assertActive: () => this.throwIfCancelled(spec.pluginKey, generation, signal),
+@@ -231,7 +212,28 @@ export class PluginWorkerManager {
+     return true
+   }
+ 
++  /** Stops every worker of the plugin now, also one an update replaced. */
+   async deactivate(pluginKey: string): Promise<void> {
++    await Promise.all([this.replaced.stop((key) => key === pluginKey), this.stopCurrent(pluginKey)])
++  }
++
++  /** Makes way for another revision: a busy worker finishes in the background what it took. */
++  async replace(pluginKey: string): Promise<void> {
++    const record = this.workers.get(pluginKey)
++    if (!record || record.handle.inFlightCount() === 0) {
++      await this.stopCurrent(pluginKey)
++      return
++    }
++    this.nextGeneration(pluginKey)
++    this.activations.get(pluginKey)?.controller.abort()
++    this.workers.delete(pluginKey)
++    this.supervisor.reset(pluginKey)
++    this.known.delete(pluginKey)
++    this.replaced.start(pluginKey, record)
++  }
++
++  /** Stops the current worker or activation; a replaced worker keeps finishing its work. */
++  async stopCurrent(pluginKey: string): Promise<void> {
+     this.nextGeneration(pluginKey)
+     const activation = this.activations.get(pluginKey)
+     activation?.controller.abort()
+@@ -286,6 +288,7 @@ export class PluginWorkerManager {
+     const stoppingWorkers = [...this.stoppingWorkers]
+     await Promise.all([
+       ...stoppingWorkers,
++      this.replaced.stop(() => true),
+       ...activations.map((activation) => activation.task.catch(() => undefined)),
+       ...workers.map(async (record) => {
+         await record.handle.dispose().catch(() => undefined)
+diff --git a/src/main/plugins/workers/worker-supervision/plugin-worker-drains.ts b/src/main/plugins/workers/worker-supervision/plugin-worker-drains.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..dce20f9baeae42f4eaf2ada7b7f65fe67f05b0e4
+--- /dev/null
++++ b/src/main/plugins/workers/worker-supervision/plugin-worker-drains.ts
+@@ -0,0 +1,39 @@
++import type { StartedPluginWorker } from './plugin-worker-startup'
++
++/** As long as one worker event may run, so only a request that outlives any event is cut off. */
++export const PLUGIN_WORKER_DRAIN_MS = 5 * 60_000
++
++type Drain = { pluginKey: string; end: () => void; stopped: Promise<void> }
++
++/** Workers an update replaced: each finishes the work it already took, then stops. */
++export class PluginWorkerDrains {
++  private readonly drains = new Set<Drain>()
++
++  start(pluginKey: string, worker: StartedPluginWorker): void {
++    // One per plugin, so quick successive updates never pile up processes.
++    void this.stop((key) => key === pluginKey)
++    // The replacement must not wait for this worker's slot.
++    worker.lease.release()
++    let end = (): void => undefined
++    const ended = new Promise<void>((resolve) => (end = resolve))
++    const timer = setTimeout(end, PLUGIN_WORKER_DRAIN_MS)
++    const stopped = Promise.race([worker.handle.whenIdle(), ended])
++      .then(() => {
++        clearTimeout(timer)
++        return worker.handle.dispose()
++      })
++      .catch(() => undefined)
++      .then(() => void this.drains.delete(drain))
++    const drain: Drain = { pluginKey, end, stopped }
++    this.drains.add(drain)
++  }
++
++  /** Stops the matching workers now, whatever they still have in flight. */
++  async stop(matches: (pluginKey: string) => boolean): Promise<void> {
++    const matching = [...this.drains].filter((drain) => matches(drain.pluginKey))
++    for (const drain of matching) {
++      drain.end()
++    }
++    await Promise.all(matching.map((drain) => drain.stopped))
++  }
++}
+diff --git a/src/main/plugins/workers/worker-supervision/plugin-worker-manager-options.ts b/src/main/plugins/workers/worker-supervision/plugin-worker-manager-options.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..84c49c9c607ad1a10738f9e385489fda33af9225
+--- /dev/null
++++ b/src/main/plugins/workers/worker-supervision/plugin-worker-manager-options.ts
+@@ -0,0 +1,18 @@
++import type { PluginWorkerPanelPost } from '../../../../shared/plugins/workers/plugin-panel-bridge-protocol'
++import type { PluginWorkerHostCallExecutor } from '../parent-process/plugin-host-process-types'
++import type { PluginWorkerFactory, PluginWorkerSpawnSpec } from './plugin-worker-startup'
++
++export type PluginWorkerManagerOptions = {
++  entryPath: string
++  maxActive?: number
++  idleReapMs?: number
++  workerFactory?: PluginWorkerFactory
++  /** `worker` is what the calling worker was started as; its plugin may have been updated since. */
++  executeHostCall: (
++    worker: PluginWorkerSpawnSpec,
++    ...call: Parameters<PluginWorkerHostCallExecutor>
++  ) => ReturnType<PluginWorkerHostCallExecutor>
++  onPanelPost?: (pluginKey: string, post: PluginWorkerPanelPost) => void
++  log: (pluginKey: string) => (level: 'info' | 'warn' | 'error', line: string) => void
++  onWorkerStateChange: (pluginKey: string) => void
++}
+-- 
+2.43.0
+

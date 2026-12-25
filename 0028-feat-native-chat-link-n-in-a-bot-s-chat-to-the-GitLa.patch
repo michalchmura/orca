@@ -1,0 +1,273 @@
+From c0db74a935fbe6a241ab6e066639d04fb2e075eb Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Mon, 21 Dec 2026 19:42:06 +0000
+Subject: [PATCH] feat(native-chat): link !n in a bot's chat to the GitLab
+ project its workers use
+
+A bot chats in a folder workspace, which has no repo, so a bare !72 it
+wrote stayed plain text even when every workspace the bot made is a
+checkout of one gitlab.com project. A bot's chat now takes that project:
+the one gitlab.com repo all of the bot's live workspaces (by their
+botOwner stamp) check out, and only while the owner's glab account can
+reach it. There, !72 shows as a merge request pill, without the project
+name. A bare #12 still stays text, since in a bot's chat it names the
+bot's own items; a bot that works on several repos links none.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../links/previews/native-chat-bot-project.ts | 44 +++++++++++++++++++
+ .../native-chat-link-peek-context.tsx         |  8 ++++
+ .../links/references/NativeChatForgePill.tsx  |  6 ++-
+ .../NativeChatReferencePills.fixture.tsx      |  8 ++++
+ .../native-chat-markdown-bare-references.ts   | 24 ++++++++--
+ .../references/bare-forge-references.test.ts  | 12 +++++
+ .../references/bare-forge-references.ts       |  8 +++-
+ 7 files changed, 103 insertions(+), 7 deletions(-)
+ create mode 100644 src/renderer/src/components/native-chat/links/previews/native-chat-bot-project.ts
+
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-bot-project.ts b/src/renderer/src/components/native-chat/links/previews/native-chat-bot-project.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..48c66fe8f5514fc9f04cf2c5e2418c6e2ed5b629
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-bot-project.ts
+@@ -0,0 +1,44 @@
++import { useBots } from '@/lib/bot-catalog'
++import type { AppState } from '@/store/types'
++import { useAppStoreFieldsWhen } from '@/store/use-app-store-keys'
++import { selectWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
++import { botOfHomeWorkspace } from '../../../../../../shared/bots/bot-homes'
++import { gitLabProjectPathOf } from './native-chat-github-repo'
++
++/** The one gitlab.com project the bot's live workspaces check out; null for none or several. */
++export function botGitLabProjectPath(
++  state: Pick<AppState, 'repos' | 'worktreesByRepo'>,
++  botId: string
++): string | null {
++  let found: string | null = null
++  for (const worktrees of Object.values(selectWorktreesByRepo(state))) {
++    for (const worktree of worktrees) {
++      const owner = worktree.botOwner
++      if (owner?.botId !== botId || owner.released || worktree.isArchived) {
++        continue
++      }
++      const path = gitLabProjectPathOf(
++        state.repos.find((repo) => repo.id === worktree.repoId) ?? null
++      )
++      if (!path || (found !== null && found.toLowerCase() !== path.toLowerCase())) {
++        return null
++      }
++      found = path
++    }
++  }
++  return found
++}
++
++/** For a bot's chat, where `!12` goes: the GitLab project its workers check out. */
++export function useBotGitLabProjectPath(folderWorkspaceKey: string | undefined): string | null {
++  const botId = botOfHomeWorkspace(
++    useBots(folderWorkspaceKey !== undefined),
++    folderWorkspaceKey
++  )?.id
++  return useAppStoreFieldsWhen(
++    botId !== undefined,
++    ['repos', 'worktreesByRepo'],
++    (state) => (botId ? botGitLabProjectPath(state, botId) : null),
++    null
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
+index f5b752ea7801b5684fd2dbd89fdbe0c8cd4ed1b8..2fcb663cb90ed10d77b1be06f04394a6769c6fa3 100644
+--- a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
+@@ -8,6 +8,7 @@ import {
+   useNativeChatRepo,
+   type NativeChatGitHubRepo
+ } from './native-chat-github-repo'
++import { useBotGitLabProjectPath } from './native-chat-bot-project'
+ import { nativeChatLinksBareGitHubReferences } from '../../../../../../shared/native-chat/settings/native-chat-appearance-settings'
+ import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+ import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
+@@ -25,6 +26,8 @@ export type NativeChatLinkPeek = {
+   gitlabProjectPath?: string | null
+   /** A chat in a folder, such as a bot's, which has no project for its references. */
+   isFolderChat?: boolean
++  /** In a bot's chat, the gitlab.com project its workspaces check out, for `!12`. */
++  botGitlabProjectPath?: string | null
+   /** Null while web link previews are turned off. */
+   webPreviews: { runtimeEnvironmentId: string | null } | null
+ }
+@@ -53,6 +56,9 @@ export function NativeChatLinkPeekProvider({
+   const githubRepo = useNativeChatGitHubRepo(repo, isVisible)
+   const gitlabProjectPath = gitLabProjectPathOf(repo)
+   const isFolderChat = parseWorkspaceKey(fileLinkContext?.worktreeId ?? '')?.type === 'folder'
++  const botGitlabProjectPath = useBotGitLabProjectPath(
++    isFolderChat ? fileLinkContext?.worktreeId : undefined
++  )
+   const webPreviewsEnabled = useAppStoreKey(
+     'settings',
+     (settings) => settings?.nativeChatLinkPreviews !== false
+@@ -75,6 +81,7 @@ export function NativeChatLinkPeekProvider({
+       githubRoutingAuthorityKey,
+       gitlabProjectPath,
+       isFolderChat,
++      botGitlabProjectPath,
+       webPreviews: webPreviewsEnabled ? { runtimeEnvironmentId } : null
+     }),
+     [
+@@ -82,6 +89,7 @@ export function NativeChatLinkPeekProvider({
+       githubRoutingAuthorityKey,
+       gitlabProjectPath,
+       isFolderChat,
++      botGitlabProjectPath,
+       linksBareReferences,
+       runtimeEnvironmentId,
+       webPreviewsEnabled
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatForgePill.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatForgePill.tsx
+index d341bf6fd6dc388713cb64b9fab472c4b0250ec1..201d9d055a5cf6b2530b8f5b85cad45c68f8f751 100644
+--- a/src/renderer/src/components/native-chat/links/references/NativeChatForgePill.tsx
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatForgePill.tsx
+@@ -113,9 +113,11 @@ function GitHubPill({ href, ...shown }: PillProps): ReactNode {
+ }
+ 
+ function GitLabPill({ link, ...shown }: Omit<PillProps, 'href'> & { link: GitLabLink }): ReactNode {
+-  const { githubRoutingAuthorityKey, gitlabProjectPath } = useContext(NativeChatLinkPeekContext)
++  const { githubRoutingAuthorityKey, gitlabProjectPath, botGitlabProjectPath } =
++    useContext(NativeChatLinkPeekContext)
+   const { host, path } = link.slug
+-  const isOwn = host === 'gitlab.com' && path.toLowerCase() === gitlabProjectPath?.toLowerCase()
++  const ownPath = (gitlabProjectPath ?? botGitlabProjectPath)?.toLowerCase()
++  const isOwn = host === 'gitlab.com' && path.toLowerCase() === ownPath
+   const lookup = useGitLabPeekLookup(githubRoutingAuthorityKey, link)
+   // Any server can use GitLab's paths: only gitlab.com and servers this host's projects use count.
+   if (!lookup && host.toLowerCase() !== 'gitlab.com') {
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+index c9922bcccd189d85947ef06d4f14f5cc51841644..d949fc1b7d32f50d3c48afa4958251bb1cc1b753 100644
+--- a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+@@ -74,6 +74,9 @@ const LAYOUT = `The new demo data (!2) is merged and live, and [the faster check
+ // A bot's folder chat: `owner/repo#12` is a pill only for a project the owner's accounts reach.
+ const FOLDER_CHAT = `The share fix is ready as acme/app#1, after Acme/App#2 and acme/web/shop!2. Someone else's other/lib#5 and a bare #3 stay text.`
+ 
++// A bot whose workers check out acme/web/shop: `!12` goes there, while `#12` names its items.
++const BOT_CHAT = `The Mac checkout for !2 is ready at 6f01d909, and !1 waits for review. Item #5 stays text.`
++
+ function seed(): void {
+   const key = repoSlugCacheKey(GITHUB)
+   if (key) {
+@@ -151,3 +154,8 @@ export const states = reply(STATES)
+ export const layout = reply(LAYOUT)
+ export const narrow = reply(LAYOUT, 320)
+ export const folderChat = reply(FOLDER_CHAT, 760, { ...PEEK, isFolderChat: true })
++export const botChat = reply(BOT_CHAT, 760, {
++  ...PEEK,
++  isFolderChat: true,
++  botGitlabProjectPath: 'acme/web/shop'
++})
+diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
+index ef3c6a17029bca5a573fc4b0e62f9039002e176e..ce1a80859fecef33cca093d3b42749294c55932f 100644
+--- a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
++++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
+@@ -38,10 +38,19 @@ export function useBareForgeReferences(
+   variant: 'compact' | 'document' | undefined,
+   isGrowing: boolean
+ ): CommentMarkdownExtension {
+-  const { gitlabProjectPath = null, isFolderChat = false } = useContext(NativeChatLinkPeekContext)
++  const {
++    gitlabProjectPath = null,
++    isFolderChat = false,
++    botGitlabProjectPath = null
++  } = useContext(NativeChatLinkPeekContext)
+   const isDocument = variant === 'document'
+   const linksBare = useAppStoreKey('settings', nativeChatLinksBareGitHubReferences)
+   const accessible = useAccessibleRepoForges(isDocument && isFolderChat)
++  // Only a project the owner's glab account reaches.
++  const mergeRequestProjectPath =
++    botGitlabProjectPath && accessible.get(botGitlabProjectPath.toLowerCase()) === 'gitlab'
++      ? botGitlabProjectPath
++      : null
+   const mentions = useMemo(
+     () => (isDocument && !isGrowing ? JSON.stringify([...mentionedForgeAddresses(content)]) : '[]'),
+     [content, isDocument, isGrowing]
+@@ -55,7 +64,8 @@ export function useBareForgeReferences(
+     const targets = {
+       mentioned: new Map(linksBare ? entries : []),
+       gitlabProjectPath: linksBare ? gitlabProjectPath : null,
+-      accessible
++      accessible,
++      mergeRequestProjectPath: linksBare ? mergeRequestProjectPath : null
+     }
+     const isCertain =
+       targets.mentioned.size > 0 || targets.gitlabProjectPath !== null || accessible.size > 0
+@@ -71,5 +81,13 @@ export function useBareForgeReferences(
+         ...(isCertain ? [() => (tree: MarkdownNode) => linkBareForgeReferences(tree, targets)] : [])
+       ]
+     }
+-  }, [accessible, extension, gitlabProjectPath, isDocument, linksBare, mentions])
++  }, [
++    accessible,
++    extension,
++    gitlabProjectPath,
++    isDocument,
++    linksBare,
++    mentions,
++    mergeRequestProjectPath
++  ])
+ }
+diff --git a/src/shared/native-chat/references/bare-forge-references.test.ts b/src/shared/native-chat/references/bare-forge-references.test.ts
+index 25e9bc8e0e1a1f8922a264cf6df7ba7424726331..8182dc13471181cbb0f8ce783c708154033fdd7f 100644
+--- a/src/shared/native-chat/references/bare-forge-references.test.ts
++++ b/src/shared/native-chat/references/bare-forge-references.test.ts
+@@ -46,3 +46,15 @@ it("reads numbers as the chat's own GitLab project, whole tokens only", () => {
+   ])
+   expect(linked('wow!4 a#5 ##5 #1.5 #1/2 !0 #5-x &#39;', 'acme/shop')).toEqual([])
+ })
++
++it("sends only !n to a bot's GitLab project, as #n there names its items", () => {
++  const tree = { type: 'root', children: [{ type: 'text', value: 'MR !72 for #145' }] }
++  linkBareForgeReferences(tree, {
++    mentioned: new Map(),
++    gitlabProjectPath: null,
++    mergeRequestProjectPath: 'acme/shop'
++  })
++  expect(tree.children.flatMap((node) => ('url' in node ? [node.url] : []))).toEqual([
++    'https://gitlab.com/acme/shop/-/merge_requests/72'
++  ])
++})
+diff --git a/src/shared/native-chat/references/bare-forge-references.ts b/src/shared/native-chat/references/bare-forge-references.ts
+index 853535a8b518e6b861a93c68deacfa0b0fd65c14..de8160cecfba513dee989ff3423ff6ebe6c72dcd 100644
+--- a/src/shared/native-chat/references/bare-forge-references.ts
++++ b/src/shared/native-chat/references/bare-forge-references.ts
+@@ -18,6 +18,9 @@ export type BareForgeTargets = {
+   gitlabProjectPath: string | null
+   /** In a chat with no project, as a bot's: the forge of each `owner/repo` its owner can reach. */
+   accessible?: ReadonlyMap<string, 'github' | 'gitlab'>
++  /** In a bot's chat, the gitlab.com project its workspaces check out: only `!12` goes there, as `#12`
++   *  there names the bot's items. */
++  mergeRequestProjectPath?: string | null
+ }
+ 
+ /** The github.com and gitlab.com projects the owner's accounts can reach, as `owner/repo`. */
+@@ -107,7 +110,7 @@ function gitLabAddress(path: string, sign: string, number: string): string {
+ 
+ function addressOf(
+   [, path, sign, number]: RegExpMatchArray,
+-  { mentioned, gitlabProjectPath, accessible }: BareForgeTargets
++  { mentioned, gitlabProjectPath, accessible, mergeRequestProjectPath }: BareForgeTargets
+ ): string | null {
+   if (!sign || !number) {
+     return null
+@@ -120,9 +123,10 @@ function addressOf(
+     }
+     return forge === 'github' && sign === '#' ? `https://github.com/${path}/issues/${number}` : null
+   }
++  const projectPath = gitlabProjectPath ?? (sign === '!' ? mergeRequestProjectPath : null)
+   return (
+     mentioned.get(`${sign}${number}`) ??
+-    (gitlabProjectPath ? gitLabAddress(gitlabProjectPath, sign, number) : null)
++    (projectPath ? gitLabAddress(projectPath, sign, number) : null)
+   )
+ }
+ 
+-- 
+2.43.0
+

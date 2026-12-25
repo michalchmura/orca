@@ -1,0 +1,576 @@
+From 70189bc1e9fd9a48098f196c5adb960c6d4cfccf Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 21:36:14 +0000
+Subject: [PATCH] nq: offer to restart for a downloaded nq build, and ask about
+ plugin access
+
+~/.orca-nq/orca-nq downloads a new build in the background and installs it when Orca quits. Orca now
+offers that quit: Restart when safe (chosen after a 10-second countdown; it waits until no agent on
+this Mac is mid-turn), Restart now, or Dismiss until the next build or start. It writes
+~/.orca-nq/relaunch so the updater opens Orca again after the install.
+
+It also shows plugin updates that the updater held back because they ask for more access, on this
+Mac or a paired server, with Approve & update or Not now. Approving writes the answer for the
+updater, which runs the update with the fingerprint it recorded.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/main/updater/nq-update-notice-start.ts    |  21 ++
+ src/main/updater/nq-update-notice.ts          | 214 ++++++++++++++++++
+ .../window/attach-main-window-services.ts     |   2 +
+ src/preload/api-types.ts                      |   2 +
+ src/preload/api/updater/nq-update-bridge.ts   |  13 ++
+ src/preload/index.ts                          |   2 +
+ .../root-surfaces/AppNotificationCards.tsx    |  12 +
+ .../maintenance/nq-update/NqUpdateCard.tsx    | 145 ++++++++++++
+ src/shared/updater/nq-update-notice.ts        |  27 +++
+ 9 files changed, 438 insertions(+)
+ create mode 100644 src/main/updater/nq-update-notice-start.ts
+ create mode 100644 src/main/updater/nq-update-notice.ts
+ create mode 100644 src/preload/api/updater/nq-update-bridge.ts
+ create mode 100644 src/renderer/src/components/maintenance/nq-update/NqUpdateCard.tsx
+ create mode 100644 src/shared/updater/nq-update-notice.ts
+
+diff --git a/src/main/updater/nq-update-notice-start.ts b/src/main/updater/nq-update-notice-start.ts
+new file mode 100644
+index 00000000000..09a7f5a4738
+--- /dev/null
++++ b/src/main/updater/nq-update-notice-start.ts
+@@ -0,0 +1,21 @@
++import { app, type BrowserWindow } from 'electron'
++import type { OrcaRuntimeService } from '../runtime/orca-runtime'
++import { hasWorkingUpdateAgents } from './lifecycle/update-agent-activity'
++import { isNqBuild } from './nq-build'
++
++/** Only nq builds on a Mac have ~/.orca-nq/orca-nq to install what this offers. */
++export function startNqUpdateNoticeForNqBuild(
++  mainWindow: BrowserWindow,
++  runtime: Pick<OrcaRuntimeService, 'getAgentStatusSnapshotFn'>
++): void {
++  if (process.platform !== 'darwin' || !isNqBuild(app.getVersion())) {
++    return
++  }
++  void import('./nq-update-notice')
++    .then(({ startNqUpdateNotice }) =>
++      startNqUpdateNotice(mainWindow, () =>
++        hasWorkingUpdateAgents(runtime.getAgentStatusSnapshotFn?.() ?? [])
++      )
++    )
++    .catch((error: unknown) => console.warn('[nq] update notice failed to start:', error))
++}
+diff --git a/src/main/updater/nq-update-notice.ts b/src/main/updater/nq-update-notice.ts
+new file mode 100644
+index 00000000000..d396191156b
+--- /dev/null
++++ b/src/main/updater/nq-update-notice.ts
+@@ -0,0 +1,214 @@
++import { execFile } from 'node:child_process'
++import { mkdir, readFile, writeFile } from 'node:fs/promises'
++import { homedir } from 'node:os'
++import { join } from 'node:path'
++import { app, ipcMain, type BrowserWindow } from 'electron'
++import type {
++  NqPluginDecision,
++  NqUpdateChoice,
++  NqUpdateNotice
++} from '../../shared/updater/nq-update-notice'
++
++// What ~/.orca-nq/orca-nq (scripts/orca-nq.sh in michalchmura/orca) writes and reads.
++const NQ_HOME = join(homedir(), '.orca-nq')
++const READY = join(NQ_HOME, 'ready.json')
++const DECISIONS = join(NQ_HOME, 'plugin-decisions.json')
++const ANSWERS = join(NQ_HOME, 'plugin-answers')
++const RELAUNCH = join(NQ_HOME, 'relaunch')
++const LAUNCH_AGENT = 'com.michalchmura.orca-nq'
++const POLL_MS = 15_000
++const AGENT_RECHECK_MS = 10_000
++
++type Ready = { version: string; pid: number }
++
++let window: BrowserWindow | null = null
++let ready: Ready | null = null
++let decisions: NqPluginDecision[] = []
++let waiting = false
++let agentsWorking = false
++let restarting = false
++const dismissed = new Set<string>()
++let hasWorkingAgents: () => boolean = () => false
++
++function alive(pid: number): boolean {
++  try {
++    process.kill(pid, 0)
++    return true
++  } catch {
++    return false
++  }
++}
++
++async function readJson(file: string): Promise<unknown> {
++  return JSON.parse(await readFile(file, 'utf8'))
++}
++
++/** The build orca-nq downloaded and installs once Orca quits; only while that run is alive. */
++async function readReady(): Promise<Ready | null> {
++  const value = (await readJson(READY).catch(() => null)) as Partial<Ready> | null
++  if (
++    typeof value?.version !== 'string' ||
++    !/^\d+\.\d+\.\d+\+nq\.\d+$/.test(value.version) ||
++    value.version === app.getVersion() ||
++    typeof value.pid !== 'number' ||
++    !alive(value.pid)
++  ) {
++    return null
++  }
++  return { version: value.version, pid: value.pid }
++}
++
++async function readDecisions(): Promise<NqPluginDecision[]> {
++  const value = await readJson(DECISIONS).catch(() => [])
++  if (!Array.isArray(value)) {
++    return []
++  }
++  return value.flatMap((entry: Partial<NqPluginDecision>) =>
++    typeof entry?.id === 'string' &&
++    /^[\w.-]+$/.test(entry.id) &&
++    typeof entry.name === 'string' &&
++    typeof entry.version === 'string' &&
++    typeof entry.host === 'string'
++      ? [
++          {
++            id: entry.id,
++            name: entry.name,
++            version: entry.version,
++            host: entry.host,
++            adds: Array.isArray(entry.adds)
++              ? entry.adds.filter((add: unknown): add is string => typeof add === 'string')
++              : []
++          }
++        ]
++      : []
++  )
++}
++
++function notice(): NqUpdateNotice {
++  const version = ready && !dismissed.has(ready.version) ? ready.version : null
++  return {
++    app: version ? { version, phase: waiting ? 'waiting' : 'offer', agentsWorking } : null,
++    plugins: decisions.filter((decision) => !dismissed.has(`plugin:${decision.id}`))
++  }
++}
++
++let sent = ''
++function publish(): void {
++  const next = notice()
++  const text = JSON.stringify(next)
++  if (text === sent || !window || window.isDestroyed()) {
++    return
++  }
++  sent = text
++  window.webContents.send('nq-update:changed', next)
++}
++
++async function poll(): Promise<void> {
++  const [nextReady, nextDecisions] = await Promise.all([readReady(), readDecisions()])
++  if (nextReady?.version !== ready?.version) {
++    waiting = false
++  }
++  ready = nextReady
++  decisions = nextDecisions
++  publish()
++}
++
++/** orca-nq waits for Orca to quit, installs the build and opens Orca again because of RELAUNCH. */
++async function restart(): Promise<void> {
++  const current = await readReady()
++  if (!current || restarting) {
++    return
++  }
++  restarting = true
++  await mkdir(NQ_HOME, { recursive: true })
++  await writeFile(RELAUNCH, current.version)
++  // Why: an unsaved file's prompt can cancel the quit; the next choice must work again.
++  setTimeout(() => (restarting = false), 30_000).unref()
++  app.quit()
++}
++
++let agentTimer: ReturnType<typeof setTimeout> | null = null
++function restartWhenSafe(): void {
++  if (agentTimer) {
++    clearTimeout(agentTimer)
++    agentTimer = null
++  }
++  if (!waiting || !ready) {
++    return
++  }
++  agentsWorking = hasWorkingAgents()
++  if (!agentsWorking) {
++    void restart()
++    return
++  }
++  publish()
++  agentTimer = setTimeout(restartWhenSafe, AGENT_RECHECK_MS)
++}
++
++function choose(choice: NqUpdateChoice): void {
++  const version = ready?.version
++  if (!version) {
++    return
++  }
++  if (choice === 'now') {
++    void restart()
++    return
++  }
++  waiting = choice === 'when-safe'
++  if (choice === 'dismiss') {
++    // Why in memory: the next release or the next start asks again.
++    dismissed.add(version)
++  }
++  restartWhenSafe()
++  publish()
++}
++
++async function approvePlugin(id: string): Promise<void> {
++  if (!decisions.some((decision) => decision.id === id)) {
++    return
++  }
++  await mkdir(ANSWERS, { recursive: true })
++  await writeFile(join(ANSWERS, id), 'approve\n')
++  dismissed.add(`plugin:${id}`)
++  publish()
++  // Why: a run that is not waiting for a quit would see the answer only at its next start.
++  if (typeof process.getuid === 'function') {
++    execFile('/bin/launchctl', ['kickstart', `gui/${process.getuid()}/${LAUNCH_AGENT}`], () => {})
++  }
++}
++
++let started = false
++/** Offers a build that ~/.orca-nq/orca-nq downloaded, and the plugin updates waiting for approval. */
++export function startNqUpdateNotice(
++  mainWindow: BrowserWindow,
++  agentsAreWorking: () => boolean
++): void {
++  window = mainWindow
++  hasWorkingAgents = agentsAreWorking
++  sent = ''
++  if (started) {
++    void poll()
++    return
++  }
++  started = true
++  ipcMain.handle('nq-update:get', async () => {
++    await poll()
++    return notice()
++  })
++  ipcMain.handle('nq-update:choose', (_event, choice: NqUpdateChoice) => {
++    if (choice === 'now' || choice === 'when-safe' || choice === 'dismiss') {
++      choose(choice)
++    }
++  })
++  ipcMain.handle('nq-update:approve-plugin', (_event, id: unknown) =>
++    typeof id === 'string' ? approvePlugin(id) : undefined
++  )
++  ipcMain.handle('nq-update:dismiss-plugin', (_event, id: unknown) => {
++    if (typeof id === 'string') {
++      dismissed.add(`plugin:${id}`)
++      publish()
++    }
++  })
++  setInterval(() => void poll().catch(() => undefined), POLL_MS).unref()
++  void poll().catch(() => undefined)
++}
+diff --git a/src/main/window/attach-main-window-services.ts b/src/main/window/attach-main-window-services.ts
+index ee666be8ef9..2dc012ca058 100644
+--- a/src/main/window/attach-main-window-services.ts
++++ b/src/main/window/attach-main-window-services.ts
+@@ -32,6 +32,7 @@ import {
+   requestSystemMediaAccess
+ } from '../browser/site-settings/permissions/browser-media-access'
+ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
++import { startNqUpdateNoticeForNqBuild } from '../updater/nq-update-notice-start'
+ import { hasWorkingUpdateAgents } from '../updater/lifecycle/update-agent-activity'
+ import type { RuntimeWorktreeLifecycleEvent } from '../runtime/workspaces/lifecycle/worktree-lifecycle-event'
+ import type {
+@@ -210,6 +211,7 @@ export async function attachMainWindowServices(
+     hasWorkingAgents: () => hasWorkingUpdateAgents(runtime.getAgentStatusSnapshotFn?.() ?? [])
+   })
+   registerRuntimeWindowLifecycle(mainWindow, runtime)
++  startNqUpdateNoticeForNqBuild(mainWindow, runtime)
+ 
+   installPluginDesktopFrameServices(mainWindow, store)
+   const allowedPermissions = new Set(['media', 'fullscreen', 'pointerLock'])
+diff --git a/src/preload/api-types.ts b/src/preload/api-types.ts
+index 6d94a5b1b16..08b5da1eaab 100644
+--- a/src/preload/api-types.ts
++++ b/src/preload/api-types.ts
+@@ -44,6 +44,7 @@ import type { LinearApi } from './api/work-items/linear-api'
+ import type { MobileApi } from './api/mobile/mobile-api'
+ import type { NativeChatApi } from './api/native-chat/native-chat-api'
+ import type { OnboardingApi, StarNagApi } from './api/onboarding/onboarding-api'
++import type { NqUpdateApi } from '../shared/updater/nq-update-notice'
+ import type { OrcaProfileApi } from './api/profiles/orca-profile-api'
+ import type {
+   ComputerUsePermissionsApi,
+@@ -131,6 +132,7 @@ export type PreloadApi = {
+   linear: LinearApi
+   jira: JiraApi
+   starNag: StarNagApi
++  nqUpdate: NqUpdateApi
+   telemetryTrack: TelemetryApi['telemetryTrack']
+   telemetrySetOptIn: TelemetryApi['telemetrySetOptIn']
+   diagnostics: DiagnosticsApi
+diff --git a/src/preload/api/updater/nq-update-bridge.ts b/src/preload/api/updater/nq-update-bridge.ts
+new file mode 100644
+index 00000000000..502bea9a905
+--- /dev/null
++++ b/src/preload/api/updater/nq-update-bridge.ts
+@@ -0,0 +1,13 @@
++import { ipcRenderer } from 'electron'
++import { subscribeToIpc } from '../subscribe-to-ipc'
++import type { NqUpdateNotice } from '../../../shared/updater/nq-update-notice'
++import type { PreloadApi } from '../../api-types'
++
++export const nqUpdateApi = {
++  get: () => ipcRenderer.invoke('nq-update:get'),
++  choose: (choice) => ipcRenderer.invoke('nq-update:choose', choice),
++  approvePlugin: (id) => ipcRenderer.invoke('nq-update:approve-plugin', id),
++  dismissPlugin: (id) => ipcRenderer.invoke('nq-update:dismiss-plugin', id),
++  onChanged: (callback) =>
++    subscribeToIpc('nq-update:changed', (_event, notice: NqUpdateNotice) => callback(notice))
++} satisfies PreloadApi['nqUpdate']
+diff --git a/src/preload/index.ts b/src/preload/index.ts
+index debd8772b86..b14ee50b648 100644
+--- a/src/preload/index.ts
++++ b/src/preload/index.ts
+@@ -35,6 +35,7 @@ import { bitbucketApi } from './api/hosted-review/bitbucket-bridge'
+ import { linearApi } from './api/work-items/linear-bridge'
+ import { jiraApi } from './api/work-items/jira-bridge'
+ import { starNagApi } from './api/onboarding/star-nag-bridge'
++import { nqUpdateApi } from './api/updater/nq-update-bridge'
+ import { diagnosticsApi } from './api/diagnostics/diagnostics-bridge'
+ import { agentCliAutoUpdateApi, settingsApi } from './api/preferences/settings-bridge'
+ import { agentAwakeApi } from './api/agent-status/agent-awake-bridge'
+@@ -151,6 +152,7 @@ const api = {
+   linear: linearApi,
+   jira: jiraApi,
+   starNag: starNagApi,
++  nqUpdate: nqUpdateApi,
+   telemetryTrack: telemetryTrackApi,
+   telemetrySetOptIn: telemetrySetOptInApi,
+   telemetryAcknowledgeBanner: telemetryAcknowledgeBannerApi,
+diff --git a/src/renderer/src/app-shell/root-surfaces/AppNotificationCards.tsx b/src/renderer/src/app-shell/root-surfaces/AppNotificationCards.tsx
+index dc03d323df9..4744214c0a5 100644
+--- a/src/renderer/src/app-shell/root-surfaces/AppNotificationCards.tsx
++++ b/src/renderer/src/app-shell/root-surfaces/AppNotificationCards.tsx
+@@ -34,6 +34,11 @@ const UpdateCard = lazy(() =>
+     default: module.UpdateCard
+   }))
+ )
++const NqUpdateCard = lazy(() =>
++  import('../../components/maintenance/nq-update/NqUpdateCard').then((module) => ({
++    default: module.NqUpdateCard
++  }))
++)
+ const UnexpectedSignoutCard = lazy(() =>
+   import('../../components/unexpected-signout/UnexpectedSignoutCard').then((module) => ({
+     default: module.UnexpectedSignoutCard
+@@ -144,6 +149,13 @@ export function AppNotificationCards({
+             </OverlayBoundary>
+           </Suspense>
+         ) : null}
++        {mainWindow && window.api?.nqUpdate ? (
++          <Suspense fallback={null}>
++            <OverlayBoundary boundaryId="overlay.nq-update" resetKey={activeView}>
++              <NqUpdateCard />
++            </OverlayBoundary>
++          </Suspense>
++        ) : null}
+         {mainWindow ? (
+           <Suspense fallback={null}>
+             <OverlayBoundary boundaryId="overlay.unexpected-signout" resetKey={activeView}>
+diff --git a/src/renderer/src/components/maintenance/nq-update/NqUpdateCard.tsx b/src/renderer/src/components/maintenance/nq-update/NqUpdateCard.tsx
+new file mode 100644
+index 00000000000..e69d57407c2
+--- /dev/null
++++ b/src/renderer/src/components/maintenance/nq-update/NqUpdateCard.tsx
+@@ -0,0 +1,145 @@
++import { useEffect, useState } from 'react'
++import { RefreshCw, ShieldAlert } from 'lucide-react'
++import type {
++  NqPluginDecision,
++  NqUpdateChoice,
++  NqUpdateNotice
++} from '../../../../../shared/updater/nq-update-notice'
++import { Button } from '../../ui/button'
++import { Card } from '../../ui/card'
++import { NoticeCloseButton } from '../../ui/notice-close-button'
++
++// Fork-only copy: nq builds ship in English, and en.json changes upstream every day.
++const COPY = {
++  ready: (version: string) => `Orca ${version} is ready`,
++  readyDetail: 'Restarting installs it. Your terminals keep running.',
++  waiting: (version: string) => `Orca ${version} installs when agents finish`,
++  waitingDetail: 'Orca restarts by itself once no agent on this Mac is in the middle of a turn.',
++  restarting: 'Restarting…',
++  whenSafe: 'Restart when safe',
++  now: 'Restart now',
++  dismiss: 'Dismiss',
++  plugin: (decision: NqPluginDecision) =>
++    `${decision.name} ${decision.version} asks for more access`,
++  pluginDetail: (decision: NqPluginDecision) =>
++    decision.adds.length > 0
++      ? `On ${decision.host}. It adds: ${decision.adds.join('; ')}.`
++      : `On ${decision.host}.`,
++  approve: 'Approve & update',
++  later: 'Not now'
++}
++
++const COUNTDOWN_SECONDS = 10
++const SHOWN_PLUGINS = 3
++
++const EMPTY: NqUpdateNotice = { app: null, plugins: [] }
++
++function useNqUpdateNotice(): NqUpdateNotice {
++  const [notice, setNotice] = useState<NqUpdateNotice>(EMPTY)
++  useEffect(() => {
++    const api = window.api.nqUpdate
++    if (!api) {
++      return
++    }
++    const unsubscribe = api.onChanged(setNotice)
++    void api.get().then(setNotice, () => undefined)
++    return unsubscribe
++  }, [])
++  return notice
++}
++
++function AppUpdateCard({ app }: { app: NonNullable<NqUpdateNotice['app']> }): React.JSX.Element {
++  const [seconds, setSeconds] = useState(COUNTDOWN_SECONDS)
++  const offer = app.phase === 'offer'
++  const choose = (choice: NqUpdateChoice): void => void window.api.nqUpdate.choose(choice)
++
++  useEffect(() => {
++    if (!offer) {
++      return
++    }
++    setSeconds(COUNTDOWN_SECONDS)
++    const timer = window.setInterval(() => setSeconds((left) => left - 1), 1000)
++    return () => window.clearInterval(timer)
++  }, [offer, app.version])
++
++  useEffect(() => {
++    if (offer && seconds <= 0) {
++      choose('when-safe')
++    }
++  }, [offer, seconds])
++
++  return (
++    <Card size="notice" className="relative" role="complementary" aria-labelledby="nq-update-title">
++      <NoticeCloseButton label={COPY.dismiss} onClick={() => choose('dismiss')} />
++      <div className="flex flex-col gap-2.5 p-3.5">
++        <div className="flex items-center gap-2">
++          <RefreshCw className="size-4 text-muted-foreground" aria-hidden="true" />
++          <h3 id="nq-update-title" className="text-sm font-semibold">
++            {offer ? COPY.ready(app.version) : COPY.waiting(app.version)}
++          </h3>
++        </div>
++        <p className="text-sm text-muted-foreground">
++          {offer ? COPY.readyDetail : app.agentsWorking ? COPY.waitingDetail : COPY.restarting}
++        </p>
++        <div className="mt-0.5 flex gap-2">
++          {offer ? (
++            <Button size="sm" autoFocus onClick={() => choose('when-safe')}>
++              {COPY.whenSafe}
++              <span className="tabular-nums" aria-live="polite">
++                ({Math.max(seconds, 0)})
++              </span>
++            </Button>
++          ) : null}
++          <Button variant="secondary" size="sm" onClick={() => choose('now')}>
++            {COPY.now}
++          </Button>
++        </div>
++      </div>
++    </Card>
++  )
++}
++
++function PluginDecisionCard({ decision }: { decision: NqPluginDecision }): React.JSX.Element {
++  const titleId = `nq-plugin-${decision.id}`
++  return (
++    <Card size="notice" className="relative" role="complementary" aria-labelledby={titleId}>
++      <div className="flex flex-col gap-2.5 p-3.5">
++        <div className="flex items-center gap-2">
++          <ShieldAlert className="size-4 text-muted-foreground" aria-hidden="true" />
++          <h3 id={titleId} className="text-sm font-semibold">
++            {COPY.plugin(decision)}
++          </h3>
++        </div>
++        <p className="text-sm text-muted-foreground">{COPY.pluginDetail(decision)}</p>
++        <div className="mt-0.5 flex gap-2">
++          <Button size="sm" onClick={() => void window.api.nqUpdate.approvePlugin(decision.id)}>
++            {COPY.approve}
++          </Button>
++          <Button
++            variant="secondary"
++            size="sm"
++            onClick={() => void window.api.nqUpdate.dismissPlugin(decision.id)}
++          >
++            {COPY.later}
++          </Button>
++        </div>
++      </div>
++    </Card>
++  )
++}
++
++/** The build and plugin updates that ~/.orca-nq/orca-nq prepared, in nq builds on a Mac. */
++export function NqUpdateCard(): React.JSX.Element | null {
++  const notice = useNqUpdateNotice()
++  if (!notice.app && notice.plugins.length === 0) {
++    return null
++  }
++  return (
++    <div className="flex flex-col gap-3">
++      {notice.app ? <AppUpdateCard app={notice.app} /> : null}
++      {notice.plugins.slice(0, SHOWN_PLUGINS).map((decision) => (
++        <PluginDecisionCard key={decision.id} decision={decision} />
++      ))}
++    </div>
++  )
++}
+diff --git a/src/shared/updater/nq-update-notice.ts b/src/shared/updater/nq-update-notice.ts
+new file mode 100644
+index 00000000000..a2e61193eea
+--- /dev/null
++++ b/src/shared/updater/nq-update-notice.ts
+@@ -0,0 +1,27 @@
++/** Restart when no agent is working, restart now, or not for this build until the next start. */
++export type NqUpdateChoice = 'when-safe' | 'now' | 'dismiss'
++
++/** A plugin update on this computer or a paired server that asks for more access. */
++export type NqPluginDecision = {
++  id: string
++  name: string
++  version: string
++  /** Where it is installed: "This Mac" or the paired server's name. */
++  host: string
++  /** What it asks for beyond the running version. */
++  adds: string[]
++}
++
++export type NqUpdateNotice = {
++  /** A build that ~/.orca-nq/orca-nq downloaded and installs once Orca quits. */
++  app: { version: string; phase: 'offer' | 'waiting'; agentsWorking: boolean } | null
++  plugins: NqPluginDecision[]
++}
++
++export type NqUpdateApi = {
++  get: () => Promise<NqUpdateNotice>
++  choose: (choice: NqUpdateChoice) => Promise<void>
++  approvePlugin: (id: string) => Promise<void>
++  dismissPlugin: (id: string) => Promise<void>
++  onChanged: (callback: (notice: NqUpdateNotice) => void) => () => void
++}
+-- 
+2.43.0
+

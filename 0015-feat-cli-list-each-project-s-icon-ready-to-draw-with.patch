@@ -1,0 +1,440 @@
+From 573da66b6d61c1e950beeae19a2c20573117a4e2 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 15:48:39 +0000
+Subject: [PATCH] feat(cli): list each project's icon ready to draw with orca
+ repo list --icons
+
+Plugins and scripts could read which icon a project has, but not draw it:
+Orca's own drawings were only names, default letters and colors were worked
+out in the window, and pictures could be addresses a page cannot load.
+`orca repo list --icons --json` adds the icon itself. Pictures come from the
+existing sidebarInputs.repoIcons call, so it also works for a paired server
+that is already released.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/site/content/docs/cli/reference.mdx      |  12 ++
+ src/cli/discovery/flag-help-text.ts           |   1 +
+ src/cli/discovery/root-help-text-secondary.ts |   2 +-
+ src/cli/projects/repo-list-icons.test.ts      | 113 ++++++++++++++++++
+ src/cli/projects/repo-list-icons.ts           |  99 +++++++++++++++
+ src/cli/projects/repo.ts                      |   9 +-
+ src/cli/specs/repo.ts                         |   9 +-
+ .../components/repo/repo-lucide-svg.test.ts   |  17 +++
+ .../repository/appearance/repo-lucide-svg.ts  |  52 ++++++++
+ 9 files changed, 309 insertions(+), 5 deletions(-)
+ create mode 100644 src/cli/projects/repo-list-icons.test.ts
+ create mode 100644 src/cli/projects/repo-list-icons.ts
+ create mode 100644 src/renderer/src/components/repo/repo-lucide-svg.test.ts
+ create mode 100644 src/shared/repository/appearance/repo-lucide-svg.ts
+
+diff --git a/docs/site/content/docs/cli/reference.mdx b/docs/site/content/docs/cli/reference.mdx
+index acc64f8f70ac1d318259efbf9d148fd8f941a23d..bab44476a8f893c143162bbbc5c63279f3e7cc3b 100644
+--- a/docs/site/content/docs/cli/reference.mdx
++++ b/docs/site/content/docs/cli/reference.mdx
+@@ -103,6 +103,7 @@ Use `--bind <literal-ip>` to choose the listening interface; `--pairing-address`
+ 
+ ```bash
+ orca repo list --json
++orca repo list --icons --json
+ orca repo add --path /abs/path/to/repo --json
+ orca repo add --path /abs/path/to/folder --kind folder --json
+ orca repo show --repo id:<repoId> --json
+@@ -116,6 +117,17 @@ Set the repo base ref before creating lots of worktrees so new tasks branch from
+ 
+ `repo hide` takes a project out of the sidebar, project pickers and the workspace switcher without stopping anything: its terminals, agents and automations keep running, `repo list` still lists it with `hiddenAt` set, and commands that name it keep working. Hiding applies to one host's copy of a project; add `--host <host>` to pick which copy when it is set up on several. On a paired Orca server the setting lives on that server, so hiding a project there hides it for everyone connected to it. `repo unhide`, or the Hidden projects list at the bottom of the sidebar, shows it again.
+ 
++`repo list --icons --json` adds `icon` to each repo, in a form a page can draw without Orca, also from a paired server with `--environment`:
++
++| `icon.type` | Other fields                                                                  |
++| ----------- | ----------------------------------------------------------------------------- |
++| `image`     | `dataUrl`: an uploaded picture, website icon or GitHub avatar, at most 64 KiB |
++| `emoji`     | `emoji`                                                                       |
++| `drawing`   | `name`, `color` and `svg`, which draws in `currentColor`                      |
++| `letters`   | `text` and `color`; also what a project without a chosen icon shows           |
++
++A `color` of `null` means the text color around the icon. Escape `emoji` and `text`, which users choose. `icon` is missing when the picture cannot be read or is too large, or when the server is too old to send it. Colors that Orca picks by itself are picked among the listed repos, so they can differ from a window that also shows other servers.
++
+ `repo add` defaults to `--kind git`. Use `--kind folder` to open an ordinary directory, including a repo-tool root containing separate Git repositories, as a folder workspace without Git worktrees or source control. With `--environment`, use an absolute path on that Orca server.
+ 
+ ## Session search
+diff --git a/src/cli/discovery/flag-help-text.ts b/src/cli/discovery/flag-help-text.ts
+index df3ab7aad39ae619cbab47d18ba174e8e228ea4a..18a3045e024d4b6bb3a33c5bc51d5bc4e2a2b578 100644
+--- a/src/cli/discovery/flag-help-text.ts
++++ b/src/cli/discovery/flag-help-text.ts
+@@ -45,6 +45,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
+   interrupt: '--interrupt            Send as an interrupt-style input when supported',
+   'keep-open': '--keep-open            Stay open after the worker finishes',
+   'spec-file': '--spec-file <path|->  Read the spec from a file or stdin',
++  icons: '--icons                With --json, add each icon in a form any page can draw',
+   id: '--id <id>             Identifier for a target item or permission',
+   issue: '--issue <number|null>  Linked GitHub issue number',
+   'gitlab-issue':
+diff --git a/src/cli/discovery/root-help-text-secondary.ts b/src/cli/discovery/root-help-text-secondary.ts
+index 9a4d4699edeeda79ce20f9fabaec66fc458db94e..24ec7dc26b61b5cc8e116b13b33b6916be4deba2 100644
+--- a/src/cli/discovery/root-help-text-secondary.ts
++++ b/src/cli/discovery/root-help-text-secondary.ts
+@@ -46,7 +46,7 @@ export const ROOT_HELP_TEXT_SECONDARY = [
+   '  orca project setup-create --project <id> --host <host> [--setup-id <id>] [--path <path>] [--kind git|folder] [--display-name <name>] [--worktree-base-path <path>] [--git-username <name>] [--state ready|not-set-up|setting-up|error|unsupported] [--method imported-existing-folder|cloned|provisioned] [--json]',
+   '  orca project setup-update --setup <setup-id> [--host <host>] [--display-name <name>] [--path <path>] [--worktree-base-path <path>] [--git-username <name>] [--kind git|folder] [--state ready|not-set-up|setting-up|error|unsupported] [--method legacy-repo|imported-existing-folder|cloned|provisioned] [--json]',
+   '  orca project setup-delete --setup <setup-id> [--host <host>] [--force] [--json]',
+-  '  orca repo list [--json]',
++  '  orca repo list [--icons] [--json]',
+   '  orca repo add --path <path> [--kind git|folder] [--json]',
+   '  orca repo show --repo <selector> [--json]',
+   '  orca repo set --repo <selector> [--upstream none] [--external-worktree-visibility show|hide|inherit] [--browser-profile <id>|inherit] [--json]',
+diff --git a/src/cli/projects/repo-list-icons.test.ts b/src/cli/projects/repo-list-icons.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f662c680faaeb13b5978047d84c92f7989bc8b67
+--- /dev/null
++++ b/src/cli/projects/repo-list-icons.test.ts
+@@ -0,0 +1,113 @@
++import { expect, it } from 'vitest'
++import type { HandlerContext } from '../dispatch/dispatch'
++import { withRepoListIcons } from './repo-list-icons'
++
++const PNG =
++  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
++const AVATAR = {
++  type: 'image',
++  src: 'https://git.internal.example/acme.png?size=64',
++  source: 'github'
++}
++
++const row = (id: string, repoIcon?: unknown, badgeColor = '#737373') => ({
++  id,
++  path: `/home/someone/${id}`,
++  displayName: id,
++  addedAt: 1,
++  badgeColor,
++  repoIcon
++})
++
++async function iconsOf(
++  repos: object[],
++  repoIconIds: Record<string, string> | undefined,
++  read: (ids: string[]) => Promise<{ id: string; dataUrl: string | null }[]>
++) {
++  const client = {
++    call: async (_method: string, { ids }: { ids: string[] }) => ({
++      result: { icons: await read(ids) }
++    })
++  }
++  const { repos: rows } = await withRepoListIcons(
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only `call` is read.
++    client as unknown as HandlerContext['client'],
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: rows as a host sends them.
++    { repos, repoIconIds } as unknown as Parameters<typeof withRepoListIcons>[1]
++  )
++  return rows.map((repo) => repo.icon)
++}
++
++const unsupported = () => Promise.reject(new Error('method_not_found'))
++
++it('gives every kind in a form that needs no Orca code and no address', async () => {
++  const icons = await iconsOf(
++    [
++      row('avatar', AVATAR),
++      row('emoji', { type: 'emoji', emoji: '🚀' }),
++      row('drawn', { type: 'lucide', name: 'Gauge' }, '#8B5CF6'),
++      row('neutral', { type: 'lucide', name: '~' }),
++      row('chosen', { type: 'letters', text: 'QX' }, '#14b8a6'),
++      row('med-tracker')
++    ],
++    { 'local|avatar': 'a' },
++    async (ids) => ids.map((id) => ({ id, dataUrl: PNG }))
++  )
++  expect(icons).toEqual([
++    { type: 'image', dataUrl: PNG },
++    { type: 'emoji', emoji: '🚀' },
++    {
++      type: 'drawing',
++      name: 'Gauge',
++      color: '#8b5cf6',
++      svg: expect.stringMatching(/^<svg .*<\/svg>$/)
++    },
++    undefined,
++    { type: 'letters', text: 'QX', color: '#14b8a6' },
++    { type: 'letters', text: 'MT', color: expect.stringMatching(/^#[0-9a-f]{6}$/) }
++  ])
++  expect(JSON.stringify(icons)).not.toMatch(/internal\.example|\/home\//)
++})
++
++it('leaves out only the pictures an older host cannot send', async () => {
++  const repos = [
++    row('avatar', AVATAR),
++    row('upload', { type: 'image', src: PNG, source: 'upload' }),
++    row('emoji', { type: 'emoji', emoji: '🚀' }),
++    row('newer', { type: 'hologram' })
++  ]
++  const expected = [
++    undefined,
++    { type: 'image', dataUrl: PNG },
++    { type: 'emoji', emoji: '🚀' },
++    undefined
++  ]
++  expect(await iconsOf(repos, { 'local|avatar': 'a' }, unsupported)).toEqual(expected)
++  expect(await iconsOf(repos, undefined, unsupported)).toEqual(expected)
++})
++
++it('refuses what is not a bounded raster picture', async () => {
++  const tooLarge = `data:image/png;base64,${'A'.repeat(64 * 1024)}`
++  for (const dataUrl of [
++    'https://git.internal.example/acme.png',
++    'data:image/svg+xml;base64,PHN2Zy8+',
++    'data:image/png;base64,AAAA" onerror="x',
++    tooLarge
++  ]) {
++    expect(
++      await iconsOf([row('avatar', AVATAR)], { 'local|avatar': 'a' }, async () => [
++        { id: 'a', dataUrl }
++      ])
++    ).toEqual([undefined])
++  }
++})
++
++it('reads more pictures than one request may ask for', async () => {
++  const repos = Array.from({ length: 40 }, (_, index) => row(`r${index}`, AVATAR))
++  const ids = Object.fromEntries(repos.map(({ id }) => [`local|${id}`, `icon-${id}`]))
++  const icons = await iconsOf(repos, ids, async (asked) => {
++    expect(asked.length).toBeLessThanOrEqual(16)
++    return asked.map((id) => ({ id, dataUrl: PNG }))
++  })
++  expect(icons).toEqual(repos.map(() => ({ type: 'image', dataUrl: PNG })))
++})
+diff --git a/src/cli/projects/repo-list-icons.ts b/src/cli/projects/repo-list-icons.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b05c90122e48efce16722002a65bdc3292c7bb4
+--- /dev/null
++++ b/src/cli/projects/repo-list-icons.ts
+@@ -0,0 +1,99 @@
++import { readRasterImageDataUri } from '../../shared/file-preview/image-data-uri'
++import { DEFAULT_REPO_BADGE_COLOR } from '../../shared/repository/appearance/repo-badge-color'
++import { sanitizeRepoIcon } from '../../shared/repository/appearance/repo-icon'
++import { repoLucideSvg } from '../../shared/repository/appearance/repo-lucide-svg'
++import {
++  repoMarkKey,
++  resolveRepoMarkAppearances,
++  type RepoMarkAppearance
++} from '../../shared/repository/appearance/repo-mark-appearance'
++import type { Repo } from '../../shared/repository/repo-types'
++import {
++  MAX_REPO_ICON_IDS_PER_READ,
++  repoIconFeedKey,
++  type RepoIconDataUrlsReply
++} from '../../shared/sidebar-list/catalog/repo-icon-data-urls-contract'
++import type { RuntimeRepoList } from '../../shared/worktree/catalog/runtime-worktree-contracts'
++import type { HandlerContext } from '../dispatch/dispatch'
++
++/** What a page needs to draw a project's icon by itself. A null color is the page's text color. */
++export type RepoListIcon =
++  | { type: 'image'; dataUrl: string }
++  | { type: 'emoji'; emoji: string }
++  | { type: 'drawing'; name: string; color: string | null; svg: string }
++  | { type: 'letters'; text: string; color: string | null }
++
++type RepoListReply = RuntimeRepoList & { repoIconIds?: Record<string, string> }
++
++const MAX_ICON_DATA_URL_LENGTH = 64 * 1024
++
++function boundedDataUrl(src: string | null | undefined): string | null {
++  if (!src || src.length > MAX_ICON_DATA_URL_LENGTH) {
++    return null
++  }
++  const image = readRasterImageDataUri(src)
++  return image && /^[A-Za-z0-9+/]+={0,2}$/.test(image.base64)
++    ? `data:${image.mimeType};base64,${image.base64}`
++    : null
++}
++
++/** Small pictures by icon id. A host too old for them, or a failed read, leaves pictures out. */
++async function readDataUrls(
++  client: HandlerContext['client'],
++  ids: readonly string[]
++): Promise<Map<string, string | null>> {
++  const batches: string[][] = []
++  for (let start = 0; start < ids.length; start += MAX_REPO_ICON_IDS_PER_READ) {
++    batches.push(ids.slice(start, start + MAX_REPO_ICON_IDS_PER_READ))
++  }
++  const replies = await Promise.all(
++    batches.map((batch) =>
++      client.call<RepoIconDataUrlsReply>('sidebarInputs.repoIcons', { ids: batch }).then(
++        ({ result }) => result.icons,
++        () => []
++      )
++    )
++  )
++  return new Map(replies.flat().map(({ id, dataUrl }) => [id, dataUrl]))
++}
++
++function listIcon(
++  { icon, color }: RepoMarkAppearance,
++  smallPicture: string | null | undefined
++): RepoListIcon | null {
++  const tint = color === DEFAULT_REPO_BADGE_COLOR ? null : color
++  if (icon.type === 'image') {
++    // A headless host cannot shrink pictures, so one it finds too big may still fit here.
++    const dataUrl = boundedDataUrl(smallPicture) ?? boundedDataUrl(icon.src)
++    return dataUrl ? { type: 'image', dataUrl } : null
++  }
++  if (icon.type === 'emoji') {
++    return { type: 'emoji', emoji: icon.emoji }
++  }
++  if (icon.type === 'letters') {
++    return { type: 'letters', text: icon.text, color: tint }
++  }
++  const { name, svg } = repoLucideSvg(icon.name)
++  return { type: 'drawing', name, color: tint, svg }
++}
++
++/** Adds `icon` to each row, the mark Orca's sidebar draws; a row whose icon can't be read has none. */
++export async function withRepoListIcons(
++  client: HandlerContext['client'],
++  list: RepoListReply
++): Promise<Omit<RepoListReply, 'repos'> & { repos: (Repo & { icon?: RepoListIcon })[] }> {
++  const iconIds = list.repoIconIds ?? {}
++  const pictures = await readDataUrls(client, [...new Set(Object.values(iconIds))])
++  const rows = list.repos.map((repo) => ({ ...repo, repoIcon: sanitizeRepoIcon(repo.repoIcon) }))
++  const marks = resolveRepoMarkAppearances(rows)
++  return {
++    ...list,
++    repos: list.repos.map((repo, index) => {
++      // A newer host can send a kind this CLI can't draw; default letters would be the wrong icon.
++      const unknownKind = repo.repoIcon && !rows[index].repoIcon
++      const mark = unknownKind ? undefined : marks.get(repoMarkKey(repo))
++      const icon = mark && listIcon(mark, pictures.get(iconIds[repoIconFeedKey(repo)]))
++      return icon ? { ...repo, icon } : repo
++    })
++  }
++}
+diff --git a/src/cli/projects/repo.ts b/src/cli/projects/repo.ts
+index b9261e4d3f3cf0f964859ec1770d48b5b943cb97..eb6312059d42fc8fbb2414a50f2658d3161081bb 100644
+--- a/src/cli/projects/repo.ts
++++ b/src/cli/projects/repo.ts
+@@ -13,6 +13,7 @@ import {
+   getOptionalStringFlagAllowingEmpty,
+   getRequiredStringFlag
+ } from '../arguments/flags'
++import { withRepoListIcons } from './repo-list-icons'
+ import { resolveRepoPathArgument } from './repo-path-arguments'
+ import { RuntimeClientError } from '../runtime/connection/types'
+ import { attachCliErrorData } from '../workspaces/worktree-setup-decision-recovery'
+@@ -52,8 +53,12 @@ async function setRepoHidden(
+ }
+ 
+ export const REPO_HANDLERS: Record<string, CommandHandler> = {
+-  'repo list': async ({ client, json }) => {
+-    const result = await client.call<RuntimeRepoList>('repo.list')
++  'repo list': async ({ flags, client, json }) => {
++    const listed = await client.call<RuntimeRepoList>('repo.list')
++    const result =
++      json && flags.has('icons')
++        ? { ...listed, result: await withRepoListIcons(client, listed.result) }
++        : listed
+     printResult(result, json, formatRepoList)
+   },
+   'repo add': async ({ flags, client, cwd, json }) => {
+diff --git a/src/cli/specs/repo.ts b/src/cli/specs/repo.ts
+index 3a6705be6d10544b283aa7a18ac5e8f3c758a458..ce7c35d6650b9dd74090186e8245b5569753b1c5 100644
+--- a/src/cli/specs/repo.ts
++++ b/src/cli/specs/repo.ts
+@@ -6,8 +6,13 @@ export const REPO_COMMAND_SPECS: CommandSpec[] = [
+     path: ['repo', 'list'],
+     summary: 'List repos registered in Orca',
+     rootHelp: { section: 'Repos' },
+-    usage: 'orca repo list [--json]',
+-    allowedFlags: [...GLOBAL_FLAGS]
++    usage: 'orca repo list [--icons] [--json]',
++    allowedFlags: [...GLOBAL_FLAGS, 'icons'],
++    notes: [
++      '--icons with --json adds `icon` to each repo, ready to draw: image (a data URL of at most 64 KiB), emoji, drawing (an SVG in currentColor, with its color) or letters (with their color). A null color is the text color around it.',
++      'A repo has no `icon` when its picture cannot be read, is too large, or its server is too old to send it.'
++    ],
++    examples: ['orca repo list --icons --json']
+   },
+   {
+     path: ['repo', 'add'],
+diff --git a/src/renderer/src/components/repo/repo-lucide-svg.test.ts b/src/renderer/src/components/repo/repo-lucide-svg.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..715feb69c657594f74fce662c185f1581ed9cb68
+--- /dev/null
++++ b/src/renderer/src/components/repo/repo-lucide-svg.test.ts
+@@ -0,0 +1,17 @@
++import { House } from 'lucide-react'
++import { createElement } from 'react'
++import { renderToStaticMarkup } from 'react-dom/server'
++import { expect, it } from 'vitest'
++import { repoLucideSvg } from '../../../../shared/repository/appearance/repo-lucide-svg'
++import { getRepoLucideIconOptions } from './repo-icon'
++
++it('draws every icon of the picker as lucide-react does', () => {
++  const drawings = [...getRepoLucideIconOptions(), { name: 'House', icon: House }]
++  expect(drawings).toHaveLength(21)
++  for (const { name, icon } of drawings) {
++    const rendered = renderToStaticMarkup(createElement(icon))
++      .replace(/ (?:class|aria-hidden)="[^"]*"/g, '')
++      .replace(/><\/(?:path|rect|circle|line|polyline|ellipse)>/g, '/>')
++    expect(repoLucideSvg(name)).toEqual({ name, svg: rendered })
++  }
++})
+diff --git a/src/shared/repository/appearance/repo-lucide-svg.ts b/src/shared/repository/appearance/repo-lucide-svg.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..01ab3f4b7cc9c9f90454291bccda453a16de360e
+--- /dev/null
++++ b/src/shared/repository/appearance/repo-lucide-svg.ts
+@@ -0,0 +1,52 @@
++/** The bodies of Orca's project drawings, from lucide-react (ISC), for readers without React. */
++const DRAWINGS = {
++  Folder:
++    '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
++  Code2: '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
++  SquareTerminal:
++    '<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>',
++  Bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
++  Package:
++    '<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/>',
++  Database:
++    '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
++  Globe:
++    '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
++  Server:
++    '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
++  Cpu: '<path d="M12 20v2"/><path d="M12 2v2"/><path d="M17 20v2"/><path d="M17 2v2"/><path d="M2 12h2"/><path d="M2 17h2"/><path d="M2 7h2"/><path d="M20 12h2"/><path d="M20 17h2"/><path d="M20 7h2"/><path d="M7 20v2"/><path d="M7 2v2"/><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
++  Layers:
++    '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>',
++  Braces:
++    '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>',
++  Rocket:
++    '<path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09"/><path d="M9 12a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.4 22.4 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 .05 5 .05"/>',
++  Wrench:
++    '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>',
++  Briefcase:
++    '<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>',
++  Building2:
++    '<path d="M10 12h4"/><path d="M10 8h4"/><path d="M14 21v-3a2 2 0 0 0-4 0v3"/><path d="M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2"/><path d="M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/>',
++  Palette:
++    '<path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>',
++  Gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
++  Sparkles:
++    '<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/>',
++  Shapes:
++    '<path d="M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/>',
++  Box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
++  House:
++    '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
++}
++
++export type RepoDrawing = { name: string; svg: string }
++
++/** Draws in `currentColor`. A name Orca has no drawing for is a Folder, as in the sidebar. */
++export function repoLucideSvg(icon: string): RepoDrawing {
++  const known = Object.entries(DRAWINGS).find(([name]) => name === icon)
++  const [name, body] = known ?? ['Folder', DRAWINGS.Folder]
++  return {
++    name,
++    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`
++  }
++}
+-- 
+2.43.0
+
