@@ -1,0 +1,449 @@
+From bdb95faf0b127d8664d0033d67272f9ee8b01da1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Tue, 22 Dec 2026 03:38:06 +0000
+Subject: [PATCH] fix(updates): order servers by their nq build in the version
+ skew checks
+
+Settings > Updates showed a server on 1.4.316+nq.21 as "Up to date" next to
+an app on 1.4.316+nq.24, because semver ignores build metadata. The skew
+checks now order the fork's +nq.N within one release. compareAppVersions is
+unchanged, so official updates and plugin engine checks still ignore it.
+
+A server behind only by nq builds reads "Older than this app". An update is
+offered only over SSH, where this app installs its own build: a server's own
+updater can only fetch official releases.
+
+The same order guards SSH and WSL hosts: an app on nq.24 no longer replaces a
+host's nq.25 on connect or Update, as Orca already refuses for a newer
+release. Force still does it, and the refusal says so.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../orcad-host-version-admission.ts           |   4 +-
+ .../orcad-managed-update-decision.test.ts     |  59 +++++++
+ .../orcad-managed-update-decision.ts          |   2 +-
+ .../managed-server-update-check.ts            |  16 +-
+ .../src/ssh/ssh-host-server-update-copy.ts    |   3 +-
+ .../remote-server-update-coordinator.ts       |  10 +-
+ .../remote-server-version-skew.test.ts        | 151 ++++++++++++++++++
+ .../remote-server-version-skew.ts             |  36 ++++-
+ 8 files changed, 267 insertions(+), 14 deletions(-)
+ create mode 100644 src/main/managed-server/lifecycle/orcad-managed-update-decision.test.ts
+ create mode 100644 src/shared/remote-runtime/host-updates/remote-server-version-skew.test.ts
+
+diff --git a/src/main/managed-server/activation/orcad-host-version-admission.ts b/src/main/managed-server/activation/orcad-host-version-admission.ts
+index 39644d5a4dcabd51a7c9484c9ff82a56223e7a42..f3610b0d075fb78abe5ad2eea9e081baa6a8bf1b 100644
+--- a/src/main/managed-server/activation/orcad-host-version-admission.ts
++++ b/src/main/managed-server/activation/orcad-host-version-admission.ts
+@@ -1,5 +1,5 @@
+ /** Reject activation over state a newer host build may already have migrated. */
+-import { compareAppVersions } from '../../../shared/app-lifecycle/identity/app-version'
++import { compareServerSkew } from '../../../shared/remote-runtime/host-updates/remote-server-version-skew'
+ import type { OrcadActivationRecord } from './orcad-activation-record'
+ 
+ export type OrcadHostVersionRefusal = 'host-newer'
+@@ -17,5 +17,5 @@ export function refuseOrcadHostDowngrade(
+   if (!record.activeAppVersion) {
+     return null
+   }
+-  return compareAppVersions(record.activeAppVersion, appVersion) > 0 ? 'host-newer' : null
++  return compareServerSkew(record.activeAppVersion, appVersion) > 0 ? 'host-newer' : null
+ }
+diff --git a/src/main/managed-server/lifecycle/orcad-managed-update-decision.test.ts b/src/main/managed-server/lifecycle/orcad-managed-update-decision.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..09cda815e7cc20d47fddde75f5209dce35c31b55
+--- /dev/null
++++ b/src/main/managed-server/lifecycle/orcad-managed-update-decision.test.ts
+@@ -0,0 +1,59 @@
++import { expect, it } from 'vitest'
++import { emptyOrcadActivationRecord } from '../activation/orcad-activation-record'
++import {
++  admitOrcadRecordForIntent,
++  availableManagedOrcadUpdate,
++  planManagedOrcadAutoUpdate,
++  planOrcadUpdateForIntent
++} from './orcad-managed-update-decision'
++
++const update = { action: 'update' }
++const refused = { action: 'skip', reason: 'host-newer' }
++
++const connect = (host: string, app: string) => ({
++  record: { ...emptyOrcadActivationRecord(), active: 'host-build', activeAppVersion: host },
++  candidateVersion: 'app-build',
++  appVersion: app,
++  failedBefore: false
++})
++
++it.each([
++  ['an older nq build', '1.4.316+nq.25', '1.4.316+nq.24', refused],
++  ['a lower nq number with fewer digits', '1.4.316+nq.10', '1.4.316+nq.9', refused],
++  ['the official version of a fork host', '1.4.316+nq.1', '1.4.316', refused],
++  ['an older release with a higher nq number', '1.4.317+nq.1', '1.4.316+nq.30', refused],
++  ['an older official version', '1.4.317', '1.4.316', refused],
++  ['a newer nq build', '1.4.316+nq.24', '1.4.316+nq.25', update],
++  ['a newer release with a lower nq number', '1.4.316+nq.30', '1.4.317+nq.1', update],
++  ['a fork build of the official host version', '1.4.316', '1.4.316+nq.1', update],
++  ['the same nq build', '1.4.316+nq.24', '1.4.316+nq.24', update],
++  ['the same official version', '1.4.316', '1.4.316', update],
++  ['a newer official version', '1.4.316', '1.4.317', update]
++])('connecting from %s: host %s, app %s', (_name, host, app, expected) => {
++  const input = connect(host, app)
++  expect(planManagedOrcadAutoUpdate(input)).toEqual(expected)
++  expect(planOrcadUpdateForIntent('update', input)).toEqual(expected)
++  expect(planOrcadUpdateForIntent('force', input)).toEqual(update)
++  expect(availableManagedOrcadUpdate({ ...input, deferredCandidateVersion: null })).toBe(
++    expected === update ? 'app-build' : null
++  )
++})
++
++it('refuses an older nq build on a stopped host too, except its own stopped build', () => {
++  const stopped = { ...connect('1.4.316+nq.25', '1.4.316+nq.24') }
++  const record = { ...stopped.record, active: null, previous: 'host-build' }
++  expect(planManagedOrcadAutoUpdate({ ...stopped, record })).toEqual(refused)
++  expect(
++    planManagedOrcadAutoUpdate({ ...stopped, record: { ...record, previous: 'app-build' } })
++  ).toEqual(update)
++})
++
++it('names both ways past the refusal under the host fence, and Force passes it', () => {
++  const { record, candidateVersion, appVersion } = connect('1.4.316+nq.25', '1.4.316+nq.24')
++  for (const intent of ['connect', 'update'] as const) {
++    const refusal = admitOrcadRecordForIntent(intent, appVersion)(record, candidateVersion)
++    expect(refusal).toContain('1.4.316+nq.25')
++    expect(refusal).toMatch(/Update this Orca, or use Force/)
++  }
++  expect(admitOrcadRecordForIntent('force', appVersion)(record, candidateVersion)).toBeNull()
++})
+diff --git a/src/main/managed-server/lifecycle/orcad-managed-update-decision.ts b/src/main/managed-server/lifecycle/orcad-managed-update-decision.ts
+index 9a3736380ecd2de702b154ea679db7b6716f6a39..1cdc8005ff51e9c542fb56f4f65dd0bf5ad09a9d 100644
+--- a/src/main/managed-server/lifecycle/orcad-managed-update-decision.ts
++++ b/src/main/managed-server/lifecycle/orcad-managed-update-decision.ts
+@@ -116,7 +116,7 @@ export function orcadUpdateSkipRefusal(
+     ? `This host's server rolled back from ${candidateVersion}, so a connect does not activate ` +
+         'it again; choose Update or Force to retry it.'
+     : `Orca ${record.activeAppVersion} last ran this host's server, newer than this ` +
+-        `Orca (${appVersion}). Update Orca to start it.`
++        `Orca (${appVersion}). Update this Orca, or use Force to put its older server on the host.`
+ }
+ 
+ /** Content hashes cannot order updates: compare Orca versions, or for legacy hosts offer only this desktop's previously deferred build. */
+diff --git a/src/main/ssh/host-server/managed-server-update-check.ts b/src/main/ssh/host-server/managed-server-update-check.ts
+index eb0bb9d92aa130abe4c101e541da25f894f9c39e..e87de48f1cce9e99269af8a57263205a07dfbd35 100644
+--- a/src/main/ssh/host-server/managed-server-update-check.ts
++++ b/src/main/ssh/host-server/managed-server-update-check.ts
+@@ -80,17 +80,27 @@ export async function checkManagedServerUpdate(
+         recorded: false
+       }
+     case 'skipped':
+-      return skipped(result.reason, deps.recordedUpdateFailure(target))
++      return skipped(result.reason, deps.recordedUpdateFailure(target), environmentId)
+   }
+ }
+ 
+ function skipped(
+   reason: Extract<ManagedOrcadAutoUpdateOutcome, { outcome: 'skipped' }>['reason'],
+-  failure: string | null
++  failure: string | null,
++  environmentId: string
+ ): HostServerUpdateOnConnect {
+   switch (reason) {
+     case 'host-newer':
+-      return { note: { state: 'host-newer' }, reason: 'update_host_newer', recorded: false }
++      return {
++        note: {
++          state: 'host-newer',
++          detail:
++            'Update this app to match the server. To put this app’s older server on the host ' +
++            `anyway, run: orca environment update --environment ${environmentId} --force`
++        },
++        reason: 'update_host_newer',
++        recorded: false
++      }
+     // Re-offering a just-rolled-back build would make the host flap.
+     case 'rolled-back':
+       return { note: { state: 'rolled-back' }, reason: 'update_rolled_back', recorded: false }
+diff --git a/src/renderer/src/ssh/ssh-host-server-update-copy.ts b/src/renderer/src/ssh/ssh-host-server-update-copy.ts
+index 9629e0f55751cc6ed0ca476ee2a9aaded759a8cb..83aa70ef9b75f3eae5bfcfbed14608a26a513b71 100644
+--- a/src/renderer/src/ssh/ssh-host-server-update-copy.ts
++++ b/src/renderer/src/ssh/ssh-host-server-update-copy.ts
+@@ -14,7 +14,8 @@ export function managedUpdateLine(
+         text: t(
+           'auto.components.settings.sshHostServer.hostNewer',
+           'Runs a newer version of Orca’s server than this app; it keeps that version.'
+-        )
++        ),
++        ...withDetail(update.detail)
+       }
+     case 'deferred':
+       return {
+diff --git a/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts b/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
+index 6c38f2c78affa373de13560dadbf43c7cf06bb5c..20d216f25ae2d0d222dc3cc48df538fa4500c75b 100644
+--- a/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
++++ b/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
+@@ -24,6 +24,7 @@ import {
+ } from './remote-server-update-stages'
+ import {
+   getRemoteServerNewerThanClientVersion,
++  isRemoteServerOlderForkBuild,
+   isRemoteServerOlderThanClientVersion,
+   restingRemoteServerVersion
+ } from './remote-server-version-skew'
+@@ -71,6 +72,8 @@ export async function inspectRemoteServerUpdate(
+   const versionComparable =
+     currentVersion !== null && isValidAppVersion(currentVersion) && isValidAppVersion(clientVersion)
+   const outdated = isRemoteServerOlderThanClientVersion(currentVersion, clientVersion)
++  // Only SSH can install this app's own fork build; any other updater leaves the server at rest.
++  const olderForkBuild = isRemoteServerOlderForkBuild(currentVersion, clientVersion)
+   // A newer server is not heading to this app's version; offering it would read as a downgrade.
+   const comparedTarget =
+     getRemoteServerNewerThanClientVersion({ currentVersion, clientVersion }) === null
+@@ -97,7 +100,7 @@ export async function inspectRemoteServerUpdate(
+     const managed = managedOverSshTransport(base, transport)
+     return (
+       (managed &&
+-        unmanaged.phase === 'manual' &&
++        (unmanaged.phase === 'manual' || olderForkBuild) &&
+         (await inspectManagedRemoteServerUpdate(unmanaged, managed))) ||
+       unmanaged
+     )
+@@ -152,7 +155,10 @@ export async function inspectRemoteServerUpdate(
+     return { ...base, ...statusFields, phase: 'current', targetVersion: comparedTarget }
+   }
+   // The host's updater refuses targets with no server build; SSH deploys the bundled build instead.
+-  if (!managedOverSshTransport(base, transport) && !publishesServerBuild(clientVersion)) {
++  if (
++    !managedOverSshTransport(base, transport) &&
++    (olderForkBuild || !publishesServerBuild(clientVersion))
++  ) {
+     return versionComparable
+       ? { ...base, ...statusFields, phase: 'current', targetVersion: currentVersion }
+       : { ...base, ...statusFields, phase: 'manual', targetVersion: null }
+diff --git a/src/shared/remote-runtime/host-updates/remote-server-version-skew.test.ts b/src/shared/remote-runtime/host-updates/remote-server-version-skew.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea93f63a429c11a9b8dfdaa752a1e15632ef2b66
+--- /dev/null
++++ b/src/shared/remote-runtime/host-updates/remote-server-version-skew.test.ts
+@@ -0,0 +1,151 @@
++import { expect, it } from 'vitest'
++import type { RuntimeStatus } from '../session-graph/runtime-session-contracts'
++import {
++  REMOTE_SERVER_UPDATE_CAPABILITY,
++  type RemoteServerUpdateSupport
++} from '../host-catalog/remote-server-update'
++import { inspectRemoteServerUpdate } from './remote-server-update-coordinator'
++import type { RemoteServerUpdateTransport } from './remote-server-update-entry'
++import {
++  getRemoteServerNewerThanClientVersion,
++  isRemoteServerCurrentButOlderThanClient,
++  isRemoteServerOlderThanClientVersion
++} from './remote-server-version-skew'
++
++const ORDER = [
++  '1.4.316-rc.1+nq.9',
++  '1.4.316',
++  '1.4.316+nq.1',
++  '1.4.316+nq.2',
++  '1.4.316+nq.10',
++  '1.4.317',
++  '1.4.317+nq.1'
++]
++
++it('orders fork builds by release first, then by nq number', () => {
++  for (const [serverIndex, currentVersion] of ORDER.entries()) {
++    for (const [clientIndex, clientVersion] of ORDER.entries()) {
++      const pair = `${currentVersion} on ${clientVersion}`
++      expect(isRemoteServerOlderThanClientVersion(currentVersion, clientVersion), pair).toBe(
++        serverIndex < clientIndex
++      )
++      expect(getRemoteServerNewerThanClientVersion({ currentVersion, clientVersion }), pair).toBe(
++        serverIndex > clientIndex ? clientVersion : null
++      )
++    }
++  }
++})
++
++it('ignores build metadata that is not an nq build', () => {
++  expect(isRemoteServerOlderThanClientVersion('1.4.316+abc', '1.4.316+def')).toBe(false)
++  expect(isRemoteServerOlderThanClientVersion('1.4.316', '1.4.316+nq.x')).toBe(false)
++})
++
++const unused = async (): Promise<never> => {
++  throw new Error('not used by this check')
++}
++
++async function inspect(
++  serverVersion: string,
++  support: RemoteServerUpdateSupport,
++  managed?: Pick<RemoteServerUpdateTransport, 'getManagedStatus' | 'updateManaged'>
++) {
++  const status: RuntimeStatus = {
++    runtimeId: 'runtime-1',
++    rendererGraphEpoch: 0,
++    graphStatus: 'ready',
++    authoritativeWindowId: null,
++    liveTabCount: 0,
++    liveLeafCount: 0,
++    appVersion: serverVersion,
++    capabilities: [REMOTE_SERVER_UPDATE_CAPABILITY],
++    remoteUpdateSupport: support
++  }
++  return inspectRemoteServerUpdate(
++    {
++      id: 'env-1',
++      name: 'server',
++      createdAt: 0,
++      updatedAt: 0,
++      lastUsedAt: null,
++      runtimeId: null,
++      endpoints: [],
++      preferredEndpointId: 'endpoint-1',
++      ...(managed
++        ? {
++            orcadDeployment: {
++              sshTargetId: 'ssh-1',
++              sshTargetGeneration: 1,
++              localPort: 41001,
++              remotePort: 41002
++            }
++          }
++        : {})
++    },
++    '1.4.316+nq.24',
++    {
++      getRuntimeStatus: async () => status,
++      getUpdaterStatus: unused,
++      check: unused,
++      download: unused,
++      install: unused,
++      wait: unused,
++      ...managed
++    }
++  )
++}
++
++const manual: RemoteServerUpdateSupport = {
++  installMode: 'unsupported-headless-serve',
++  automatic: false,
++  reason: 'updater-unavailable',
++  manualOnly: true
++}
++const selfUpdating: RemoteServerUpdateSupport = {
++  installMode: 'supervised-headless-serve',
++  automatic: true,
++  reason: 'available'
++}
++
++// The official releases a server's own updater installs have no nq builds to offer.
++it.each([manual, selfUpdating])(
++  'calls a server behind by nq builds only older, without offering an update (automatic: $automatic)',
++  async (support) => {
++    const entry = await inspect('1.4.316+nq.21', support)
++    expect(entry).toMatchObject({ phase: 'current', targetVersion: '1.4.316+nq.21' })
++    expect(isRemoteServerCurrentButOlderThanClient(entry)).toBe(true)
++  }
++)
++
++it('still asks for a manual update across releases', async () => {
++  expect(await inspect('1.4.315+nq.30', manual)).toMatchObject({
++    phase: 'manual',
++    targetVersion: '1.4.316+nq.24'
++  })
++})
++
++it.each([manual, selfUpdating])(
++  'offers this app’s newer nq build to a server it manages over SSH (automatic: $automatic)',
++  async (support) => {
++    const managed = {
++      getManagedStatus: async () => ({
++        environmentId: 'env-1',
++        sshTargetId: 'ssh-1',
++        activeVersion: 'build-21',
++        previousVersion: null,
++        activatedAt: null,
++        rollbackAvailable: false,
++        recovery: null,
++        terminals: { liveSessions: 0, startedSinceActivation: 0, daemonProtocolVersion: null },
++        migration: null,
++        deferredUpdate: null,
++        availableUpdate: 'build-24'
++      }),
++      updateManaged: unused
++    }
++    const offered = { phase: 'available', targetVersion: '1.4.316+nq.24' }
++    expect(await inspect('1.4.316+nq.21', support, managed)).toMatchObject(offered)
++    expect(await inspect('1.4.316+nq.24', support, managed)).toMatchObject({ phase: 'current' })
++    expect(await inspect('1.4.316+nq.25', support, managed)).toMatchObject({ phase: 'current' })
++  }
++)
+diff --git a/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts b/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
+index dc59731d4ecd890d659a6684923d6429c7473c48..99eaaf2fe103635cade3671a8aecbe549c36edb5 100644
+--- a/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
++++ b/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
+@@ -1,5 +1,15 @@
+ import { compareAppVersions, isValidAppVersion } from '../../app-lifecycle/identity/app-version'
+ 
++/** The fork's build number in `1.4.316+nq.24`; 0 for an official build. */
++function forkBuildNumber(version: string): number {
++  return Number(version.match(/\+nq\.(\d+)$/)?.[1] ?? 0)
++}
++
++/** Semver order, then the fork's `+nq.N`, which semver and compareAppVersions ignore. */
++export function compareServerSkew(left: string, right: string): number {
++  return compareAppVersions(left, right) || forkBuildNumber(left) - forkBuildNumber(right)
++}
++
+ /** Whether the remote host runs an older Orca version than this client. */
+ export function isRemoteServerOlderThanClientVersion(
+   hostVersion: string | null | undefined,
+@@ -12,7 +22,19 @@ export function isRemoteServerOlderThanClientVersion(
+     localVersion !== null &&
+     isValidAppVersion(currentVersion) &&
+     isValidAppVersion(localVersion) &&
+-    compareAppVersions(currentVersion, localVersion) < 0
++    compareServerSkew(currentVersion, localVersion) < 0
++  )
++}
++
++/** Behind this app only by fork builds of one release, which no official update can close. */
++export function isRemoteServerOlderForkBuild(
++  hostVersion: string | null,
++  clientVersion: string
++): boolean {
++  return (
++    hostVersion !== null &&
++    isRemoteServerOlderThanClientVersion(hostVersion, clientVersion) &&
++    compareAppVersions(hostVersion, clientVersion) === 0
+   )
+ }
+ 
+@@ -30,11 +52,15 @@ export function restingRemoteServerVersion(entry: {
+   ) {
+     return { phase: 'manual', targetVersion: null }
+   }
+-  const skew = compareAppVersions(currentVersion, clientVersion)
++  if (compareAppVersions(currentVersion, clientVersion) < 0) {
++    return { phase: 'manual', targetVersion: clientVersion }
++  }
+   return {
+-    phase: skew < 0 ? 'manual' : 'current',
++    phase: 'current',
+     // A newer server is not heading to this app's version; offering it would read as a downgrade.
+-    targetVersion: skew > 0 ? currentVersion : clientVersion
++    // One behind only by fork builds has no official release to head to.
++    targetVersion:
++      compareServerSkew(currentVersion, clientVersion) === 0 ? clientVersion : currentVersion
+   }
+ }
+ 
+@@ -48,7 +74,7 @@ export function getRemoteServerNewerThanClientVersion(entry: {
+     clientVersion &&
+     isValidAppVersion(currentVersion) &&
+     isValidAppVersion(clientVersion) &&
+-    compareAppVersions(currentVersion, clientVersion) > 0
++    compareServerSkew(currentVersion, clientVersion) > 0
+     ? clientVersion
+     : null
+ }
+-- 
+2.43.0
+

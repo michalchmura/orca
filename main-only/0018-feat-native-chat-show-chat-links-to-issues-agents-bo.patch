@@ -1,0 +1,4210 @@
+From 10e40f0b70ca6f30a09aa46b2bc35779c772f796 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 20:55:12 +0000
+Subject: [PATCH] feat(native-chat): show chat links to issues, agents, bots
+ and items as pills
+
+A link in a chat message, item text or comment to a GitHub or GitLab issue,
+pull or merge request, or to an Orca agent, chat, bot, bot item or workspace,
+shows as a one-line pill: its state's icon, a short reference, its title and
+its state in words. Long titles end in an ellipsis; the state never does. A
+pill is never wider than the message, and copying gives the link's own text.
+
+GitHub and GitLab links use their own icons and state colors, from Primer
+and Pajamas. CI is a separate small mark. A state no lookup has confirmed for
+ten minutes (twenty when closed) is shown grey, never in its old color.
+
+Pills in view are read again every minute (less often with many in view,
+every ten minutes when closed, never once merged), two at a time, through the
+chat host's gh or glab sign-in. A bare #12 or !12 links only where its
+project is certain: the chat's own gitlab.com project, or the one address
+the same message gives for that number; it shows as a pill once read.
+
+`item:<n>#e<id>` opens an item at one of its comments, `chat:<session>#<id>`
+a chat at one of its messages, and `worktree:<id>` or `folder:<id>` a
+workspace.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../connector-contract/src/item-links.ts      |   3 +-
+ .../connector-cloud/connector-item-links.ts   |   3 +-
+ .../github/client/fetch/work-item-preview.ts  |   3 +-
+ .../requests/gitlab-response-mapping.ts       |  22 +-
+ .../gitlab-work-item-handlers.ts              |  25 ++-
+ .../gitlab/runtime-gitlab-query-commands.ts   |  27 ++-
+ .../methods/source-control/gitlab/gitlab.ts   |   3 +-
+ .../startup/main-process-ipc-bootstrap.ts     |  35 +++-
+ src/preload/api/bot-link-event-api.ts         |   2 +
+ src/preload/api/gitlab/gitlab-api.ts          |   1 +
+ src/preload/api/gitlab/gitlab.ts              |   1 +
+ .../ui-bridge-state-and-menu-commands.ts      |   2 +
+ .../bots/items/BotItemGitLabChip.tsx          |  50 +++++
+ .../bots/items/BotItemLinkChips.tsx           |   8 +-
+ .../components/bots/items/BotItemLinks.tsx    |  46 +----
+ .../src/components/bots/items/BotItemView.tsx |   3 +-
+ .../bots/items/bot-item-comment-reveal.ts     |  54 ++++-
+ .../bots/items/bot-item-linked-comment.ts     |  31 +++
+ .../components/bots/items/bot-item-open.ts    |  12 +-
+ .../src/components/forge-state/ForgeState.tsx |  49 +++++
+ .../forge-state/forge-state-icon-paths.ts     |  43 ++++
+ .../forge-state/forge-state-presentation.ts   |  65 ++++++
+ .../components/forge-state/forge-state.css    |  27 +++
+ .../previews/NativeChatGitHubLinkPeek.tsx     | 121 +++++++----
+ .../NativeChatGitHubPeekChecksStatus.tsx      |  41 +++-
+ .../previews/NativeChatGitLabLinkPeek.tsx     |  47 +++++
+ .../links/previews/NativeChatLinkPeek.tsx     |   6 +-
+ .../native-chat-github-link-preview.ts        |   1 +
+ .../links/previews/native-chat-github-repo.ts |  33 ++-
+ .../native-chat-gitlab-link-preview.ts        | 128 ++++++++++++
+ .../native-chat-hover-preview-cache.ts        |   7 +
+ .../native-chat-link-peek-context.tsx         |  15 +-
+ .../links/previews/use-url-peek-body.tsx      |  13 ++
+ .../links/references/NativeChatAgentPill.tsx  | 191 ++++++++++++++++++
+ .../links/references/NativeChatBotPill.tsx    | 152 ++++++++++++++
+ .../links/references/NativeChatForgePill.tsx  | 177 ++++++++++++++++
+ .../links/references/NativeChatItemPill.tsx   | 149 ++++++++++++++
+ .../references/NativeChatReferencePill.tsx    |  82 ++++++++
+ .../NativeChatReferencePills.fixture.tsx      | 145 +++++++++++++
+ .../references/NativeChatWorkspacePill.tsx    |  78 +++++++
+ .../links/references/OrcaReferenceLink.tsx    |  83 ++++++++
+ .../native-chat-chat-message-open.ts          |  64 ++++++
+ .../links/references/native-chat-link-text.ts |  16 ++
+ .../references/native-chat-reference-load.ts  |  32 +++
+ .../references/orca-reference-state-tone.ts   |  30 +++
+ .../links/references/use-live-forge-item.ts   |  95 +++++++++
+ .../markdown/NativeChatMarkdown.tsx           |  39 ++--
+ .../native-chat-markdown-bare-references.ts   |  67 ++++++
+ .../native-chat-markdown-item-links.tsx       |  76 ++++---
+ .../native-chat-markdown-orca-references.tsx  | 161 +++++++++++++++
+ .../markdown/native-chat-markdown.css         |  17 ++
+ .../markdown/use-word-fade-armed.ts           |  15 ++
+ src/renderer/src/lib/bot-link-open.ts         |  23 ++-
+ .../gitlab/gitlab-work-item-source-lookup.ts  |   2 +
+ .../repository-gitlab/runtime-gitlab-api.ts   |   7 +-
+ .../runtime-gitlab-link-preview.test.ts       |  21 ++
+ .../preferences/web-pending-link-api.ts       |   2 +
+ src/shared/bots/items/bot-item-references.ts  |  12 +-
+ .../markdown/markdown-math-selection.ts       |   5 +
+ .../references/bare-forge-references.test.ts  |  48 +++++
+ .../references/bare-forge-references.ts       | 139 +++++++++++++
+ .../references/orca-reference-links.test.ts   |  81 ++++++++
+ .../references/orca-reference-links.ts        |  91 +++++++++
+ .../source-control/gitlab-params.ts           |   4 +-
+ .../source-control-runtime-capabilities.ts    |   4 +
+ 65 files changed, 2840 insertions(+), 195 deletions(-)
+ create mode 100644 src/renderer/src/components/bots/items/BotItemGitLabChip.tsx
+ create mode 100644 src/renderer/src/components/bots/items/bot-item-linked-comment.ts
+ create mode 100644 src/renderer/src/components/forge-state/ForgeState.tsx
+ create mode 100644 src/renderer/src/components/forge-state/forge-state-icon-paths.ts
+ create mode 100644 src/renderer/src/components/forge-state/forge-state-presentation.ts
+ create mode 100644 src/renderer/src/components/forge-state/forge-state.css
+ create mode 100644 src/renderer/src/components/native-chat/links/previews/NativeChatGitLabLinkPeek.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/previews/native-chat-gitlab-link-preview.ts
+ create mode 100644 src/renderer/src/components/native-chat/links/references/NativeChatAgentPill.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/references/NativeChatBotPill.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/references/NativeChatForgePill.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/references/NativeChatItemPill.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/references/NativeChatReferencePill.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/references/NativeChatWorkspacePill.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/references/OrcaReferenceLink.tsx
+ create mode 100644 src/renderer/src/components/native-chat/links/references/native-chat-chat-message-open.ts
+ create mode 100644 src/renderer/src/components/native-chat/links/references/native-chat-link-text.ts
+ create mode 100644 src/renderer/src/components/native-chat/links/references/native-chat-reference-load.ts
+ create mode 100644 src/renderer/src/components/native-chat/links/references/orca-reference-state-tone.ts
+ create mode 100644 src/renderer/src/components/native-chat/links/references/use-live-forge-item.ts
+ create mode 100644 src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
+ create mode 100644 src/renderer/src/components/native-chat/markdown/native-chat-markdown-orca-references.tsx
+ create mode 100644 src/renderer/src/components/native-chat/markdown/use-word-fade-armed.ts
+ create mode 100644 src/renderer/src/runtime/repository-gitlab/runtime-gitlab-link-preview.test.ts
+ create mode 100644 src/shared/native-chat/references/bare-forge-references.test.ts
+ create mode 100644 src/shared/native-chat/references/bare-forge-references.ts
+ create mode 100644 src/shared/native-chat/references/orca-reference-links.test.ts
+ create mode 100644 src/shared/native-chat/references/orca-reference-links.ts
+
+diff --git a/cloud/packages/connector-contract/src/item-links.ts b/cloud/packages/connector-contract/src/item-links.ts
+index 0a00a95abfaae5d754f58cb194f4e967726eab62..c9f7a2086cda26e16d9a0b918ae72826355bbcbc 100644
+--- a/cloud/packages/connector-contract/src/item-links.ts
++++ b/cloud/packages/connector-contract/src/item-links.ts
+@@ -22,7 +22,8 @@ export type ItemLinkFate = { keep: true } | { url: string } | { words: true }
+  *  character references spell its destination. */
+ export const mayHoldItemLinks = (text: string): boolean => text.includes('](')
+ 
+-const ITEM_TARGET = /^item:([1-9]\d{0,9})$/
++/** With `#e<id>`, one comment on the item, which only Orca's own chats can show. */
++const ITEM_TARGET = /^item:([1-9]\d{0,9})(?:#e\d{1,15})?$/
+ 
+ type ItemLink = { start: number; end: number; number: number; label: string }
+ 
+diff --git a/src/main/connector-cloud/connector-item-links.ts b/src/main/connector-cloud/connector-item-links.ts
+index 9202aa15b60e320d6fadbc9b60a9ac8bf05f68ab..af8fa4ba4b1ec810ba254b432d15bc8b398ea505 100644
+--- a/src/main/connector-cloud/connector-item-links.ts
++++ b/src/main/connector-cloud/connector-item-links.ts
+@@ -48,7 +48,8 @@ async function sent(text: string, facts: ConnectorItemLinkFacts, known: () => Pr
+   }
+   const has = await known()
+   return rewriteItemLinks(text, root, (number) =>
+-    has?.(number) ? { keep: true } : { words: true }
++    // Always the item itself: a cloud signs no link to one of its comments.
++    has?.(number) ? { url: `item:${number}` } : { words: true }
+   )
+ }
+ 
+diff --git a/src/main/github/client/fetch/work-item-preview.ts b/src/main/github/client/fetch/work-item-preview.ts
+index cd9883a27c69fdfec7323182c1761de3d01ac236..5a77dde94ca40949f27b952ff4446153af03c584 100644
+--- a/src/main/github/client/fetch/work-item-preview.ts
++++ b/src/main/github/client/fetch/work-item-preview.ts
+@@ -30,7 +30,7 @@ const NUMBER_PREVIEW_QUERY = `query($owner: String!, $repo: String!, $number: In
+       ... on PullRequest {
+         ${COMMON_FIELDS}
+         pullState: state isDraft headRefName baseRefName headRefOid headRepositoryOwner { login }
+-        additions deletions changedFiles mergeable mergeStateStatus autoMergeRequest { enabledAt }
++        additions deletions changedFiles mergeable mergeStateStatus reviewDecision autoMergeRequest { enabledAt }
+         statusCheckRollup {
+           state
+           contexts(first: 100) {
+@@ -106,6 +106,7 @@ const previewSchema = lazyZodSchema(() =>
+       changedFiles: z.number(),
+       mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
+       mergeStateStatus: z.string().nullable(),
++      reviewDecision: z.string().nullable().optional(),
+       autoMergeRequest: z.object({ enabledAt: z.string() }).nullable(),
+       statusCheckRollup: z
+         .object({
+diff --git a/src/main/gitlab/requests/gitlab-response-mapping.ts b/src/main/gitlab/requests/gitlab-response-mapping.ts
+index 6cf163628ed1cfd7d7bcde9c8c9685671ca2af96..6d05f183e4a9659bd9af0d1423d21f1147b6690e 100644
+--- a/src/main/gitlab/requests/gitlab-response-mapping.ts
++++ b/src/main/gitlab/requests/gitlab-response-mapping.ts
+@@ -1,5 +1,8 @@
+ import { gitLabPipelineJobOutcome } from '../../../shared/source-control/checks/gitlab/gitlab-pipeline-checks'
+-import type { CheckStatus } from '../../../shared/github/pull-requests/pull-request-types'
++import type {
++  CheckStatus,
++  ProviderCheckSummary
++} from '../../../shared/github/pull-requests/pull-request-types'
+ import type {
+   GitLabIssueInfo,
+   GitLabWorkItem,
+@@ -202,6 +205,8 @@ type GitLabMRRawForWorkItem = {
+   has_conflicts?: boolean
+   changes_count?: string | null
+   detailed_merge_status?: string
++  /** Only single merge request reads carry it. */
++  head_pipeline?: { status?: string } | null
+ }
+ 
+ export function mapMRToWorkItem(
+@@ -233,10 +238,25 @@ export function mapMRToWorkItem(
+     ...(data.has_conflicts !== undefined || data.detailed_merge_status !== undefined
+       ? { mergeable: deriveMergeable(data) }
+       : {}),
++    ...(data.head_pipeline
++      ? { checksSummary: pipelineCheckSummary(derivePipelineStatus(data.head_pipeline)) }
++      : {}),
+     ...(projectRef ? { projectRef } : {})
+   }
+ }
+ 
++function pipelineCheckSummary(status: CheckStatus): ProviderCheckSummary {
++  return {
++    state: status,
++    total: 0,
++    passed: 0,
++    failed: 0,
++    pending: 0,
++    neutral: 0,
++    scope: 'pipeline'
++  }
++}
++
+ type GitLabIssueRawForWorkItem = {
+   id?: number
+   iid?: number
+diff --git a/src/main/ipc/source-control/gitlab-work-item-handlers.ts b/src/main/ipc/source-control/gitlab-work-item-handlers.ts
+index e26b7502752478c83d3a9b2938319c3eb3112795..0d4ca60507c5295fb79f73b096128d4ca0c2c6b7 100644
+--- a/src/main/ipc/source-control/gitlab-work-item-handlers.ts
++++ b/src/main/ipc/source-control/gitlab-work-item-handlers.ts
+@@ -99,20 +99,27 @@ export function registerGitLabWorkItemHandlers(store: Store, ipc: IpcHandleRegis
+         path: string
+         iid: number
+         type: 'issue' | 'mr'
++        preview?: boolean
+       }
+     ) => {
+       const repo = assertRegisteredRepo(args, store)
+       const projectRef: ProjectRef = { host: args.host, path: args.path }
+-      const result = await getWorkItemByProjectRef(
+-        repo.path,
+-        projectRef,
+-        args.iid,
+-        args.type,
+-        repoConnectionId(repo),
+-        ...localGitOptionArgs(store, repo)
+-      )
++      const localGitArgs = localGitOptionArgs(store, repo)
++      const read = (): ReturnType<typeof getWorkItemByProjectRef> =>
++        getWorkItemByProjectRef(
++          repo.path,
++          projectRef,
++          args.iid,
++          args.type,
++          repoConnectionId(repo),
++          ...localGitArgs
++        )
++      // A link preview is no user act, so it never boots a stopped distro (E9).
++      const result = await (args.preview
++        ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitArgs[0]?.wslDistro })
++        : read())
+       // Failed lookups must not add unreadable projects to recents.
+-      if (result) {
++      if (result && !args.preview) {
+         recordGitLabProjectRecent(store, args.host, args.path)
+       }
+       return result
+diff --git a/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts b/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
+index e199342d81d29857433f0eb11724781f85de0792..17ac7f4dc00fec272a17bc13d5d865ad32a0bd5e 100644
+--- a/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
++++ b/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
+@@ -241,19 +241,26 @@ export class RuntimeGitLabQueryCommands {
+     repoSelector: string,
+     projectRef: GitLabProjectRef,
+     iid: number,
+-    type: 'issue' | 'mr'
++    type: 'issue' | 'mr',
++    preview = false
+   ): Promise<Awaited<ReturnType<typeof getWorkItemByProjectRef>>> {
+     const repo = await this.deps.resolveRepo(repoSelector)
+-    const result = await getWorkItemByProjectRef(
+-      repo.path,
+-      projectRef,
+-      iid,
+-      type,
+-      getRepoRoutingConnectionId(repo),
+-      ...this.deps.getLocalGitArgs(repo)
+-    )
++    const localGitArgs = this.deps.getLocalGitArgs(repo)
++    const read = (): ReturnType<typeof getWorkItemByProjectRef> =>
++      getWorkItemByProjectRef(
++        repo.path,
++        projectRef,
++        iid,
++        type,
++        getRepoRoutingConnectionId(repo),
++        ...localGitArgs
++      )
++    // A link preview is no user act, so it never boots a stopped distro (E9).
++    const result = await (preview
++      ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitArgs[0]?.wslDistro })
++      : read())
+     // Successful pasted-URL lookups must update recents as desktop IPC does.
+-    if (result) {
++    if (result && !preview) {
+       this.deps.recordProjectRecent(projectRef)
+     }
+     return result
+diff --git a/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts b/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
+index 662a346b555b9cf66e273d0ce317028e125bf2cc..3e52e3f16fc92da7f899b20c9f710c3e002fd590 100644
+--- a/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
++++ b/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
+@@ -261,7 +261,8 @@ export const GITLAB_METHODS = [
+         params.repo,
+         { host: params.host, path: params.path },
+         params.iid,
+-        params.type
++        params.type,
++        params.preview
+       )
+   })
+ ]
+diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
+index e455aa0868a9557d3323a49d057fa555a8a7658c..6d90a78503b3f89b777dfdcf0651d02bd1214712 100644
+--- a/src/main/startup/main-process-ipc-bootstrap.ts
++++ b/src/main/startup/main-process-ipc-bootstrap.ts
+@@ -1,3 +1,4 @@
++import type { BotDeepLink, BotDeepLinkOutcome } from '../../shared/bot-deep-link'
+ import { ipcMain } from 'electron'
+ import { logStartupMilestone } from './diagnostics/startup-diagnostics'
+ import { mainProcessState as state } from './main-process-state'
+@@ -99,6 +100,17 @@ export function registerMainProcessIpcHandlers(): void {
+     return consumePendingOpenMainView(event.sender.id)
+   })
+   ipcMain.handle('ui:consumePendingSkillShare', () => state.deepLinks.consumeSkillShare())
++  const resolveBotLink = async (link: BotDeepLink): Promise<BotDeepLinkOutcome> => {
++    const { openBotDeepLink } = await import('../bots/links/bot-deep-link-open')
++    return openBotDeepLink(state.store!, link, async (sessionId) => {
++      if (!state.core.runtime) {
++        return []
++      }
++      const { readSessionWorkers } =
++        await import('../runtime/rpc/methods/orchestration/worker/session-workers-method')
++      return readSessionWorkers(state.core.runtime, sessionId, { connectorOnly: true })
++    })
++  }
+   ipcMain.handle('ui:consumePendingBotLink', async () => {
+     const { areHostBotsEnabled } = await import('../bots/access/bot-team-policy')
+     // Bots off: the link only brings Orca forward.
+@@ -127,15 +139,20 @@ export function registerMainProcessIpcHandlers(): void {
+     if (!state.store) {
+       return { kind: 'missing' }
+     }
+-    const { openBotDeepLink } = await import('../bots/links/bot-deep-link-open')
+-    return openBotDeepLink(state.store, link, async (sessionId) => {
+-      if (!state.core.runtime) {
+-        return []
+-      }
+-      const { readSessionWorkers } =
+-        await import('../runtime/rpc/methods/orchestration/worker/session-workers-method')
+-      return readSessionWorkers(state.core.runtime, sessionId, { connectorOnly: true })
+-    })
++    return resolveBotLink(link)
++  })
++  // A chat's own `orca://bot` link: where this computer's records say it leads, as from outside.
++  ipcMain.handle('ui:resolveBotLink', async (event, url: unknown) => {
++    // Local chat ids are the main window's to see; other windows fall back to the bot's Home.
++    if (!isFullTrustRendererSender(event.sender)) {
++      return null
++    }
++    const { areHostBotsEnabled } = await import('../bots/access/bot-team-policy')
++    const { parseBotDeepLink } = await import('../../shared/bot-deep-link')
++    const link = typeof url === 'string' ? parseBotDeepLink(url) : null
++    return link && state.store && areHostBotsEnabled(state.store.getSettings())
++      ? resolveBotLink(link)
++      : null
+   })
+   ipcMain.handle('ui:consumePendingQuitAndStopAllSessions', (event) =>
+     consumeQuitAndStopAllSessionsRequest(event.sender.id)
+diff --git a/src/preload/api/bot-link-event-api.ts b/src/preload/api/bot-link-event-api.ts
+index f45194952c9a21712ae46e96ac636206bb2b50aa..5e741fc35a0424d97f04562e16266672557178e5 100644
+--- a/src/preload/api/bot-link-event-api.ts
++++ b/src/preload/api/bot-link-event-api.ts
+@@ -4,4 +4,6 @@ import type { BotDeepLinkOutcome } from '../../shared/bot-deep-link'
+ export type BotLinkEventApi = {
+   onBotLinkPending: (callback: () => void) => () => void
+   consumePendingBotLink: () => Promise<BotDeepLinkOutcome | null>
++  /** Where an `orca://bot` link in a chat leads by this computer's records; null when bots are off. */
++  resolveBotLink: (url: string) => Promise<BotDeepLinkOutcome | null>
+ }
+diff --git a/src/preload/api/gitlab/gitlab-api.ts b/src/preload/api/gitlab/gitlab-api.ts
+index a4181d0fdf4a67f72a20db57406418e09cf146c1..399d17dd10b25d416221bc42b8af5b8b7d8ab90a 100644
+--- a/src/preload/api/gitlab/gitlab-api.ts
++++ b/src/preload/api/gitlab/gitlab-api.ts
+@@ -193,6 +193,7 @@ export type GitLabApi = {
+       path: string
+       iid: number
+       type: 'issue' | 'mr'
++      preview?: boolean
+     }
+   ) => Promise<Omit<GitLabWorkItem, 'repoId'> | null>
+ }
+diff --git a/src/preload/api/gitlab/gitlab.ts b/src/preload/api/gitlab/gitlab.ts
+index 96f061c31516af5b3793c61c893497083b6f43b8..ac70e9f58fe7d6b3bb89f6791acfc9bc2fc4d7c7 100644
+--- a/src/preload/api/gitlab/gitlab.ts
++++ b/src/preload/api/gitlab/gitlab.ts
+@@ -184,6 +184,7 @@ export const glApi = {
+       path: string
+       iid: number
+       type: 'issue' | 'mr'
++      preview?: boolean
+     }
+   ) => ipcRenderer.invoke('gitlab:workItemByPath', args)
+ }
+diff --git a/src/preload/api/window-ui/ui-bridge-state-and-menu-commands.ts b/src/preload/api/window-ui/ui-bridge-state-and-menu-commands.ts
+index dab1097d782e8282224b100f98bba63f92677f84..9ef3415e93837a647802cb346e0cdf1a3241e3b3 100644
+--- a/src/preload/api/window-ui/ui-bridge-state-and-menu-commands.ts
++++ b/src/preload/api/window-ui/ui-bridge-state-and-menu-commands.ts
+@@ -68,6 +68,8 @@ export const uiStateAndMenuCommandsApi = {
+   },
+   consumePendingBotLink: (): Promise<BotDeepLinkOutcome | null> =>
+     ipcRenderer.invoke('ui:consumePendingBotLink'),
++  resolveBotLink: (url: string): Promise<BotDeepLinkOutcome | null> =>
++    ipcRenderer.invoke('ui:resolveBotLink', url),
+   onOpenPluginInstallLink: (callback: (link: string) => void): (() => void) => {
+     const listener = (_event: Electron.IpcRendererEvent, link: string): void => callback(link)
+     return subscribeToIpc('ui:openPluginInstallLink', listener)
+diff --git a/src/renderer/src/components/bots/items/BotItemGitLabChip.tsx b/src/renderer/src/components/bots/items/BotItemGitLabChip.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8f31c833013031f9e577131773a3e3bacc74701
+--- /dev/null
++++ b/src/renderer/src/components/bots/items/BotItemGitLabChip.tsx
+@@ -0,0 +1,50 @@
++import { useContext, useMemo } from 'react'
++import { ForgeStateIcon } from '@/components/forge-state/ForgeState'
++import { getStateLabel } from '@/components/github/work-item-state-presentation'
++import { NativeChatLinkPeek } from '@/components/native-chat/links/previews/NativeChatLinkPeek'
++import { useGitLabPeekLookup } from '@/components/native-chat/links/previews/native-chat-gitlab-link-preview'
++import { NativeChatLinkPeekContext } from '@/components/native-chat/links/previews/native-chat-link-peek-context'
++import { useLiveForgeItem } from '@/components/native-chat/links/references/use-live-forge-item'
++import { useTranslate } from '@/i18n/use-translate'
++import { parseGitLabIssueOrMRLink } from '../../../../../shared/new-workspace/gitlab-links'
++import { BotItemChipButton } from './BotItemChipButton'
++import { useOpenWeb } from './BotItemLinks'
++
++/** A GitLab issue or merge request chip, in the state GitLab gives it; grey until that is read. */
++export function BotItemGitLabChip({
++  url,
++  title,
++  visible
++}: {
++  url: string
++  /** What the item calls the link, until GitLab answers. */
++  title: string
++  visible: boolean
++}): React.JSX.Element {
++  const t = useTranslate()
++  const link = useMemo(() => parseGitLabIssueOrMRLink(url), [url])
++  const openWeb = useOpenWeb()
++  const { githubRoutingAuthorityKey } = useContext(NativeChatLinkPeekContext)
++  const { item, isStateConfirmed } = useLiveForgeItem(
++    useGitLabPeekLookup(githubRoutingAuthorityKey, link),
++    visible
++  )
++  const shown =
++    item && isStateConfirmed
++      ? item
++      : { type: link?.type === 'mr' ? ('pr' as const) : ('issue' as const), state: null }
++  return (
++    <NativeChatLinkPeek href={url} side="bottom">
++      <BotItemChipButton
++        icon={<ForgeStateIcon forge="gitlab" item={shown} />}
++        label={item?.title ?? title}
++        suffix={item ? `${link?.type === 'mr' ? '!' : '#'}${item.number}` : null}
++        tip={[item && isStateConfirmed ? getStateLabel(item, t) : null, link?.slug.path]
++          .filter(Boolean)
++          .join(' · ')}
++        tooltip={false}
++        onClick={(event) => openWeb(url, event)}
++      />
++    </NativeChatLinkPeek>
++  )
++}
+diff --git a/src/renderer/src/components/bots/items/BotItemLinkChips.tsx b/src/renderer/src/components/bots/items/BotItemLinkChips.tsx
+index e3fb5de673ecc395c40e21b9cbfc08cdf5fa82b6..db023d0f27143acdb1c5b4309169e2ac21dd0ab5 100644
+--- a/src/renderer/src/components/bots/items/BotItemLinkChips.tsx
++++ b/src/renderer/src/components/bots/items/BotItemLinkChips.tsx
+@@ -18,6 +18,7 @@ import {
+   botItemWorkerRow,
+   type BotItemLinkRow
+ } from '../../../../../shared/bots/items/bot-item-link-rows'
++import { parseGitLabIssueOrMRLink } from '../../../../../shared/new-workspace/gitlab-links'
+ import { botItemLinkChipOrder } from '../../../../../shared/bots/items/bot-item-link-order'
+ import { BotAppBrandLogo } from '../apps/BotAppBrandLogo'
+ import {
+@@ -31,6 +32,7 @@ import { useBotItemFileContext } from './bot-item-link-context'
+ import { useBotItemLinkOpened } from './bot-item-link-opened'
+ import { BotItemChipButton as ChipButton } from './BotItemChipButton'
+ import { BotItemGitHubChip as GitHubChip } from './BotItemGitHubChip'
++import { BotItemGitLabChip } from './BotItemGitLabChip'
+ import { BotItemLinkRowList, useLinearTitle, useOpenBotItemFile, useOpenWeb } from './BotItemLinks'
+ import { useBotItemPrWorkspacesVisible } from './use-bot-item-live-pr'
+ import { ItemAutomationChip } from './ItemAutomationChip'
+@@ -257,7 +259,11 @@ function Chip({
+         />
+       )
+     case 'web':
+-      return <WebChip row={row} />
++      return parseGitLabIssueOrMRLink(row.url) ? (
++        <BotItemGitLabChip url={row.url} title={row.title} visible={visible} />
++      ) : (
++        <WebChip row={row} />
++      )
+     case 'file':
+       return <FileChip row={row} fileContext={fileContext} />
+     case 'automation':
+diff --git a/src/renderer/src/components/bots/items/BotItemLinks.tsx b/src/renderer/src/components/bots/items/BotItemLinks.tsx
+index ef1f2f040b4e152ee0b298ac37c65b2266d9a0e0..ca54b2209c54e89f011006c9cec3e3b687cb49c9 100644
+--- a/src/renderer/src/components/bots/items/BotItemLinks.tsx
++++ b/src/renderer/src/components/bots/items/BotItemLinks.tsx
+@@ -1,21 +1,12 @@
+ // An item's links, one row layout for all: workers as the Chats tab draws them, then PRs and issues with
+ // live state, other links, files. Every link opens on click or Enter: web links and files both use the
+ // link setting's popover or direct open, with files confined to the bot's folder.
+-import {
+-  Check,
+-  CircleCheck,
+-  CircleDot,
+-  FileText,
+-  GitPullRequest,
+-  Hourglass,
+-  Link2,
+-  X
+-} from 'lucide-react'
++import { Check, FileText, GitPullRequest, Hourglass, Link2, X } from 'lucide-react'
+ import { useContext, useMemo, useState, type ReactNode, type Ref } from 'react'
+ import { useTranslate, type Translate } from '@/i18n/use-translate'
+ import { cn } from '@/lib/class-names'
+ import { HoverScrollText } from '@/components/hover-scroll-text'
+-import { getReviewStateIcon } from '@/components/github/review-state-presentation'
++import { ForgeStateIcon } from '@/components/forge-state/ForgeState'
+ import { NativeChatLinkPeek } from '@/components/native-chat/links/previews/NativeChatLinkPeek'
+ import { hasGitHubLinkPeek } from '@/components/native-chat/links/previews/NativeChatGitHubLinkPeek'
+ import { NativeChatLinkPeekContext } from '@/components/native-chat/links/previews/native-chat-link-peek-context'
+@@ -23,10 +14,7 @@ import { useSectionOnScreen } from '@/components/right-sidebar/source-control/pa
+ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+ import { useAppStoreKey } from '@/store/use-app-store-keys'
+ import type { AppState } from '@/store/types'
+-import {
+-  getTaskPageGitHubPRIconTone,
+-  getTaskPageGitHubWorkItemStateLabel
+-} from '@/components/task-page/github/listing/task-page-github-work-item-status'
++import { getTaskPageGitHubWorkItemStateLabel } from '@/components/task-page/github/listing/task-page-github-work-item-status'
+ import type { Bot } from '../../../../../shared/bot-types'
+ import type { BotItemLinkView } from '../../../../../shared/bots/items/bot-items'
+ import { ActivityRowButton } from '../work/ActivityRowButton'
+@@ -141,33 +129,9 @@ export function useLinearTitle(identifier: string | null): string | null {
+ 
+ export { useOpenBotItemFile, useOpenWeb }
+ 
+-/** Shape and color both say the state, as the task page draws PRs; an issue reads green open, purple done. */
++/** Shape and color both say the state, as GitHub draws it; CI never colors it. */
+ export function gitHubIcon(row: BotItemGitHubRow): React.JSX.Element {
+-  if (!row.state) {
+-    const Icon = row.type === 'pr' ? GitPullRequest : CircleDot
+-    return <Icon className="size-3.5 text-muted-foreground" />
+-  }
+-  if (row.type === 'issue') {
+-    const done = row.state === 'closed'
+-    const Icon = done ? CircleCheck : CircleDot
+-    return (
+-      <Icon
+-        className={cn(
+-          'size-3.5',
+-          getTaskPageGitHubPRIconTone({
+-            type: 'pr',
+-            state: done ? 'merged' : 'open'
+-          })
+-        )}
+-      />
+-    )
+-  }
+-  const Icon = getReviewStateIcon(row.state) ?? GitPullRequest
+-  return (
+-    <Icon
+-      className={cn('size-3.5', getTaskPageGitHubPRIconTone({ type: 'pr', state: row.state }))}
+-    />
+-  )
++  return <ForgeStateIcon forge="github" item={{ type: row.type, state: row.state }} />
+ }
+ 
+ /** CI only where it can still change: open and draft PRs, and only once it has an outcome. */
+diff --git a/src/renderer/src/components/bots/items/BotItemView.tsx b/src/renderer/src/components/bots/items/BotItemView.tsx
+index 91fffc80b9f40506bb39d3622a195c51d91a0808..78fbef750251f3a052c5b5dc1fa8f7693ea58ffb 100644
+--- a/src/renderer/src/components/bots/items/BotItemView.tsx
++++ b/src/renderer/src/components/bots/items/BotItemView.tsx
+@@ -250,7 +250,8 @@ export function BotItemBody(
+     item.waitingAsk ?? item.question?.eventId,
+     view,
+     activityMounted,
+-    follow.scrollMessageToTop
++    follow.scrollMessageToTop,
++    leaveEnd
+   )
+   const questionReveal = useBotItemQuestionReveal(scrollRef, follow.scrollMessageToTop)
+   const waitingOn = waitingLine ? { ...waitingLine, asker: item.owner.name ?? bot.name } : null
+diff --git a/src/renderer/src/components/bots/items/bot-item-comment-reveal.ts b/src/renderer/src/components/bots/items/bot-item-comment-reveal.ts
+index eae0e21bb8525b3b1ef879f859f00afb5a9af604..e133158fc5326450149a7b9d68d04051da3a70e5 100644
+--- a/src/renderer/src/components/bots/items/bot-item-comment-reveal.ts
++++ b/src/renderer/src/components/bots/items/bot-item-comment-reveal.ts
+@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
+ import { useLatestHandler } from '@/lib/use-latest-handler'
+ import { nativeChatDockFade } from '../../native-chat/appearance/native-chat-dock-fade'
+ import type { NativeChatTranscriptScroll } from '../../native-chat/viewport/scroll/native-chat-transcript-scroll-types'
++import { consumeLinkedBotItemComment, useLinkedBotItemComment } from './bot-item-linked-comment'
+ import type { BotItemViewRead } from './use-bot-item-view'
+ import { useScrollPaddingBelow } from './use-bot-item-scroll-padding'
+ import {
+@@ -144,17 +145,66 @@ export function useBotItemQuestionReveal(
+   )
+ }
+ 
++/** Shows the comment a link named, reading back to its page first. Returns whether a link opened this
++ *  view, which then leaves its question where it is. */
++function useRevealLinkedBotItemComment(
++  scrollRef: RefObject<HTMLDivElement | null>,
++  view: BotItemViewRead,
++  activityMounted: boolean,
++  leaveEnd: () => void
++): boolean {
++  const eventId = useLinkedBotItemComment(view.item?.uid)
++  const [openedByLink, setOpenedByLink] = useState(eventId !== null)
++  if (eventId !== null && !openedByLink) {
++    setOpenedByLink(true)
++  }
++  const { events, eventsRead, refreshed, hasEarlier, loadEarlier } = view
++  useEffect(() => {
++    if (eventId === null || !eventsRead || !activityMounted) {
++      return
++    }
++    if (!events.some((event) => event.id === eventId)) {
++      if (hasEarlier) {
++        loadEarlier()
++      } else if (refreshed) {
++        consumeLinkedBotItemComment()
++      }
++      return
++    }
++    const frame = requestAnimationFrame(() => {
++      leaveEnd()
++      revealBotItemComment(scrollRef.current, eventId, 'flash')
++      consumeLinkedBotItemComment()
++    })
++    return () => cancelAnimationFrame(frame)
++  }, [
++    eventId,
++    events,
++    eventsRead,
++    refreshed,
++    hasEarlier,
++    loadEarlier,
++    activityMounted,
++    leaveEnd,
++    scrollRef
++  ])
++  return openedByLink
++}
++
+ /** Loads earlier pages if needed and scrolls the active Needs you question card below the sticky header on open,
+  *  or, when the card is taller than the room there, brings its end (the question and quick replies) into view.
+  *  A reopened item paints from its last read first; if the fresh read names another question, it scrolls there once more.
+  *  Returns the sticky header's ref: its height is the scroller's padding, set before this scroll reads it. */
+ export function useScrollToInitialBotItemQuestion(
+   scrollRef: RefObject<HTMLDivElement | null>,
+-  questionId: string | undefined,
++  waitingQuestionId: string | undefined,
+   view: BotItemViewRead,
+   activityMounted: boolean,
+-  scrollMessageToTop: NativeChatTranscriptScroll['scrollMessageToTop']
++  scrollMessageToTop: NativeChatTranscriptScroll['scrollMessageToTop'],
++  leaveEnd: () => void
+ ): RefObject<HTMLDivElement | null> {
++  const isLinked = useRevealLinkedBotItemComment(scrollRef, view, activityMounted, leaveEnd)
++  const questionId = isLinked ? undefined : waitingQuestionId
+   const { events, eventsRead, refreshed, hasEarlier, loadEarlier } = view
+   // Declared first: layout effects run in order, and the scroll below reads this padding.
+   const headerRef = useScrollPaddingBelow(scrollRef, view.item)
+diff --git a/src/renderer/src/components/bots/items/bot-item-linked-comment.ts b/src/renderer/src/components/bots/items/bot-item-linked-comment.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a03c6eb4d5d166e36017d8394d92cd32ab7de33
+--- /dev/null
++++ b/src/renderer/src/components/bots/items/bot-item-linked-comment.ts
+@@ -0,0 +1,31 @@
++// The comment a link asked an item to show, until that item's view has shown it.
++import { useSyncExternalStore } from 'react'
++
++type LinkedComment = { uid: string; eventId: string }
++
++let linked: LinkedComment | null = null
++const listeners = new Set<() => void>()
++
++function setLinked(next: LinkedComment | null): void {
++  linked = next
++  listeners.forEach((listener) => listener())
++}
++
++function subscribe(listener: () => void): () => void {
++  listeners.add(listener)
++  return () => listeners.delete(listener)
++}
++
++/** Asks the item's next view, or the one already open, to show a comment. */
++export function linkBotItemComment(uid: string, eventId: string): void {
++  setLinked({ uid, eventId })
++}
++
++export function consumeLinkedBotItemComment(): void {
++  setLinked(null)
++}
++
++export function useLinkedBotItemComment(uid: string | undefined): string | null {
++  const pending = useSyncExternalStore(subscribe, () => linked)
++  return pending && pending.uid === uid ? pending.eventId : null
++}
+diff --git a/src/renderer/src/components/bots/items/bot-item-open.ts b/src/renderer/src/components/bots/items/bot-item-open.ts
+index 510edacb89b65cf5654eb983c4daf8684d295b63..f1536a03b7b6c86667902201ae76c00a2e0a7a2b 100644
+--- a/src/renderer/src/components/bots/items/bot-item-open.ts
++++ b/src/renderer/src/components/bots/items/bot-item-open.ts
+@@ -14,6 +14,7 @@ import type { Bot } from '../../../../../shared/bot-types'
+ import type { BotGroup } from '../../../../../shared/bots/bot-group'
+ import { botOfHomeWorkspace } from '../../../../../shared/bots/workspaces/bot-homes'
+ import { findBotByWorkspace } from '../workspaces/bot-workspace'
++import { linkBotItemComment } from './bot-item-linked-comment'
+ import { botItemPanel } from '../../../../../shared/bots/items/bot-item-number-panel'
+ import { createListenerSet } from '../../../../../shared/collections/listener-set'
+ import type { BotItemShow } from './use-bot-items'
+@@ -61,7 +62,13 @@ export async function openBotItemNumber(
+   home: BotItemLinkHome,
+   number: number,
+   openPage: (bot: Bot) => boolean,
+-  options: { always?: Bot; signal?: AbortSignal; fromOwnerRouting?: boolean } = {}
++  options: {
++    always?: Bot
++    signal?: AbortSignal
++    fromOwnerRouting?: boolean
++    /** One of its comments, by event id, to show in the open item. */
++    event?: string | null
++  } = {}
+ ): Promise<BotItemNumberOpen> {
+   if (!options.fromOwnerRouting && !home.group) {
+     const homeBot = readHostBots(home.bot.hostId).find((entry) => entry.id === home.bot.id)
+@@ -116,6 +123,9 @@ export async function openBotItemNumber(
+       return 'missing'
+     }
+     seedBotItemView({ hostId: home.bot.hostId, id: ownerId }, shown)
++    if (options.event) {
++      linkBotItemComment(shown.item.uid, options.event)
++    }
+     openBotItem(target.panel, shown.item.uid, ownerId)
+     return 'opened'
+   }
+diff --git a/src/renderer/src/components/forge-state/ForgeState.tsx b/src/renderer/src/components/forge-state/ForgeState.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ffa5f6a5b838b019b502d3ad583705e5af41139
+--- /dev/null
++++ b/src/renderer/src/components/forge-state/ForgeState.tsx
+@@ -0,0 +1,49 @@
++import { getStateLabel } from '@/components/github/work-item-state-presentation'
++import { useTranslate } from '@/i18n/use-translate'
++import { cn } from '@/lib/class-names'
++import type { GitHubWorkItem } from '../../../../shared/github/work-items/work-item-types'
++import { forgeStatePresentation, type Forge, type ForgeStateItem } from './forge-state-presentation'
++import './forge-state.css'
++
++export function ForgeStateIcon({
++  forge,
++  item,
++  className
++}: {
++  forge: Forge
++  item: ForgeStateItem
++  className?: string
++}): React.JSX.Element {
++  const { path, tone } = forgeStatePresentation(forge, item)
++  return (
++    <svg
++      aria-hidden
++      viewBox="0 0 16 16"
++      fill="currentColor"
++      className={cn('size-3.5 shrink-0', tone, className)}
++    >
++      <path fillRule="evenodd" clipRule="evenodd" d={path} />
++    </svg>
++  )
++}
++
++export function ForgeStateBadge({
++  forge,
++  item
++}: {
++  forge: Forge
++  item: GitHubWorkItem
++}): React.JSX.Element {
++  const t = useTranslate()
++  return (
++    <span
++      className={cn(
++        'inline-flex h-4.5 items-center gap-1 rounded-full border border-current/35 px-1.5 text-2xs font-medium',
++        forgeStatePresentation(forge, item).tone
++      )}
++    >
++      <ForgeStateIcon forge={forge} item={item} className="size-3" />
++      {getStateLabel(item, t)}
++    </span>
++  )
++}
+diff --git a/src/renderer/src/components/forge-state/forge-state-icon-paths.ts b/src/renderer/src/components/forge-state/forge-state-icon-paths.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ef3aa12f9f20621475644ef6da62e93139fef7b
+--- /dev/null
++++ b/src/renderer/src/components/forge-state/forge-state-icon-paths.ts
+@@ -0,0 +1,43 @@
++// 16 x 16 icon outlines, unchanged. Both sources are under the MIT License:
++// GitHub Octicons (@primer/octicons 19.44.0), Copyright (c) 2026 GitHub Inc.
++// GitLab SVGs (@gitlab/svgs 3.177.0), Copyright (c) 2011-present GitLab Inc.
++//
++// Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
++// associated documentation files (the "Software"), to deal in the Software without restriction,
++// including without limitation the rights to use, copy, modify, merge, publish, distribute,
++// sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
++// furnished to do so, subject to the following conditions: The above copyright notice and this
++// permission notice shall be included in all copies or substantial portions of the Software.
++// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
++// NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++// NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
++// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
++// OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++
++export const GITHUB_PATHS = {
++  pullRequest:
++    'M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z',
++  merge:
++    'M5.45 5.154A4.25 4.25 0 0 0 9.25 7.5h1.378a2.251 2.251 0 1 1 0 1.5H9.25A5.734 5.734 0 0 1 5 7.123v3.505a2.25 2.25 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.95-.218ZM4.25 13.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm8.5-4.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM5 3.25a.75.75 0 1 0 0 .005V3.25Z',
++  pullRequestClosed:
++    'M3.25 1A2.25 2.25 0 0 1 4 5.372v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.251 2.251 0 0 1 3.25 1Zm9.5 5.5a.75.75 0 0 1 .75.75v3.378a2.251 2.251 0 1 1-1.5 0V7.25a.75.75 0 0 1 .75-.75Zm-2.03-5.273a.75.75 0 0 1 1.06 0l.97.97.97-.97a.748.748 0 0 1 1.265.332.75.75 0 0 1-.205.729l-.97.97.97.97a.751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018l-.97-.97-.97.97a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l.97-.97-.97-.97a.75.75 0 0 1 0-1.06ZM2.5 3.25a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0ZM3.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm9.5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z',
++  pullRequestDraft:
++    'M3.25 1A2.25 2.25 0 0 1 4 5.372v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.251 2.251 0 0 1 3.25 1Zm9.5 14a2.25 2.25 0 1 1 0-4.5 2.25 2.25 0 0 1 0 4.5ZM2.5 3.25a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0ZM3.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm9.5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM14 7.5a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm0-4.25a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z',
++  issueOpened:
++    'M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z',
++  issueClosed:
++    'M11.28 6.78a.75.75 0 0 0-1.06-1.06L7.25 8.69 5.78 7.22a.75.75 0 0 0-1.06 1.06l2 2a.75.75 0 0 0 1.06 0l3.5-3.5Z M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0Zm-1.5 0a6.5 6.5 0 1 0-13 0 6.5 6.5 0 0 0 13 0Z',
++  skip: 'M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Zm9.78-2.22-5.5 5.5a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l5.5-5.5a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042Z'
++} as const
++
++export const GITLAB_PATHS = {
++  mergeRequest:
++    'M10.34 1.22a.75.75 0 00-1.06 0L7.53 2.97 7 3.5l.53.53 1.75 1.75a.75.75 0 101.06-1.06l-.47-.47h.63c.69 0 1.25.56 1.25 1.25v4.614a2.501 2.501 0 101.5 0V5.5a2.75 2.75 0 00-2.75-2.75h-.63l.47-.47a.75.75 0 000-1.06zM13.5 12.5a1 1 0 11-2 0 1 1 0 012 0zm-9 0a1 1 0 11-2 0 1 1 0 012 0zm1.5 0a2.5 2.5 0 11-3.25-2.386V5.886a2.501 2.501 0 111.5 0v4.228A2.501 2.501 0 016 12.5zm-1.5-9a1 1 0 11-2 0 1 1 0 012 0z',
++  merge:
++    'M5.5 3.5a1 1 0 11-2 0 1 1 0 012 0zm-.044 2.31a2.5 2.5 0 10-1.706.076v4.228a2.501 2.501 0 101.5 0V8.373a5.735 5.735 0 003.86 1.864 2.501 2.501 0 10.01-1.504 4.254 4.254 0 01-3.664-2.922zM11.5 10.5a1 1 0 100-2 1 1 0 000 2zm-6 2a1 1 0 11-2 0 1 1 0 012 0z',
++  mergeRequestClose:
++    'M1.22 1.22a.75.75 0 011.06 0L3.5 2.44l1.22-1.22a.75.75 0 011.06 1.06L4.56 3.5l1.22 1.22a.75.75 0 01-1.06 1.06L3.5 4.56 2.28 5.78a.75.75 0 01-1.06-1.06L2.44 3.5 1.22 2.28a.75.75 0 010-1.06zM7.5 3.5a.75.75 0 01.75-.75h2.25a2.75 2.75 0 012.75 2.75v4.614a2.501 2.501 0 11-1.5 0V5.5c0-.69-.56-1.25-1.25-1.25H8.25a.75.75 0 01-.75-.75zm5 10a1 1 0 100-2 1 1 0 000 2zm-8-1a1 1 0 11-2 0 1 1 0 012 0zm1.5 0a2.5 2.5 0 11-3.25-2.386V7.75a.75.75 0 011.5 0v2.364A2.501 2.501 0 016 12.5z',
++  issueOpen: 'M8 14.5a6.5 6.5 0 100-13 6.5 6.5 0 000 13zM8 16A8 8 0 108 0a8 8 0 000 16z',
++  issueClose:
++    'M14.5 8a6.5 6.5 0 11-13 0 6.5 6.5 0 0113 0zM16 8A8 8 0 110 8a8 8 0 0116 0zM3.75 7.25a.75.75 0 000 1.5h8.5a.75.75 0 000-1.5h-8.5z'
++} as const
+diff --git a/src/renderer/src/components/forge-state/forge-state-presentation.ts b/src/renderer/src/components/forge-state/forge-state-presentation.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c853c6f060588b6887b601902dd606e8511ec32b
+--- /dev/null
++++ b/src/renderer/src/components/forge-state/forge-state-presentation.ts
+@@ -0,0 +1,65 @@
++import {
++  getClosedIssueReason,
++  type GitHubWorkItem
++} from '../../../../shared/github/work-items/work-item-types'
++import { GITHUB_PATHS, GITLAB_PATHS } from './forge-state-icon-paths'
++
++export type Forge = 'github' | 'gitlab'
++export type ForgeStateItem = Pick<GitHubWorkItem, 'type' | 'stateReason'> & {
++  /** Null while nobody has confirmed it. */
++  state: GitHubWorkItem['state'] | null
++}
++type Presentation = { path: string; tone: string }
++
++const UNKNOWN = 'text-(--forge-unknown)'
++
++/** Draws a state as its own forge does. CI never takes part: it has its own mark. */
++export function forgeStatePresentation(forge: Forge, item: ForgeStateItem): Presentation {
++  return forge === 'gitlab' ? gitLabState(item) : gitHubState(item)
++}
++
++function gitHubState(item: ForgeStateItem): Presentation {
++  const isPr = item.type === 'pr'
++  switch (item.state) {
++    case 'open':
++      return {
++        path: isPr ? GITHUB_PATHS.pullRequest : GITHUB_PATHS.issueOpened,
++        tone: 'text-(--forge-github-open)'
++      }
++    case 'draft':
++      return { path: GITHUB_PATHS.pullRequestDraft, tone: 'text-(--forge-github-neutral)' }
++    case 'merged':
++      return { path: GITHUB_PATHS.merge, tone: 'text-(--forge-github-done)' }
++    case 'closed': {
++      if (isPr) {
++        return { path: GITHUB_PATHS.pullRequestClosed, tone: 'text-(--forge-github-closed)' }
++      }
++      // GitHub counts an issue closed before reasons existed as completed.
++      const reason = getClosedIssueReason({ ...item, state: 'closed' }) ?? 'completed'
++      return reason === 'completed'
++        ? { path: GITHUB_PATHS.issueClosed, tone: 'text-(--forge-github-done)' }
++        : { path: GITHUB_PATHS.skip, tone: 'text-(--forge-github-neutral)' }
++    }
++    case null:
++      return { path: isPr ? GITHUB_PATHS.pullRequest : GITHUB_PATHS.issueOpened, tone: UNKNOWN }
++  }
++}
++
++function gitLabState(item: ForgeStateItem): Presentation {
++  const isMr = item.type === 'pr'
++  const openPath = isMr ? GITLAB_PATHS.mergeRequest : GITLAB_PATHS.issueOpen
++  switch (item.state) {
++    case 'open':
++      return { path: openPath, tone: 'text-(--forge-gitlab-success)' }
++    case 'draft':
++      return { path: openPath, tone: 'text-(--forge-gitlab-warning)' }
++    case 'merged':
++      return { path: GITLAB_PATHS.merge, tone: 'text-(--forge-gitlab-info)' }
++    case 'closed':
++      return isMr
++        ? { path: GITLAB_PATHS.mergeRequestClose, tone: 'text-(--forge-gitlab-danger)' }
++        : { path: GITLAB_PATHS.issueClose, tone: 'text-(--forge-gitlab-info)' }
++    case null:
++      return { path: openPath, tone: UNKNOWN }
++  }
++}
+diff --git a/src/renderer/src/components/forge-state/forge-state.css b/src/renderer/src/components/forge-state/forge-state.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a63cc72dfd430616694c8d055a34c70bb19f494
+--- /dev/null
++++ b/src/renderer/src/components/forge-state/forge-state.css
+@@ -0,0 +1,27 @@
++/* GitHub's and GitLab's own state colors, as @primer/primitives 11.10.1 (fgColor-open, -done, -closed,
++   -draft) and @gitlab/ui 147.1.1 (status-*-icon-color) define them. */
++:root {
++  --forge-unknown: #59636e;
++  --forge-github-open: #1a7f37;
++  --forge-github-done: #8250df;
++  --forge-github-closed: #d1242f;
++  --forge-github-neutral: #59636e;
++  --forge-github-pending: #9a6700;
++  --forge-gitlab-success: #0d8070;
++  --forge-gitlab-info: #1f73ca;
++  --forge-gitlab-danger: #de1d4b;
++  --forge-gitlab-warning: #c74816;
++}
++
++.dark {
++  --forge-unknown: #9198a1;
++  --forge-github-open: #3fb950;
++  --forge-github-done: #ab7df8;
++  --forge-github-closed: #f85149;
++  --forge-github-neutral: #9198a1;
++  --forge-github-pending: #d29922;
++  --forge-gitlab-success: #35b597;
++  --forge-gitlab-info: #64a7e9;
++  --forge-gitlab-danger: #fc7988;
++  --forge-gitlab-warning: #fb8017;
++}
+diff --git a/src/renderer/src/components/native-chat/links/previews/NativeChatGitHubLinkPeek.tsx b/src/renderer/src/components/native-chat/links/previews/NativeChatGitHubLinkPeek.tsx
+index 7edb779c2b08daa1d38aa47578ca333ec3fc50d1..159d753650962a88a81fee1660950c7d83252918 100644
+--- a/src/renderer/src/components/native-chat/links/previews/NativeChatGitHubLinkPeek.tsx
++++ b/src/renderer/src/components/native-chat/links/previews/NativeChatGitHubLinkPeek.tsx
+@@ -12,10 +12,10 @@ import { useAppStoreKey } from '@/store/use-app-store-keys'
+ import { Button } from '@/components/ui/button'
+ import { GitHubLabelChip } from '@/components/github/github-label-chip'
+ import { GitHubUserAvatar } from '@/components/github/github-user-avatar'
+-import { WorkItemStateBadge } from '@/components/github/work-item-state-badge'
++import { ForgeStateBadge } from '@/components/forge-state/ForgeState'
+ import { formatRelativeTime } from '@/components/github/work-item-state-presentation'
+ import { DiffLineCounts } from '@/components/right-sidebar/source-control/listing/diff-line-counts'
+-import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
++import { useIntlLocale, useTranslate, type Translate } from '@/i18n/use-translate'
+ import {
+   parseGitHubIssueOrPRLink,
+   type GitHubIssueOrPRLink
+@@ -30,6 +30,7 @@ import {
+   loadGitHubLinkPreview,
+   loadRoutedGitHubLinkPreview,
+   readGitHubLinkPreviewByKey,
++  readGitHubLinkPreviewTimeByKey,
+   routedGitHubLinkPreviewKey,
+   subscribeGitHubLinkPreview
+ } from './native-chat-github-link-preview'
+@@ -41,23 +42,49 @@ import {
+ import { useNativeChatHoverPreview } from './use-native-chat-hover-preview'
+ import { LinkPeekRetryContext } from './link-peek-retry-context'
+ import { createGitHubPreviewRouteStore } from './native-chat-github-route-store'
+-import { loadBackgroundGitHubPreview } from './github-background-preview-admission'
++import { loadBackgroundReference } from '../references/native-chat-reference-load'
+ 
+ const subscribeNothing = (): (() => void) => () => {}
+ const readNoRepo = (): null => null
+ 
+-function PeekFooter({ item }: { item: GitHubWorkItem }): React.JSX.Element {
++function reviewLabel(item: GitHubWorkItem, t: Translate): string | null {
++  if (item.type !== 'pr' || (item.state !== 'open' && item.state !== 'draft')) {
++    return null
++  }
++  switch (item.reviewDecision) {
++    case 'APPROVED':
++      return t('components.native-chat.githubPeek.approved', 'approved')
++    case 'CHANGES_REQUESTED':
++      return t('components.native-chat.githubPeek.changesRequested', 'changes requested')
++    case 'REVIEW_REQUIRED':
++      return t('components.native-chat.githubPeek.reviewRequired', 'review required')
++    case null:
++    case undefined:
++      return null
++  }
++}
++
++function PeekFooter({
++  item,
++  gitlab
++}: {
++  item: GitHubWorkItem
++  gitlab: boolean
++}): React.JSX.Element {
+   const t = useTranslate()
+   const intlLocale = useIntlLocale()
++  const review = reviewLabel(item, t)
+   return (
+     <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+       {item.author ? (
+         <>
+-          <GitHubUserAvatar
+-            login={item.author}
+-            avatarUrl={item.authorAvatarUrl}
+-            className="size-4"
+-          />
++          {gitlab ? null : (
++            <GitHubUserAvatar
++              login={item.author}
++              avatarUrl={item.authorAvatarUrl}
++              className="size-4"
++            />
++          )}
+           <span className="min-w-0 truncate">{item.author}</span>
+           <span aria-hidden>·</span>
+         </>
+@@ -69,6 +96,12 @@ function PeekFooter({ item }: { item: GitHubWorkItem }): React.JSX.Element {
+           })}
+         </span>
+       ) : null}
++      {review ? (
++        <>
++          <span aria-hidden>·</span>
++          <span className="shrink-0">{review}</span>
++        </>
++      ) : null}
+       {item.type === 'pr' && (item.additions || item.deletions) ? (
+         <>
+           <span aria-hidden>·</span>
+@@ -96,14 +129,15 @@ export type GitHubPeekSource =
+   | { kind: 'repo'; repo: Repo }
+   | { kind: 'routed'; authorityKey: HostAuthorityKey; routing?: 'known' }
+ 
+-type PeekLookup = {
++export type PeekLookup = {
+   key: string
+   read: () => GitHubWorkItem | null
++  readAt: () => number
+   load: () => Promise<GitHubWorkItem | null>
+   subscribe: (listener: () => void) => () => void
+ }
+ 
+-function useGitHubPeekLookup(
++export function useGitHubPeekLookup(
+   source: GitHubPeekSource | null,
+   link: GitHubIssueOrPRLink | null
+ ): PeekLookup | null {
+@@ -131,6 +165,7 @@ function useGitHubPeekLookup(
+     return {
+       key,
+       read: () => readGitHubLinkPreviewByKey(key),
++      readAt: () => readGitHubLinkPreviewTimeByKey(key),
+       subscribe: (listener) => subscribeGitHubLinkPreview(key, listener),
+       load: () =>
+         source.kind === 'repo'
+@@ -140,19 +175,13 @@ function useGitHubPeekLookup(
+   }, [source, link, route, routedRepo])
+ }
+ 
+-/** A PR link's state as the card's shared cache knows it; `load` reads it once if the cache has
+- *  no fresh answer, so a chip needs no hover to show its state. Same-key reads share one request. */
+-export function useGitHubLinkPeekPrState(
+-  href: string | null,
+-  load: boolean
+-): GitHubWorkItem['state'] | null {
+-  const peek = useContext(NativeChatLinkPeekContext)
+-  const target = useMemo(() => (href ? githubPeekTarget(peek, href) : null), [peek, href])
+-  const lookup = useGitHubPeekLookup(target?.source ?? null, target?.link ?? null)
+-  const state = useSyncExternalStore(lookup?.subscribe ?? subscribeNothing, () => {
+-    const item = lookup?.read()
+-    return item?.type === 'pr' ? item.state : null
+-  })
++/** A link's item as the card's shared cache knows it; `load` reads it once if the cache has no
++ *  fresh answer, so a chip needs no hover to show its state. Same-key reads share one request. */
++export function useLinkPeekItem(lookup: PeekLookup | null, load: boolean): GitHubWorkItem | null {
++  const item = useSyncExternalStore(
++    lookup?.subscribe ?? subscribeNothing,
++    () => lookup?.read() ?? null
++  )
+   useEffect(() => {
+     if (!lookup || !load) {
+       return
+@@ -160,10 +189,24 @@ export function useGitHubLinkPeekPrState(
+     // Two lookups at a time; a chip that leaves the screen first drops its place in line. An open
+     // answer is not polled: a hover, or the chip showing again after a minute, reads it again.
+     const controller = new AbortController()
+-    loadBackgroundGitHubPreview(lookup.load, controller.signal).catch(() => null)
++    void loadBackgroundReference(lookup.key, lookup.load, controller.signal)
+     return () => controller.abort()
+   }, [lookup, load])
+-  return state
++  return item
++}
++
++/** A PR link's state, for a chip that draws nothing else of it. */
++export function useGitHubLinkPeekPrState(
++  href: string | null,
++  load: boolean
++): GitHubWorkItem['state'] | null {
++  const peek = useContext(NativeChatLinkPeekContext)
++  const target = useMemo(() => (href ? githubPeekTarget(peek, href) : null), [peek, href])
++  const item = useLinkPeekItem(
++    useGitHubPeekLookup(target?.source ?? null, target?.link ?? null),
++    load
++  )
++  return item?.type === 'pr' ? item.state : null
+ }
+ 
+ export function NativeChatGitHubPeekBody({
+@@ -194,14 +237,17 @@ export function NativeChatGitHubPeekBody({
+   ) : null
+ }
+ 
+-function GitHubPeekContent({
++export function GitHubPeekContent({
+   lookup,
+   link,
++  gitlab = false,
+   otherRepoFallback,
+   failedFallback
+ }: {
+   lookup: PeekLookup
+   link: GitHubIssueOrPRLink
++  /** The item is a GitLab issue or merge request, read into the same fields. */
++  gitlab?: boolean
+   otherRepoFallback?: ReactNode
+   failedFallback?: ReactNode
+ }): ReactNode {
+@@ -262,9 +308,11 @@ function GitHubPeekContent({
+   )
+   const isPr = (state.status === 'ready' ? state.value.type : link.type) === 'pr'
+   const ItemIcon = isPr ? GitPullRequest : CircleDot
+-  const itemLabel = isPr
+-    ? t('auto.components.GitHubItemDialog.a2495e4784', 'Pull request')
+-    : t('auto.components.GitHubItemDialog.3e544d966d', 'Issue')
++  const itemLabel = !isPr
++    ? t('auto.components.GitHubItemDialog.3e544d966d', 'Issue')
++    : gitlab
++      ? t('components.native-chat.gitlabPeek.mergeRequest', 'Merge request')
++      : t('auto.components.GitHubItemDialog.a2495e4784', 'Pull request')
+   return (
+     <div className="flex flex-col gap-1.5">
+       {/* Known from the URL, so the card has a header before the lookup answers. Rows wrap rather
+@@ -279,16 +327,15 @@ function GitHubPeekContent({
+           <span className="min-w-0 truncate" title={`${link.slug.owner}/${link.slug.repo}`}>
+             {link.slug.owner}/{link.slug.repo}
+           </span>
+-          <span className="shrink-0 font-mono">#{link.number}</span>
++          <span className="shrink-0 font-mono">
++            {gitlab && isPr ? '!' : '#'}
++            {link.number}
++          </span>
+         </div>
+         {state.status === 'ready' ? (
+           <div className="flex max-w-full flex-wrap items-center gap-1.5">
+             <NativeChatGitHubPeekChecksStatus item={state.value} />
+-            <WorkItemStateBadge
+-              item={state.value}
+-              closedIssue="neutral"
+-              className="h-4.5 px-1.5 text-2xs"
+-            />
++            <ForgeStateBadge forge={gitlab ? 'gitlab' : 'github'} item={state.value} />
+           </div>
+         ) : null}
+       </div>
+@@ -310,7 +357,7 @@ function GitHubPeekContent({
+               ))}
+             </div>
+           ) : null}
+-          <PeekFooter item={state.value} />
++          <PeekFooter item={state.value} gitlab={gitlab} />
+         </>
+       ) : failed ? (
+         <>
+diff --git a/src/renderer/src/components/native-chat/links/previews/NativeChatGitHubPeekChecksStatus.tsx b/src/renderer/src/components/native-chat/links/previews/NativeChatGitHubPeekChecksStatus.tsx
+index 706350dd7f40b6328d6ce9ffe137d4daba15bc8d..d7bf811c88df0ec47a83ae8f84c9add2ca3ff1c3 100644
+--- a/src/renderer/src/components/native-chat/links/previews/NativeChatGitHubPeekChecksStatus.tsx
++++ b/src/renderer/src/components/native-chat/links/previews/NativeChatGitHubPeekChecksStatus.tsx
+@@ -1,3 +1,6 @@
++import { Check, Circle, X } from 'lucide-react'
++import type { Forge } from '@/components/forge-state/forge-state-presentation'
++import { cn } from '@/lib/class-names'
+ import { useTranslate, type Translate } from '@/i18n/use-translate'
+ import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
+ import { getProviderChecksOutcome } from '../../../../../../shared/source-control/checks/provider-check-summary'
+@@ -11,6 +14,23 @@ const PR_CHECKS_DOT_TONE: Record<PeekChecksOutcome, string> = {
+   cancelled: 'bg-muted-foreground'
+ }
+ 
++// Its own glyphs, so a passing check can never be read as the pull request's state.
++const GLYPHS = { success: Check, failure: X, pending: Circle, cancelled: X } as const
++const GLYPH_TONES: Record<Forge, Record<PeekChecksOutcome, string>> = {
++  github: {
++    success: 'text-(--forge-github-open)',
++    failure: 'text-(--forge-github-closed)',
++    pending: 'fill-current text-(--forge-github-pending)',
++    cancelled: 'text-(--forge-github-neutral)'
++  },
++  gitlab: {
++    success: 'text-(--forge-gitlab-success)',
++    failure: 'text-(--forge-gitlab-danger)',
++    pending: 'fill-current text-(--forge-gitlab-warning)',
++    cancelled: 'text-(--forge-unknown)'
++  }
++}
++
+ function getChecksStatusLabel(outcome: PeekChecksOutcome, t: Translate): string {
+   switch (outcome) {
+     case 'success':
+@@ -25,9 +45,12 @@ function getChecksStatusLabel(outcome: PeekChecksOutcome, t: Translate): string
+ }
+ 
+ export function NativeChatGitHubPeekChecksStatus({
+-  item
++  item,
++  glyph
+ }: {
+   item: GitHubWorkItem
++  /** Draws one small mark in this forge's colors, for a place with no room for the count. */
++  glyph?: Forge
+ }): React.JSX.Element | null {
+   const t = useTranslate()
+   if (item.type !== 'pr' || (item.state !== 'open' && item.state !== 'draft')) {
+@@ -52,6 +75,22 @@ export function NativeChatGitHubPeekChecksStatus({
+   const compactText = summary ? `${summary.passed}/${summary.total}` : 'CI'
+   const statusLabel = getChecksStatusLabel(outcome, t)
+   const accessibleLabel = summary ? `${statusLabel} (${compactText})` : statusLabel
++  if (glyph) {
++    const Glyph = GLYPHS[outcome]
++    return (
++      <Glyph
++        role="img"
++        aria-label={accessibleLabel}
++        aria-hidden={undefined}
++        strokeWidth={3}
++        className={cn(
++          'inline shrink-0 align-[-0.05em]',
++          outcome === 'pending' ? 'size-[0.5em]' : 'size-[0.8em]',
++          GLYPH_TONES[glyph][outcome]
++        )}
++      />
++    )
++  }
+   return (
+     <span
+       role="img"
+diff --git a/src/renderer/src/components/native-chat/links/previews/NativeChatGitLabLinkPeek.tsx b/src/renderer/src/components/native-chat/links/previews/NativeChatGitLabLinkPeek.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5239a01f0821d8a380b3bf04a00b86f0e695765e
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/previews/NativeChatGitLabLinkPeek.tsx
+@@ -0,0 +1,47 @@
++import type { ReactNode } from 'react'
++import { useTranslate } from '@/i18n/use-translate'
++import type { HostAuthorityKey } from '../../../../../../shared/execution-host/host-authority'
++import { GitHubPeekContent } from './NativeChatGitHubLinkPeek'
++import { useGitLabPeekLookup, type GitLabLink } from './native-chat-gitlab-link-preview'
++
++/** A GitLab issue or merge request, read with the chat host's own GitLab sign-in; what the page says
++ *  about itself where no repo there uses that GitLab. */
++export function NativeChatGitLabPeekBody({
++  authorityKey,
++  link,
++  webBody
++}: {
++  authorityKey: HostAuthorityKey
++  link: GitLabLink
++  webBody: ReactNode
++}): ReactNode {
++  const t = useTranslate()
++  const lookup = useGitLabPeekLookup(authorityKey, link)
++  const { path } = link.slug
++  if (!lookup) {
++    return (
++      webBody ?? (
++        <div className="text-xs text-muted-foreground">
++          {path}
++          {link.type === 'mr' ? '!' : '#'}
++          {link.number} ·{' '}
++          {t('components.native-chat.githubPeek.unavailable', 'Preview unavailable.')}
++        </div>
++      )
++    )
++  }
++  const cut = path.lastIndexOf('/')
++  return (
++    <GitHubPeekContent
++      key={lookup.key}
++      gitlab
++      lookup={lookup}
++      otherRepoFallback={webBody ?? undefined}
++      link={{
++        slug: { owner: path.slice(0, cut), repo: path.slice(cut + 1), host: link.slug.host },
++        number: link.number,
++        type: link.type === 'mr' ? 'pr' : 'issue'
++      }}
++    />
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/previews/NativeChatLinkPeek.tsx b/src/renderer/src/components/native-chat/links/previews/NativeChatLinkPeek.tsx
+index eb0aa6418405739d7a1a2231823beac7e1647dcd..027fd62357df3227d6784d9594196bc65c7a8d55 100644
+--- a/src/renderer/src/components/native-chat/links/previews/NativeChatLinkPeek.tsx
++++ b/src/renderer/src/components/native-chat/links/previews/NativeChatLinkPeek.tsx
+@@ -37,9 +37,12 @@ export function NativeChatLinkPeek({
+   side = 'top',
+   imageShown = false,
+   markdownLink,
++  card,
+   children
+ }: {
+   href: string | undefined
++  /** The card itself, for a link that names something in Orca. */
++  card?: ReactNode
+   /** The linked image is already drawn in the message, so the card does not repeat it. */
+   imageShown?: boolean
+   /** The link as Markdown rendered it: the card of a `#123` chat linked itself offers to stop that. */
+@@ -62,7 +65,8 @@ export function NativeChatLinkPeek({
+   const imageFile = useNativeChatImageLinkFile(imageShown ? undefined : href)
+   const bareGitHubReference = isBareGitHubReferenceLink(markdownLink)
+   const peek = useContext(NativeChatLinkPeekContext)
+-  const body = useUrlPeekBody(href, { githubFallback, githubFailedFallback })
++  const urlBody = useUrlPeekBody(href, { githubFallback, githubFailedFallback })
++  const body = card ?? urlBody
+   if (!body && !imageFile) {
+     return children
+   }
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-github-link-preview.ts b/src/renderer/src/components/native-chat/links/previews/native-chat-github-link-preview.ts
+index 2b4bff052b84e42f3ec0d76d16a692064c6eee78..0396edb855f08e822f715e688291ee2f05597598 100644
+--- a/src/renderer/src/components/native-chat/links/previews/native-chat-github-link-preview.ts
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-github-link-preview.ts
+@@ -33,6 +33,7 @@ const RESTARTED = Symbol('restarted')
+ 
+ export const subscribeGitHubLinkPreview = previews.subscribe
+ export const readGitHubLinkPreviewByKey = previews.read
++export const readGitHubLinkPreviewTimeByKey = previews.readAt
+ 
+ /** Repo ids repeat across hosts, and each host answers with its own GitHub account. */
+ export function githubLinkPreviewKey(repo: Repo, link: GitHubIssueOrPRLink): string {
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-github-repo.ts b/src/renderer/src/components/native-chat/links/previews/native-chat-github-repo.ts
+index 454743b0b84e64014a71e9665bbfea506e1ad743..01b7b3dd56656e7b4af1e5ef63d62f3127a167c4 100644
+--- a/src/renderer/src/components/native-chat/links/previews/native-chat-github-repo.ts
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-github-repo.ts
+@@ -21,6 +21,8 @@ import {
+ } from '../../../../../../shared/execution-host/host-authority'
+ import { githubPreviewRepoAuthorityKey } from './native-chat-github-route-repo'
+ import type { Repo } from '../../../../../../shared/repository/repo-types'
++import { normalizeGitRemoteUrl } from '../../../../../../shared/git/remotes/git-remote-identity'
++import { getPublicForgeProviderForHost } from '../../../../../../shared/git/remotes/public-forge-host'
+ import {
+   isUnresolvedOwnerHostId,
+   type ExecutionHostId
+@@ -151,17 +153,34 @@ export function createNativeChatRepoSelector(
+   }
+ }
+ 
+-/** The git repo behind the chat's workspace, with its GitHub remotes once resolved. */
+-export function useNativeChatGitHubRepo(
+-  worktreeId: string | undefined,
+-  isVisible: boolean,
+-  hostId?: ExecutionHostId
+-): NativeChatGitHubRepo | null {
++/** The gitlab.com project `repo` is a checkout of. Null for a fork's `upstream`, where a number could
++ *  mean either project. */
++export function gitLabProjectPathOf(repo: Repo | null): string | null {
++  const identity = repo?.gitRemoteIdentity
++  if (!identity || identity.remoteName !== 'origin') {
++    return null
++  }
++  const remote = normalizeGitRemoteUrl(identity.remoteUrl)
++  const cut = remote?.indexOf('/') ?? -1
++  return remote && cut > 0 && getPublicForgeProviderForHost(remote.slice(0, cut)) === 'gitlab'
++    ? remote.slice(cut + 1)
++    : null
++}
++
++/** The git repo behind a chat's workspace. */
++export function useNativeChatRepo(worktreeId: string | undefined, hostId?: ExecutionHostId) {
+   const selectRepo = useMemo(
+     () => createNativeChatRepoSelector(worktreeId, hostId),
+     [worktreeId, hostId]
+   )
+-  const repo = useAppStore(selectRepo)
++  return useAppStore(selectRepo)
++}
++
++/** The git repo behind the chat's workspace, with its GitHub remotes once resolved. */
++export function useNativeChatGitHubRepo(
++  repo: Repo | null,
++  isVisible: boolean
++): NativeChatGitHubRepo | null {
+   const needsIssueSource = !!repo && repo.issueSourcePreference !== 'origin'
+   const [resolved, setResolved] = useState(() => ({
+     repo,
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-gitlab-link-preview.ts b/src/renderer/src/components/native-chat/links/previews/native-chat-gitlab-link-preview.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f82c82ab88c9a137844f2726ae183748b543843
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-gitlab-link-preview.ts
+@@ -0,0 +1,128 @@
++import { useMemo } from 'react'
++import { lookupGitLabWorkItemByPathForSource } from '@/lib/work-items/gitlab/gitlab-work-item-source-lookup'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import { normalizeGitRemoteUrl } from '../../../../../../shared/git/remotes/git-remote-identity'
++import type { HostAuthorityKey } from '../../../../../../shared/execution-host/host-authority'
++import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
++import type { GitLabWorkItem } from '../../../../../../shared/gitlab/gitlab-types'
++import type { parseGitLabIssueOrMRLink } from '../../../../../../shared/new-workspace/gitlab-links'
++import type { Repo } from '../../../../../../shared/repository/repo-types'
++import { buildTaskSourceContextFromRepo } from '../../../../../../shared/work-items/task-source-context'
++import type { PeekLookup } from './NativeChatGitHubLinkPeek'
++import { createHoverPreviewCache } from './native-chat-hover-preview-cache'
++import {
++  githubPreviewRepoIdentity,
++  githubPreviewRouteCandidates
++} from './native-chat-github-route-repo'
++
++export type GitLabLink = NonNullable<ReturnType<typeof parseGitLabIssueOrMRLink>>
++
++const previews = createHoverPreviewCache<GitHubWorkItem>({ freshMs: 60_000, maxEntries: 200 })
++
++/** The hosts a repo's remote names; a web address with a port is only that port's server. */
++function remoteHosts(repo: Repo): string[] {
++  const url = repo.gitRemoteIdentity?.remoteUrl
++  if (!url) {
++    return []
++  }
++  if (/^https?:/i.test(url)) {
++    try {
++      return [new URL(url).host.toLowerCase()]
++    } catch {
++      return []
++    }
++  }
++  const host = normalizeGitRemoteUrl(url)?.split('/')[0]
++  return host ? [host.toLowerCase()] : []
++}
++
++/** The repo on the chat's host whose GitLab sign-in may read the link: the linked project's own clone,
++ *  else one on the same GitLab server. Null for a server no repo there uses, which is never asked. */
++export function findGitLabPreviewRepo(
++  repos: readonly Repo[],
++  authority: HostAuthorityKey,
++  link: GitLabLink
++): Repo | null {
++  const host = link.slug.host.toLowerCase()
++  const onHost = githubPreviewRouteCandidates(repos, authority).filter((repo) =>
++    remoteHosts(repo).includes(host)
++  )
++  const project = link.slug.path.toLowerCase()
++  return (
++    onHost.find((repo) =>
++      normalizeGitRemoteUrl(repo.gitRemoteIdentity?.remoteUrl ?? '')
++        ?.toLowerCase()
++        .endsWith(`/${project}`)
++    ) ??
++    onHost[0] ??
++    null
++  )
++}
++
++const STATES: Record<GitLabWorkItem['state'], GitHubWorkItem['state']> = {
++  opened: 'open',
++  // GitLab locks a merge request only while it is merging it.
++  locked: 'open',
++  draft: 'draft',
++  merged: 'merged',
++  closed: 'closed'
++}
++
++/** A GitLab item in the fields the link card and pill draw. */
++function toCardItem(item: GitLabWorkItem): GitHubWorkItem {
++  return {
++    id: item.id,
++    type: item.type === 'mr' ? 'pr' : 'issue',
++    number: item.number,
++    // GitLab marks a draft by this prefix; the state says it already.
++    title: item.state === 'draft' ? item.title.replace(/^draft:\s*/i, '') : item.title,
++    state: STATES[item.state],
++    url: item.url,
++    labels: item.labels,
++    updatedAt: item.updatedAt,
++    author: item.author,
++    ...(item.checksSummary && item.checksSummary.state !== 'none'
++      ? { checksSummary: item.checksSummary, checksStatus: item.checksSummary.state }
++      : {}),
++    repoId: item.repoId
++  }
++}
++
++function gitLabPeekLookup(repo: Repo, link: GitLabLink): PeekLookup {
++  const { host, path } = link.slug
++  const key = `gitlab:${githubPreviewRepoIdentity(repo)}:${host}/${path}:${link.type}:${link.number}`
++  return {
++    key,
++    read: () => previews.read(key),
++    readAt: () => previews.readAt(key),
++    subscribe: (listener) => previews.subscribe(key, listener),
++    load: () =>
++      previews.load(key, async () => {
++        const item = await lookupGitLabWorkItemByPathForSource({
++          repoPath: repo.path,
++          repoId: repo.id,
++          sourceContext: buildTaskSourceContextFromRepo({
++            provider: 'gitlab',
++            projectId: repo.id,
++            repo
++          }),
++          host,
++          path,
++          iid: link.number,
++          type: link.type,
++          preview: true
++        })
++        return item && toCardItem(item)
++      })
++  }
++}
++
++export function useGitLabPeekLookup(
++  authority: HostAuthorityKey | null,
++  link: GitLabLink | null
++): PeekLookup | null {
++  const repo = useAppStoreKey('repos', (repos) =>
++    authority && link ? findGitLabPreviewRepo(repos, authority, link) : null
++  )
++  return useMemo(() => (repo && link ? gitLabPeekLookup(repo, link) : null), [repo, link])
++}
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-hover-preview-cache.ts b/src/renderer/src/components/native-chat/links/previews/native-chat-hover-preview-cache.ts
+index d202d08f508a2e3dafbde4ec532adfe5d553d61c..24441891ee116ff1ca88891e0328bd173d073a81 100644
+--- a/src/renderer/src/components/native-chat/links/previews/native-chat-hover-preview-cache.ts
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-hover-preview-cache.ts
+@@ -2,6 +2,8 @@ type Entry<T> = {
+   promise: Promise<T | null>
+   settledAt: number | null
+   value?: T
++  /** When `value` was last read; a failed reread leaves it. */
++  readAt?: number
+   bytes: number
+   /** Started before an `expire`, so its answer may predate the change. */
+   expired?: boolean
+@@ -22,6 +24,8 @@ export function createHoverPreviewCache<T>({
+ }): {
+   subscribe: (key: string, listener: () => void) => () => void
+   read: (key: string) => T | null
++  /** When `read`'s answer was last confirmed; 0 without one. */
++  readAt: (key: string) => number
+   load: (
+     key: string,
+     fetch: (expire: () => void) => Promise<T | null>,
+@@ -67,6 +71,7 @@ export function createHoverPreviewCache<T>({
+       }
+     },
+     read: (key) => entries.get(key)?.value ?? null,
++    readAt: (key) => entries.get(key)?.readAt ?? 0,
+     expire: (key) => {
+       const entry = entries.get(key)
+       if (entry?.settledAt != null) {
+@@ -93,6 +98,7 @@ export function createHoverPreviewCache<T>({
+         settledAt: null,
+         accepts,
+         value: cached?.value,
++        readAt: cached?.readAt,
+         bytes: cached?.value === undefined ? 0 : cached.bytes
+       }
+       const forget = (): void => {
+@@ -132,6 +138,7 @@ export function createHoverPreviewCache<T>({
+           } else if (entries.get(key) === entry) {
+             entry.settledAt = Date.now()
+             entry.value = value
++            entry.readAt = entry.settledAt
+             totalBytes -= entry.bytes
+             entry.bytes = budget?.sizeOf(value) ?? 0
+             totalBytes += entry.bytes
+diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
+index 77d46a8b7e39062fa3137f60151814260740baf0..f132a81bac0024a39da8f3a6557d19af33cc526e 100644
+--- a/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
++++ b/src/renderer/src/components/native-chat/links/previews/native-chat-link-peek-context.tsx
+@@ -2,7 +2,12 @@ import { createContext, useMemo, type ReactNode } from 'react'
+ import { workspaceOwnerKeys } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
+ import { useAppStoreFields, useAppStoreKey } from '@/store/use-app-store-keys'
+ import { resolveOwnerOrLocal } from '@/lib/workspace/ownership/worktree-runtime-owner'
+-import { useNativeChatGitHubRepo, type NativeChatGitHubRepo } from './native-chat-github-repo'
++import {
++  gitLabProjectPathOf,
++  useNativeChatGitHubRepo,
++  useNativeChatRepo,
++  type NativeChatGitHubRepo
++} from './native-chat-github-repo'
+ import { nativeChatLinksBareGitHubReferences } from '../../../../../../shared/native-chat/settings/native-chat-appearance-settings'
+ import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+ import {
+@@ -15,6 +20,8 @@ export type NativeChatLinkPeek = {
+   /** The chat's host, where GitHub links off `githubRepo`'s hosts find a repo to answer them; null
+    *  leaves those links to the web preview. */
+   githubRoutingAuthorityKey: HostAuthorityKey | null
++  /** The gitlab.com project the chat's workspace is a checkout of. */
++  gitlabProjectPath?: string | null
+   /** Null while web link previews are turned off. */
+   webPreviews: { runtimeEnvironmentId: string | null } | null
+ }
+@@ -39,7 +46,9 @@ export function NativeChatLinkPeekProvider({
+   isVisible?: boolean
+   children: ReactNode
+ }): React.JSX.Element {
+-  const githubRepo = useNativeChatGitHubRepo(fileLinkContext?.worktreeId, isVisible, hostId)
++  const repo = useNativeChatRepo(fileLinkContext?.worktreeId, hostId)
++  const githubRepo = useNativeChatGitHubRepo(repo, isVisible)
++  const gitlabProjectPath = gitLabProjectPathOf(repo)
+   const webPreviewsEnabled = useAppStoreKey(
+     'settings',
+     (settings) => settings?.nativeChatLinkPreviews !== false
+@@ -60,11 +69,13 @@ export function NativeChatLinkPeekProvider({
+           ? { ...githubRepo, referenceRepo: null, linkQualifiedGitHubReferences: true }
+           : githubRepo,
+       githubRoutingAuthorityKey,
++      gitlabProjectPath,
+       webPreviews: webPreviewsEnabled ? { runtimeEnvironmentId } : null
+     }),
+     [
+       githubRepo,
+       githubRoutingAuthorityKey,
++      gitlabProjectPath,
+       linksBareReferences,
+       runtimeEnvironmentId,
+       webPreviewsEnabled
+diff --git a/src/renderer/src/components/native-chat/links/previews/use-url-peek-body.tsx b/src/renderer/src/components/native-chat/links/previews/use-url-peek-body.tsx
+index 84cf3cb72c3818aa222761d9ba2172a248c41ced..a891eeaffc33630f46fe9f2b72c63d326f104738 100644
+--- a/src/renderer/src/components/native-chat/links/previews/use-url-peek-body.tsx
++++ b/src/renderer/src/components/native-chat/links/previews/use-url-peek-body.tsx
+@@ -1,7 +1,9 @@
+ import { useContext, useMemo, type ReactNode } from 'react'
+ import { NativeChatGitHubPeekBody, githubPeekTarget } from './NativeChatGitHubLinkPeek'
++import { NativeChatGitLabPeekBody } from './NativeChatGitLabLinkPeek'
+ import { NativeChatWebPeekBody } from './NativeChatWebLinkPeek'
+ import { NativeChatLinkPeekContext } from './native-chat-link-peek-context'
++import { parseGitLabIssueOrMRLink } from '../../../../../../shared/new-workspace/gitlab-links'
+ import { previewableWebUrl } from './native-chat-web-link-preview'
+ 
+ export function useUrlPeekBody(
+@@ -42,6 +44,17 @@ export function useUrlPeekBody(
+         />
+       )
+     }
++    const gitlab = href ? parseGitLabIssueOrMRLink(href) : null
++    if (gitlab && peek.githubRoutingAuthorityKey) {
++      return (
++        <NativeChatGitLabPeekBody
++          key={`gitlab:${peek.githubRoutingAuthorityKey}:${href}`}
++          authorityKey={peek.githubRoutingAuthorityKey}
++          link={gitlab}
++          webBody={webBody}
++        />
++      )
++    }
+     return webBody
+   }, [githubFailedFallback, githubFallback, githubRouting, href, peek])
+ }
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatAgentPill.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatAgentPill.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1818c1721ceda9e31b17a75c910491ebdc51294
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatAgentPill.tsx
+@@ -0,0 +1,191 @@
++import { useCallback, useMemo, type ReactNode } from 'react'
++import { MessageSquare } from 'lucide-react'
++import { AgentTypeIcon } from '@/components/agent/icons/agent-type-icon'
++import { AgentStateDot, agentStateLabel } from '@/components/agent/status/AgentStateDot'
++import { BotAvatar } from '@/components/bots/avatars/BotAvatar'
++import { useBotHostLabel } from '@/components/bots/hosts/use-bot-host-label'
++import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
++import { formatUiRelativeTimeFromDate } from '@/i18n/relative-time-format'
++import {
++  openAgentMessageSender,
++  openOrchestrationDispatch
++} from '@/lib/agent-session/open/open-agent-message-sender'
++import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-target'
++import { useStructuredChatNaming } from '@/runtime/native-chat/naming/structured-conversation-name'
++import type { AppState } from '@/store/types'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import type { AgentMessageSender } from '../../../../../../shared/agent-session/journal/agent-session-message-source'
++import { agentMessagePreviewLine } from '../../../../../../shared/agent-session/view/messages/agent-message-preview-line'
++import { formatAgentTypeLabel } from '../../../../../../shared/agent-status/presentation/agent-type-label'
++import { LOCAL_EXECUTION_HOST_ID } from '../../../../../../shared/execution-host/execution-host'
++import type { OrcaReference } from '../../../../../../shared/native-chat/references/orca-reference-links'
++import { resolveAgentMessageSenderTarget } from '../../messages/agent-senders/native-chat-agent-message-sender-target'
++import {
++  useAgentMessageSenderBot,
++  useAgentMessageSenderName
++} from '../../messages/agent-senders/native-chat-agent-message-sender-label'
++import { useLeasedSenderSelector } from '../../messages/agent-senders/native-chat-agent-message-sender-source'
++import { useAgentMessageSenderView } from '../../messages/agent-senders/native-chat-agent-message-sender-view'
++import { useNativeChatVisualOwner } from '../../media/visuals/native-chat-visual-owner'
++import { openChatAtMessage } from './native-chat-chat-message-open'
++import { AGENT_STATE_TONE } from './orca-reference-state-tone'
++import { NativeChatReferencePill } from './NativeChatReferencePill'
++import { OrcaReferenceCard, OrcaReferenceLink } from './OrcaReferenceLink'
++
++type AgentReference = Extract<OrcaReference, { kind: 'agent' }>
++
++/** An agent or chat on the linking chat's host, drawn from what this window already shows of it: no
++ *  request is made until it is opened. */
++export function NativeChatAgentPill({
++  reference,
++  text
++}: {
++  reference: AgentReference
++  text: string
++}): React.JSX.Element {
++  const t = useTranslate()
++  const owner = useNativeChatVisualOwner()
++  const activeWorktreeId = useAppStoreKey('activeWorktreeId', (id) => (owner ? null : id))
++  const worktreeId = owner?.worktreeId ?? activeWorktreeId
++  const target = owner?.target
++  const { address, sessionId, messageId } = reference
++  const sender = useMemo<AgentMessageSender>(
++    () => ({ party: { address, orcaSessionId: sessionId, terminalHandle: null }, name: null }),
++    [address, sessionId]
++  )
++  const name = useAgentMessageSenderName(sender, worktreeId, target)
++  const { agentType, dot } = useAgentMessageSenderView(sender, worktreeId, target)
++  const bot = useAgentMessageSenderBot(sender, worktreeId, target)
++  const fallback = t('components.native-chat.reference.agent', 'Agent')
++  // A bot names all its chats, so any but its Home goes by the chat's own title.
++  const isSideChat = bot !== null && sessionId !== null && sessionId !== bot.chatSessionId
++  const chatTitle = useStructuredChatNaming(
++    isSideChat ? bot.hostId : null,
++    isSideChat ? sessionId : undefined
++  ).name
++  const title = (isSideChat && chatTitle) || name || fallback
++  const icon = bot ? (
++    <BotAvatar bot={bot} className="inline-flex size-full rounded-[0.2em] border-0 text-3xs" />
++  ) : (
++    <AgentTypeIcon agentType={agentType} size={14} />
++  )
++  const state = dot ? <AgentStateDot state={dot} title={null} /> : null
++  const stateLabel = dot ? agentStateLabel(dot, t) : null
++  const open = (): void => {
++    if (messageId) {
++      void openChatAtMessage(sender, messageId, worktreeId, target, name)
++    } else if (sessionId === null) {
++      void openOrchestrationDispatch(address, title, target ?? { kind: 'local' })
++    } else if (worktreeId) {
++      void openAgentMessageSender(
++        { kind: 'agent', senders: [sender], orchestration: null },
++        sender,
++        worktreeId,
++        target,
++        undefined,
++        name
++      )
++    }
++  }
++  return (
++    <OrcaReferenceLink
++      onOpen={open}
++      card={
++        <AgentCard
++          sender={sender}
++          worktreeId={worktreeId}
++          target={target}
++          icon={icon}
++          title={title}
++          kind={(title !== bot?.name && bot?.name) || formatAgentTypeLabel(agentType, fallback)}
++          state={state}
++          stateLabel={stateLabel}
++          opensMessage={messageId !== undefined}
++        />
++      }
++    >
++      <NativeChatReferencePill
++        icon={
++          messageId ? (
++            <MessageSquare className="size-full text-muted-foreground" />
++          ) : (
++            (state ?? <AgentStateDot state="idle" title={null} />)
++          )
++        }
++        face={icon}
++        title={text.trim() === address ? title : text}
++        state={
++          messageId || !dot || !stateLabel
++            ? null
++            : { label: stateLabel, tone: AGENT_STATE_TONE[dot] }
++        }
++        source={text}
++      />
++    </OrcaReferenceLink>
++  )
++}
++
++/** Reads the agent's row only while the card is open. */
++function AgentCard({
++  sender,
++  worktreeId,
++  target,
++  kind,
++  opensMessage,
++  ...card
++}: {
++  sender: AgentMessageSender
++  worktreeId: string | null
++  target: Parameters<typeof resolveAgentMessageSenderTarget>[3]
++  icon: ReactNode
++  title: string
++  kind: string
++  state: ReactNode
++  stateLabel: string | null
++  opensMessage: boolean
++}): React.JSX.Element {
++  const t = useTranslate()
++  const intlLocale = useIntlLocale()
++  const hostLabel = useBotHostLabel(
++    target ? getRuntimeTargetHostId(target) : LOCAL_EXECUTION_HOST_ID
++  )
++  const locate = useCallback(
++    (state: AppState) => {
++      const found = resolveAgentMessageSenderTarget(state, sender, worktreeId, target, undefined)
++      return 'location' in found ? found.location : undefined
++    },
++    [sender, worktreeId, target]
++  )
++  const row = useLeasedSenderSelector(
++    locate,
++    useCallback(
++      (state: AppState) => {
++        const location = locate(state)
++        return location && state.agentStatusByPaneKey.get(location.paneKey)
++      },
++      [locate]
++    )
++  )
++  const meta = [
++    opensMessage
++      ? t('components.native-chat.reference.opensMessage', 'Opens the chat at this message')
++      : null,
++    row
++      ? t('components.native-chat.githubPeek.updated', 'updated {{time}}', {
++          time: formatUiRelativeTimeFromDate(
++            new Date(row.updatedAt).toISOString(),
++            undefined,
++            intlLocale
++          )
++        })
++      : null
++  ]
++  return (
++    <OrcaReferenceCard
++      {...card}
++      subtitle={[kind, hostLabel].filter(Boolean).join(' · ')}
++      detail={agentMessagePreviewLine(row?.lastAssistantMessage || row?.prompt || '').line}
++      meta={meta.filter(Boolean).join(' · ')}
++    />
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatBotPill.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatBotPill.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..20a478484b136f2d20aebaf12470d31ebb4cc6cb
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatBotPill.tsx
+@@ -0,0 +1,152 @@
++import { useMemo, type ReactNode } from 'react'
++import { Bot as BotIcon } from 'lucide-react'
++import { AgentStateDot, agentStateLabel } from '@/components/agent/status/AgentStateDot'
++import { BotAvatar } from '@/components/bots/avatars/BotAvatar'
++import { useBotHomeStatus } from '@/components/bots/home-chat/use-bot-home-status'
++import { useBotHostLabel } from '@/components/bots/hosts/use-bot-host-label'
++import { useTranslate } from '@/i18n/use-translate'
++import { useBots, useBotsEnabled } from '@/lib/bot-catalog'
++import { openBotLinkHome } from '@/lib/bot-link-open'
++import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-target'
++import type { Bot } from '../../../../../../shared/bot-types'
++import { LOCAL_EXECUTION_HOST_ID } from '../../../../../../shared/execution-host/execution-host'
++import type { OrcaReference } from '../../../../../../shared/native-chat/references/orca-reference-links'
++import { folderWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
++import { useNativeChatVisualOwner } from '../../media/visuals/native-chat-visual-owner'
++import { AGENT_STATE_TONE } from './orca-reference-state-tone'
++import { NativeChatReferencePill } from './NativeChatReferencePill'
++import { OrcaReferenceCard, OrcaReferenceLink } from './OrcaReferenceLink'
++
++/** The bot a link names: the linking chat's computer's, else the only one with that id; null when
++ *  several other computers list it, as the link then opens none of them. */
++export function useReferencedBot(botId: string): Bot | null {
++  const owner = useNativeChatVisualOwner()
++  const bots = useBots(useBotsEnabled())
++  const hostId = owner && getRuntimeTargetHostId(owner.target)
++  return useMemo(() => {
++    const named = bots.filter((bot) => bot.id === botId)
++    return named.find((bot) => bot.hostId === hostId) ?? (named.length === 1 ? named[0]! : null)
++  }, [bots, botId, hostId])
++}
++
++// The newest pill click; an older one whose lookup answers after it opens nothing.
++let latestClick = 0
++
++/** A thread's chat on this computer opens as a link from outside opens it, with its worker and item,
++ *  when the pill's bot is this computer's; any other link opens the pill's bot. */
++async function openBotReference(
++  reference: Extract<OrcaReference, { kind: 'bot' }>,
++  bot: Bot | null
++): Promise<void> {
++  const click = ++latestClick
++  const isLocalBot = !bot || bot.hostId === LOCAL_EXECUTION_HOST_ID
++  const outcome =
++    reference.conversation && isLocalBot
++      ? await window.api.ui.resolveBotLink(reference.url).catch(() => null)
++      : null
++  if (click !== latestClick) {
++    return
++  }
++  if (outcome?.kind === 'chat') {
++    const { openBotLink } = await import('@/hooks/ipc-events/bot-deep-link-open')
++    openBotLink(outcome)
++    return
++  }
++  await openBotLinkHome(reference.botId, reference.conversation ?? null, bot ?? undefined)
++}
++
++export function NativeChatBotPill({
++  reference,
++  text
++}: {
++  reference: Extract<OrcaReference, { kind: 'bot' }>
++  text: string
++}): React.JSX.Element {
++  const t = useTranslate()
++  const bot = useReferencedBot(reference.botId)
++  const open = (): void => void openBotReference(reference, bot)
++  const shown = { open, text }
++  if (bot) {
++    return <ListedBotPill bot={bot} {...shown} />
++  }
++  return (
++    <BotPillView
++      {...shown}
++      icon={<BotIcon className="size-full text-muted-foreground" />}
++      name={t('components.native-chat.reference.bot', 'Bot')}
++      detail={t(
++        'components.native-chat.reference.botNotListed',
++        'This bot is not on any connected computer.'
++      )}
++      state={<AgentStateDot state="idle" title={null} />}
++      stateLabel={null}
++      tone=""
++    />
++  )
++}
++
++type ShownProps = { open: () => void; text: string }
++
++function ListedBotPill({ bot, ...shown }: ShownProps & { bot: Bot }): React.JSX.Element {
++  const t = useTranslate()
++  const status = useBotHomeStatus(bot, folderWorkspaceKey(bot.folderWorkspaceId))
++  // An agent's glyphs, whose shapes differ, not the sidebar's dots, which tell done from idle by color.
++  const state = status === 'active' || status === 'inactive' ? 'idle' : status
++  const hostLabel = useBotHostLabel(bot.hostId)
++  return (
++    <BotPillView
++      {...shown}
++      icon={
++        <BotAvatar bot={bot} className="inline-flex size-full rounded-[0.2em] border-0 text-3xs" />
++      }
++      name={bot.name}
++      detail={hostLabel}
++      state={<AgentStateDot state={state} title={null} />}
++      stateLabel={bot.paused ? t('bots.row.paused', 'Paused') : agentStateLabel(state, t)}
++      tone={bot.paused ? AGENT_STATE_TONE.idle : AGENT_STATE_TONE[state]}
++    />
++  )
++}
++
++function BotPillView({
++  open,
++  text,
++  icon,
++  name,
++  detail,
++  state,
++  stateLabel,
++  tone
++}: ShownProps & {
++  icon: ReactNode
++  name: string
++  detail: string | null
++  state: ReactNode
++  stateLabel: string | null
++  tone: string
++}): React.JSX.Element {
++  const t = useTranslate()
++  return (
++    <OrcaReferenceLink
++      onOpen={open}
++      card={
++        <OrcaReferenceCard
++          icon={icon}
++          title={name}
++          subtitle={t('components.native-chat.reference.bot', 'Bot')}
++          state={state}
++          stateLabel={stateLabel}
++          detail={detail}
++        />
++      }
++    >
++      <NativeChatReferencePill
++        icon={state}
++        face={icon}
++        title={text.trim().startsWith('orca://') ? name : text}
++        state={stateLabel ? { label: stateLabel, tone } : null}
++        source={text}
++      />
++    </OrcaReferenceLink>
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatForgePill.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatForgePill.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..d341bf6fd6dc388713cb64b9fab472c4b0250ec1
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatForgePill.tsx
+@@ -0,0 +1,177 @@
++import { useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react'
++import { ForgeStateIcon } from '@/components/forge-state/ForgeState'
++import {
++  forgeStatePresentation,
++  type Forge
++} from '@/components/forge-state/forge-state-presentation'
++import { getStateLabel } from '@/components/github/work-item-state-presentation'
++import { useSectionOnScreen } from '@/components/right-sidebar/source-control/panel/section-viewport-presence'
++import { useTranslate } from '@/i18n/use-translate'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import {
++  getRepoSlugCacheVersion,
++  subscribeRepoSlugCache
++} from '@/lib/workspace/catalog/repo-slug-cache'
++import { parseGitHubIssueOrPRLink } from '../../../../../../shared/github/repositories/links'
++import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
++import { parseGitLabIssueOrMRLink } from '../../../../../../shared/new-workspace/gitlab-links'
++import { NativeChatMarkdownCodeBlockContext } from '../../markdown/native-chat-markdown-code-block-context'
++import {
++  githubPeekTarget,
++  useGitHubPeekLookup,
++  type PeekLookup
++} from '../previews/NativeChatGitHubLinkPeek'
++import { NativeChatGitHubPeekChecksStatus } from '../previews/NativeChatGitHubPeekChecksStatus'
++import { useGitLabPeekLookup, type GitLabLink } from '../previews/native-chat-gitlab-link-preview'
++import { readGitHubPreviewRouteRepo } from '../previews/native-chat-github-route-repo'
++import { NativeChatLinkPeekContext } from '../previews/native-chat-link-peek-context'
++import { isPointerText, linkText } from './native-chat-link-text'
++import { NativeChatReferencePill } from './NativeChatReferencePill'
++import { useLiveForgeItem } from './use-live-forge-item'
++
++const FORGE_PATH = /\/(?:issues|pull|work_items|merge_requests)\/(?:incident\/)?\d/i
++
++type PillProps = {
++  href: string
++  text: string
++  /** A bare `#12` or `!12`: it stays a plain link until its project has confirmed it exists. */
++  isBare: boolean
++  children: ReactNode
++}
++
++/** A GitHub or GitLab issue, pull request or merge request link as a pill; any other link's words as
++ *  they are. */
++export function ForgeLinkLabel({
++  href,
++  node,
++  isPill,
++  'data-written-link': writtenLink,
++  words
++}: {
++  href?: string
++  node?: Parameters<typeof linkText>[0]
++  isPill: boolean
++  /** Set on links the writer made; Orca made the others from bare references. */
++  'data-written-link'?: string
++  words: ReactNode
++}): ReactNode {
++  const text = linkText(node)
++  const isForgePath = isPill && FORGE_PATH.test(href ?? '')
++  const gitlab = useMemo(
++    () => (isForgePath && href ? parseGitLabIssueOrMRLink(href) : null),
++    [isForgePath, href]
++  )
++  if (!isForgePath || !href || !text.trim()) {
++    return words
++  }
++  return gitlab ? (
++    <GitLabPill link={gitlab} text={text} isBare={writtenLink === undefined}>
++      {words}
++    </GitLabPill>
++  ) : (
++    <GitHubPill href={href} text={text} isBare={writtenLink === undefined}>
++      {words}
++    </GitHubPill>
++  )
++}
++
++function GitHubPill({ href, ...shown }: PillProps): ReactNode {
++  const peek = useContext(NativeChatLinkPeekContext)
++  const link = useMemo(() => parseGitHubIssueOrPRLink(href), [href])
++  const target = useMemo(() => githubPeekTarget(peek, href), [peek, href])
++  // Another forge can use the same path, so any other host must be one a repo here has on GitHub.
++  const isDotCom = link?.slug.host === 'github.com'
++  const repos = useAppStoreKey('repos')
++  // A repo's GitHub host is known once its slug resolves, which changes the cache, not `repos`.
++  const slugCacheVersion = useSyncExternalStore(subscribeRepoSlugCache, getRepoSlugCacheVersion)
++  const isKnownHost = useMemo(
++    () =>
++      isDotCom ||
++      target?.source.kind === 'repo' ||
++      (target?.source.kind === 'routed' &&
++        slugCacheVersion >= 0 &&
++        readGitHubPreviewRouteRepo(repos, target.source.authorityKey, target.link) !== null),
++    [isDotCom, target, repos, slugCacheVersion]
++  )
++  const lookup = useGitHubPeekLookup(
++    isKnownHost ? (target?.source ?? null) : null,
++    target?.link ?? null
++  )
++  if (!link || !isKnownHost) {
++    return shown.children
++  }
++  return (
++    <ForgePill
++      {...shown}
++      forge="github"
++      type={link.type}
++      lookup={lookup}
++      project={target?.ownRepo ? null : link.slug.repo}
++      reference={`#${link.number}`}
++    />
++  )
++}
++
++function GitLabPill({ link, ...shown }: Omit<PillProps, 'href'> & { link: GitLabLink }): ReactNode {
++  const { githubRoutingAuthorityKey, gitlabProjectPath } = useContext(NativeChatLinkPeekContext)
++  const { host, path } = link.slug
++  const isOwn = host === 'gitlab.com' && path.toLowerCase() === gitlabProjectPath?.toLowerCase()
++  const lookup = useGitLabPeekLookup(githubRoutingAuthorityKey, link)
++  // Any server can use GitLab's paths: only gitlab.com and servers this host's projects use count.
++  if (!lookup && host.toLowerCase() !== 'gitlab.com') {
++    return shown.children
++  }
++  return (
++    <ForgePill
++      {...shown}
++      forge="gitlab"
++      type={link.type === 'mr' ? 'pr' : 'issue'}
++      lookup={lookup}
++      project={isOwn ? null : (path.split('/').at(-1) ?? path)}
++      reference={`${link.type === 'mr' ? '!' : '#'}${link.number}`}
++    />
++  )
++}
++
++function ForgePill({
++  forge,
++  type,
++  lookup,
++  project,
++  reference,
++  text,
++  isBare,
++  children
++}: Omit<PillProps, 'href'> & {
++  forge: Forge
++  /** What the address says it is; GitHub also serves a pull request under `/issues/`. */
++  type: GitHubWorkItem['type']
++  lookup: PeekLookup | null
++  project: string | null
++  reference: string
++}): ReactNode {
++  const t = useTranslate()
++  const [ref, isOnScreen] = useSectionOnScreen('viewport')
++  // A link still being written names other numbers on its way to the last one.
++  const { growing } = useContext(NativeChatMarkdownCodeBlockContext)
++  const { item, isStateConfirmed } = useLiveForgeItem(lookup, isOnScreen && !growing)
++  if (isBare && !item) {
++    return <span ref={ref}>{children}</span>
++  }
++  const known = isStateConfirmed ? item : null
++  const shown = known ?? { type: item?.type ?? type, state: null }
++  return (
++    <NativeChatReferencePill
++      ref={ref}
++      icon={<ForgeStateIcon forge={forge} item={shown} className="size-full" />}
++      project={project}
++      reference={reference}
++      title={isPointerText(text) ? item?.title : text}
++      state={
++        known && { label: getStateLabel(known, t), tone: forgeStatePresentation(forge, known).tone }
++      }
++      mark={known && <NativeChatGitHubPeekChecksStatus item={known} glyph={forge} />}
++      source={text}
++    />
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatItemPill.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatItemPill.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1013b46a507bef8101ccc8edb12186429b5f8d4
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatItemPill.tsx
+@@ -0,0 +1,149 @@
++import { useEffect, useMemo, useSyncExternalStore } from 'react'
++import { ListTodo } from 'lucide-react'
++import { AgentQuestionIcon } from '@/components/agent/status/AgentQuestionIcon'
++import { BotAvatar } from '@/components/bots/avatars/BotAvatar'
++import { BotItemStatusIcon } from '@/components/bots/items/BotItemStatusIcon'
++import { botItemStatusName } from '@/components/bots/items/bot-item-status-name'
++import { useSectionOnScreen } from '@/components/right-sidebar/source-control/panel/section-viewport-presence'
++import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
++import { formatUiRelativeTimeFromDate } from '@/i18n/relative-time-format'
++import { useBots, useBotsEnabled } from '@/lib/bot-catalog'
++import { botRefKey, callBotRpc, type BotRef } from '@/lib/bot-hosts'
++import { formatBotItemNumber, type BotItem } from '#shared/bots/items/bot-items'
++import { useBotItemLiveRead } from '../../bot-items/bot-item-live-read'
++import { createHoverPreviewCache } from '../previews/native-chat-hover-preview-cache'
++import { isPointerText } from './native-chat-link-text'
++import { loadBackgroundReference } from './native-chat-reference-load'
++import { BOT_ITEM_STATE_TONE } from './orca-reference-state-tone'
++import { NativeChatReferencePill } from './NativeChatReferencePill'
++import { OrcaReferenceCard, OrcaReferenceLink } from './OrcaReferenceLink'
++
++const items = createHoverPreviewCache<BotItem>({ freshMs: 60_000, maxEntries: 200 })
++
++/** The item by its number, read once on screen, then as fresh as the chat's other item chips. */
++function useNumberedItem(home: BotRef | null, number: number, load: boolean): BotItem | null {
++  const hostId = home?.hostId
++  const id = home?.id
++  const lookup = useMemo(() => {
++    if (!hostId || !id) {
++      return null
++    }
++    const bot = { hostId, id }
++    const key = `item:${botRefKey(bot)}#${number}`
++    return {
++      key,
++      subscribe: (listener: () => void) => items.subscribe(key, listener),
++      load: () =>
++        items.load(key, async () => {
++          const shown = await callBotRpc<{ item: BotItem }>(bot, 'bots.items.owner.show', {
++            item: String(number),
++            newest: true
++          })
++          return shown.item
++        })
++    }
++  }, [hostId, id, number])
++  const found = useSyncExternalStore(lookup?.subscribe ?? subscribeNothing, () =>
++    lookup ? items.read(lookup.key) : null
++  )
++  useEffect(() => {
++    if (!lookup || !load || found) {
++      return
++    }
++    const controller = new AbortController()
++    void loadBackgroundReference(lookup.key, lookup.load, controller.signal)
++    return () => controller.abort()
++  }, [lookup, load, found])
++  const live = useBotItemLiveRead(
++    found && hostId && load ? { hostId, id: found.owner.botId } : null,
++    found?.uid ?? ''
++  )
++  return live ?? found
++}
++
++const subscribeNothing = (): (() => void) => () => {}
++
++/** A link to a piece of a bot's tracked work, or to one comment on it. */
++export function NativeChatItemPill({
++  home,
++  number,
++  isComment,
++  text,
++  onOpen
++}: {
++  home: BotRef | null
++  number: number
++  isComment: boolean
++  text: string
++  onOpen: () => void
++}): React.JSX.Element {
++  const t = useTranslate()
++  const intlLocale = useIntlLocale()
++  const [ref, isOnScreen] = useSectionOnScreen('viewport')
++  const item = useNumberedItem(home, number, isOnScreen)
++  const bots = useBots(useBotsEnabled())
++  const bot = bots.find(
++    (entry) => entry.hostId === home?.hostId && entry.id === (item?.owner.botId ?? home?.id)
++  )
++  const icon = bot ? (
++    <BotAvatar bot={bot} className="inline-flex size-full rounded-[0.2em] border-0 text-3xs" />
++  ) : (
++    <ListTodo className="size-full text-muted-foreground" />
++  )
++  // Not the item list's plain dot, which an idle bot's pill has too, in another color.
++  const state =
++    item?.status === 'needs_you' ? (
++      <AgentQuestionIcon className="size-3 text-agent-question" />
++    ) : (
++      <BotItemStatusIcon status={item?.status ?? 'planned'} />
++    )
++  const stateLabel = item && botItemStatusName(item.status, t)
++  const reference = formatBotItemNumber(number)
++  const isPointer = text.trim().startsWith('orca://') || isPointerText(text)
++  return (
++    <OrcaReferenceLink
++      onOpen={onOpen}
++      card={
++        <OrcaReferenceCard
++          icon={icon}
++          title={
++            item?.title ??
++            t('components.native-chat.reference.item', 'Item {{number}}', { number: reference })
++          }
++          subtitle={[bot?.name ?? item?.owner.name, reference].filter(Boolean).join(' · ')}
++          state={state}
++          stateLabel={stateLabel}
++          detail={item ? (item.wait?.text ?? item.description) : null}
++          meta={[
++            isComment
++              ? t('components.native-chat.reference.opensComment', 'Opens the item at this comment')
++              : null,
++            item
++              ? t('components.native-chat.githubPeek.updated', 'updated {{time}}', {
++                  time: formatUiRelativeTimeFromDate(
++                    new Date(item.lastActivityAt).toISOString(),
++                    undefined,
++                    intlLocale
++                  )
++                })
++              : null
++          ]
++            .filter(Boolean)
++            .join(' · ')}
++        />
++      }
++    >
++      <NativeChatReferencePill
++        ref={ref}
++        icon={state}
++        face={bot ? icon : undefined}
++        reference={reference}
++        title={isPointer ? item?.title : text}
++        state={
++          item && stateLabel ? { label: stateLabel, tone: BOT_ITEM_STATE_TONE[item.status] } : null
++        }
++        source={text}
++      />
++    </OrcaReferenceLink>
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePill.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePill.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..777ae106d1a30ecc745f2eb17f02348f3a9ef6c2
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePill.tsx
+@@ -0,0 +1,82 @@
++import type { ReactNode } from 'react'
++import { cn } from '@/lib/class-names'
++
++// One line: the title ends in an ellipsis, and the state floats at the end so it never does. No flex
++// box, which Chromium copies with line breaks; `clip`, not `hidden`, keeps it on the text's baseline.
++// A letter stays free beside a full-width pill, so a comma or bracket after it does not start the next line.
++const PILL =
++  'inline-block max-w-[min(100%-1em,34em)] overflow-clip rounded-[0.4em] border border-chat-foreground/15 bg-chat-foreground/[0.025] px-[0.4em] align-baseline leading-[1.3] font-normal text-ellipsis text-chat-foreground select-none transition-colors hover:border-chat-foreground/30 hover:bg-chat-foreground/[0.06]'
++// Not a flex box either: a block inside one (a status dot) would copy as a line break too. Its
++// contents sit out of the line, so no glyph's own line box can make one pill taller than another.
++const GLYPH =
++  'relative me-[0.35em] inline-block size-[1em] align-[-0.15em] [&>*]:absolute [&>*]:inset-0 [&>*]:m-auto [&>*]:size-full'
++
++export type ReferencePillState = {
++  label: string
++  /** The text color that goes with it. */
++  tone: string
++}
++
++/** A reference as one line of one height: its state's icon, a short reference, its title, and the
++ *  state in words. Copying gives the link's own text, `source`, and none of what the pill adds. */
++export function NativeChatReferencePill({
++  icon,
++  face,
++  project,
++  reference,
++  title,
++  state,
++  mark,
++  source,
++  ref
++}: {
++  icon: ReactNode
++  /** Who or what it is, where that has a picture. */
++  face?: ReactNode
++  /** The project a reference is in, when it is not the chat's own. */
++  project?: string | null
++  reference?: string
++  title?: string | null
++  /** Null while nobody has confirmed a state. */
++  state?: ReferencePillState | null
++  /** A second, smaller fact that must not read as the state: CI. */
++  mark?: ReactNode
++  source: string
++  ref?: React.Ref<HTMLSpanElement>
++}): React.JSX.Element {
++  return (
++    // The copied text stays outside the flex box, whose items Chromium copies with line breaks.
++    <span data-chat-reference="" className="whitespace-nowrap">
++      <span aria-hidden data-copy-text="">
++        {source}
++      </span>
++      <span ref={ref} className={PILL}>
++        {state || mark ? (
++          <span className="float-end ms-[0.35em]">
++            {state ? <span className={cn('font-medium', state.tone)}>{state.label}</span> : null}
++            {mark ? <span className="ms-[0.3em]">{mark}</span> : null}
++          </span>
++        ) : null}
++        <span aria-hidden className={GLYPH}>
++          {icon}
++        </span>
++        {face ? (
++          <span aria-hidden className={GLYPH}>
++            {face}
++          </span>
++        ) : null}
++        {reference ? (
++          <span className="me-[0.35em] text-chat-foreground/70 tabular-nums">
++            {project ? (
++              <span className="inline-block max-w-[10em] overflow-clip text-ellipsis align-baseline">
++                {project}
++              </span>
++            ) : null}
++            {reference}
++          </span>
++        ) : null}
++        {title}
++      </span>
++    </span>
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..bbdb860e3f9e1ba90029b15f5511f4c8d00506f6
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatReferencePills.fixture.tsx
+@@ -0,0 +1,145 @@
++import { defineFixture } from '../../../../component-fixtures/component-fixture'
++import { rememberRepoSlug, repoSlugCacheKey } from '@/lib/workspace/catalog/repo-slug-cache'
++import { githubRepoIdentityKey } from '../../../../../../shared/github/repositories/repository-identity-key'
++import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
++import type { Repo } from '../../../../../../shared/repository/repo-types'
++import { NativeChatMarkdown } from '../../markdown/NativeChatMarkdown'
++import { NativeChatLinkPeekContext } from '../previews/native-chat-link-peek-context'
++
++const repo = (id: string, remoteUrl: string): Repo => ({
++  id,
++  path: `/home/fixture/${id}`,
++  displayName: id,
++  badgeColor: '#3b82f6',
++  addedAt: 0,
++  gitRemoteIdentity: {
++    canonicalKey: remoteUrl.replace('https://', ''),
++    remoteName: 'origin',
++    remoteUrl
++  }
++})
++const GITHUB = repo('app', 'https://github.com/acme/app')
++const GITLAB = repo('shop', 'https://gitlab.com/acme/web/shop')
++
++type Seed = Pick<GitHubWorkItem, 'type' | 'state' | 'title'> & Partial<GitHubWorkItem>
++const GITHUB_ITEMS: Record<number, Seed> = {
++  1: { type: 'pr', state: 'open', title: 'Share dialog: view-only links', checksStatus: 'success' },
++  2: { type: 'pr', state: 'merged', title: 'Expire share links', checksStatus: 'failure' },
++  3: { type: 'pr', state: 'closed', title: 'Share by QR code' },
++  4: { type: 'pr', state: 'draft', title: 'Share to a group', checksStatus: 'pending' },
++  5: { type: 'issue', state: 'open', title: 'Share links open as editable' },
++  6: { type: 'issue', state: 'closed', stateReason: 'completed', title: 'Copy button is missing' },
++  7: { type: 'issue', state: 'closed', stateReason: 'not_planned', title: 'Share by fax' },
++  8: {
++    type: 'pr',
++    state: 'open',
++    checksStatus: 'failure',
++    title:
++      'A title far longer than any line has room for, so it ends in an ellipsis and the state stays'
++  }
++}
++const GITLAB_ITEMS = {
++  '!1': { state: 'opened', title: 'Faster checkout', checksStatus: 'success' },
++  '!2': { state: 'merged', title: 'Demo data in every preview' },
++  '!3': { state: 'closed', title: 'Second cart' },
++  '!4': { state: 'draft', title: 'Saved carts' },
++  '#5': { state: 'opened', title: 'Cart forgets its coupon' },
++  '#6': { state: 'closed', title: 'Wrong currency on receipts' }
++} as const
++
++const gh = (number: number, name = 'app', kind = 'pull') =>
++  `https://github.com/acme/${name}/${kind}/${number}`
++const gl = (number: number, kind = 'merge_requests', path = 'acme/web/shop') =>
++  `https://gitlab.com/${path}/-/${kind}/${number}`
++
++const STATES = `GitHub: ${gh(1)}, ${gh(2)}, ${gh(3)}, ${gh(4)}, ${gh(5, 'app', 'issues')}, ${gh(6, 'app', 'issues')} and ${gh(7, 'app', 'issues')}. Not readable: ${gh(99)}.
++
++GitLab: ${gl(1)}, ${gl(2)}, ${gl(3)}, ${gl(4)}, ${gl(5, 'issues')} and ${gl(6, 'issues')}. Not readable: ${gl(99)}.`
++
++const LAYOUT = `The new demo data (!2) is merged and live, and [the faster checkout](${gl(1)}) waits for review. MR: ${gl(2)}
++
++- **Other project:** ${gh(8, 'a-project-with-a-very-long-name-indeed')}, and the sentence goes on after it.
++- **Long title:** ${gh(8)}
++- **In code:** \`#2\`, \`${gh(2)}\`
++- **Unsure:** #2 is in two projects here, so it stays text: ${gh(2, 'other')} ${gh(2, 'third')}
++
++| Change | Link |
++| --- | --- |
++| Share | ${gh(2)} |
++| Cart | ${gl(6, 'issues')} |`
++
++function seed(): void {
++  const key = repoSlugCacheKey(GITHUB)
++  if (key) {
++    rememberRepoSlug(key, githubRepoIdentityKey({ owner: 'acme', repo: 'app' }))
++  }
++  const shared = { labels: [], updatedAt: new Date().toISOString(), author: 'sam-dev' }
++  window.api.gh.workItemByOwnerRepo = async ({ number, owner, repo: name }) => {
++    const item = GITHUB_ITEMS[number]
++    return item
++      ? {
++          ...shared,
++          ...item,
++          id: `${name}-${number}`,
++          number,
++          url: `https://github.com/${owner}/${name}/${item.type === 'pr' ? 'pull' : 'issues'}/${number}`
++        }
++      : null
++  }
++  window.api.gl.workItemByPath = async ({ iid, type, path }) => {
++    const item = Object.entries(GITLAB_ITEMS).find(
++      ([reference]) => reference === `${type === 'mr' ? '!' : '#'}${iid}`
++    )?.[1]
++    return item
++      ? {
++          ...shared,
++          id: `${path}-${iid}`,
++          type,
++          number: iid,
++          title: item.title,
++          state: item.state,
++          url: gl(iid, undefined, path),
++          ...('checksStatus' in item
++            ? {
++                checksSummary: {
++                  state: item.checksStatus,
++                  total: 1,
++                  passed: 1,
++                  failed: 0,
++                  pending: 0,
++                  skipped: 0,
++                  neutral: 0
++                }
++              }
++            : {})
++        }
++      : null
++  }
++}
++
++const PEEK = {
++  githubRepo: null,
++  githubRoutingAuthorityKey: 'local',
++  webPreviews: null
++} as const
++
++const reply = (content: string, width = 760) =>
++  defineFixture({
++    width,
++    store: { repos: [GITHUB, GITLAB] },
++    setup: seed,
++    render: () => (
++      <NativeChatLinkPeekContext.Provider value={PEEK}>
++        <div className="native-chat-appearance p-5 text-sm leading-relaxed text-chat-foreground">
++          <NativeChatMarkdown content={content} variant="document" />
++        </div>
++      </NativeChatLinkPeekContext.Provider>
++    ),
++    interact: async () => {
++      await new Promise((resolve) => setTimeout(resolve, 900))
++    }
++  })
++
++export const states = reply(STATES)
++export const layout = reply(LAYOUT)
++export const narrow = reply(LAYOUT, 320)
+diff --git a/src/renderer/src/components/native-chat/links/references/NativeChatWorkspacePill.tsx b/src/renderer/src/components/native-chat/links/references/NativeChatWorkspacePill.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..cef830e536cacbffcce91149ad93bdfadf5a74b1
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/NativeChatWorkspacePill.tsx
+@@ -0,0 +1,78 @@
++import { FolderGit2 } from 'lucide-react'
++import { toast } from 'sonner'
++import { AgentStateDot, agentStateLabel } from '@/components/agent/status/AgentStateDot'
++import { useBotHostLabel } from '@/components/bots/hosts/use-bot-host-label'
++import { useWorktreeActivityStatus } from '@/components/sidebar/workspace-card/activity/use-worktree-activity-status'
++import { useTranslate } from '@/i18n/use-translate'
++import { activateAndRevealWorkspaceWithOutcome } from '@/lib/workspace/activation/worktree-activation'
++import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-target'
++import { useWorktreeById } from '@/store/workspaces/selection/use-selected-worktree'
++import { LOCAL_EXECUTION_HOST_ID } from '../../../../../../shared/execution-host/execution-host'
++import { useNativeChatVisualOwner } from '../../media/visuals/native-chat-visual-owner'
++import { AGENT_STATE_TONE } from './orca-reference-state-tone'
++import { NativeChatReferencePill } from './NativeChatReferencePill'
++import { OrcaReferenceCard, OrcaReferenceLink } from './OrcaReferenceLink'
++
++/** A workspace on the linking chat's host, drawn from what this window already shows of it. */
++export function NativeChatWorkspacePill({
++  workspaceId,
++  text
++}: {
++  workspaceId: string
++  text: string
++}): React.JSX.Element {
++  const t = useTranslate()
++  const owner = useNativeChatVisualOwner()
++  const hostId = owner ? getRuntimeTargetHostId(owner.target) : undefined
++  const workspace = useWorktreeById(workspaceId, hostId)
++  const activity = useWorktreeActivityStatus(workspaceId)
++  const status = workspace ? activity : null
++  const hostLabel = useBotHostLabel(hostId ?? LOCAL_EXECUTION_HOST_ID)
++  const dot = status === 'active' || status === 'inactive' || !status ? 'idle' : status
++  const kind = t('components.native-chat.reference.workspace', 'Workspace')
++  const name = workspace?.displayName || kind
++  const icon = <FolderGit2 className="size-full text-muted-foreground" />
++  const state = <AgentStateDot state={dot} title={null} />
++  const stateLabel = status && agentStateLabel(dot, t)
++  const open = (): void => {
++    const outcome = activateAndRevealWorkspaceWithOutcome(workspaceId, { executionHostId: hostId })
++    if ('refused' in outcome && !outcome.refused.failureNotified) {
++      toast.error(
++        t(
++          'components.native-chat.reference.workspaceNotListed',
++          'This workspace is no longer in Orca.'
++        )
++      )
++    }
++  }
++  return (
++    <OrcaReferenceLink
++      onOpen={open}
++      card={
++        <OrcaReferenceCard
++          icon={icon}
++          title={name}
++          subtitle={[kind, hostLabel].filter(Boolean).join(' · ')}
++          state={state}
++          stateLabel={stateLabel}
++          detail={
++            workspace
++              ? workspace.path
++              : t(
++                  'components.native-chat.reference.workspaceNotListed',
++                  'This workspace is no longer in Orca.'
++                )
++          }
++        />
++      }
++    >
++      <NativeChatReferencePill
++        icon={state}
++        face={icon}
++        title={/^(?:worktree|folder):/.test(text.trim()) ? name : text}
++        state={stateLabel ? { label: stateLabel, tone: AGENT_STATE_TONE[dot] } : null}
++        source={text}
++      />
++    </OrcaReferenceLink>
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/OrcaReferenceLink.tsx b/src/renderer/src/components/native-chat/links/references/OrcaReferenceLink.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..545067cdd9309fafc0d3210341baa2ca8b2c87f9
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/OrcaReferenceLink.tsx
+@@ -0,0 +1,83 @@
++import type { ReactNode } from 'react'
++import { NativeChatLinkPeek } from '../previews/NativeChatLinkPeek'
++
++/** A link to something in Orca: no address for a browser, so it opens by click or Enter. */
++export function OrcaReferenceLink({
++  card,
++  onOpen,
++  children
++}: {
++  card: ReactNode
++  onOpen: () => void
++  children: ReactNode
++}): React.JSX.Element {
++  return (
++    <NativeChatLinkPeek href={undefined} card={card}>
++      <a
++        role="link"
++        tabIndex={0}
++        className="cursor-pointer"
++        onClick={(event) => {
++          event.stopPropagation()
++          onOpen()
++        }}
++        onKeyDown={(event) => {
++          if (event.key === 'Enter') {
++            onOpen()
++          }
++        }}
++      >
++        {children}
++      </a>
++    </NativeChatLinkPeek>
++  )
++}
++
++/** The card of an agent, a bot or a bot item: its face, its name and kind, its state, and what it says. */
++export function OrcaReferenceCard({
++  icon,
++  title,
++  subtitle,
++  state,
++  stateLabel,
++  detail,
++  meta
++}: {
++  icon: ReactNode
++  title: string
++  subtitle: string
++  state: ReactNode
++  stateLabel: string | null
++  detail?: string | null
++  meta?: string | null
++}): React.JSX.Element {
++  return (
++    <div className="flex flex-col gap-1.5">
++      <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
++        <span className="flex min-w-0 items-center gap-1.5">
++          <span className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
++          <span className="min-w-0 truncate" title={subtitle}>
++            {subtitle}
++          </span>
++        </span>
++        {stateLabel ? (
++          <span className="inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full border border-border px-1.5 text-2xs font-medium text-foreground">
++            <span aria-hidden className="inline-flex">
++              {state}
++            </span>
++            {stateLabel}
++          </span>
++        ) : null}
++      </div>
++      <div className="line-clamp-2 text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
++        {title}
++      </div>
++      {detail ? (
++        <div className="line-clamp-3 text-xs text-muted-foreground [overflow-wrap:anywhere]">
++          {detail}
++        </div>
++      ) : null}
++      {meta ? <div className="text-xs text-muted-foreground">{meta}</div> : null}
++    </div>
++  )
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/native-chat-chat-message-open.ts b/src/renderer/src/components/native-chat/links/references/native-chat-chat-message-open.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5528a9654b362bf093fe2ca03470a5d07bfd2fa9
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/native-chat-chat-message-open.ts
+@@ -0,0 +1,64 @@
++import { toast } from 'sonner'
++import { translate } from '@/i18n/i18n'
++import { resolveAgentMessageSenderTarget } from '@/components/native-chat/messages/agent-senders/native-chat-agent-message-sender-target'
++import { openDesktopStructuredSession } from '@/lib/agent-session/open/activate-ai-vault-structured-session'
++import { targetBotLinkItemAndTell } from '@/lib/agent-session/open/bot-link-item-outcome'
++import { useAppStore } from '@/store'
++import type { AgentMessageSender } from '../../../../../../shared/agent-session/journal/agent-session-message-source'
++import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
++
++function sayMessageGone(): void {
++  toast.info(
++    translate(
++      'components.native-chat.reference.messageGone',
++      'That message is no longer in this chat.'
++    )
++  )
++}
++
++/** Opens a chat on the linking chat's host at one of its messages, and says when that message is gone. */
++export async function openChatAtMessage(
++  sender: AgentMessageSender,
++  messageId: string,
++  chatWorktreeId: string | null,
++  target: RuntimeClientTarget | undefined,
++  name: string | null
++): Promise<void> {
++  const found = resolveAgentMessageSenderTarget(
++    useAppStore.getState(),
++    sender,
++    chatWorktreeId,
++    target,
++    undefined
++  )
++  const located = found.kind === 'located' ? found.location : null
++  if (located?.sessionId) {
++    // The path plugins use, which also reaches a chat another window holds.
++    const { openPluginChat } = await import('@/components/plugins/view/plugin-view-chat-open')
++    const reply = await openPluginChat({
++      kind: 'open-chat',
++      requestId: 'chat-link',
++      workspaceId: located.worktreeId,
++      sessionId: located.sessionId,
++      messageId
++    })
++    if (reply.ok && 'message' in reply && reply.message === 'not_found') {
++      sayMessageGone()
++    }
++    return
++  }
++  const opened = await openDesktopStructuredSession(
++    { kind: 'sender', party: sender.party, messageIds: [], displayName: name ?? undefined },
++    {
++      target,
++      retry: () => openChatAtMessage(sender, messageId, chatWorktreeId, target, name)
++    }
++  )
++  if (opened.kind === 'opened') {
++    targetBotLinkItemAndTell(opened.target.sessionId, messageId, (outcome) => {
++      if (outcome === 'not_found') {
++        sayMessageGone()
++      }
++    })
++  }
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/native-chat-link-text.ts b/src/renderer/src/components/native-chat/links/references/native-chat-link-text.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..876755bdd6e57ace36e59bf8da42b321dc23d62f
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/native-chat-link-text.ts
+@@ -0,0 +1,16 @@
++type TextNode = { type: string; value?: string; children?: readonly TextNode[] }
++
++/** The words a link's Markdown gives it. */
++export function linkText(node: TextNode | undefined): string {
++  return node?.value ?? node?.children?.map(linkText).join('') ?? ''
++}
++
++const WEB_ADDRESS = /^https?:\/\//i
++const NUMBERED =
++  /^(?:(?:pull request|merge request|pr|mr|issue)\s*)?(?:[\w.-]+(?:\/[\w.-]+)*)?[#!]\d+$/i
++
++/** Words that only point (`PR #12`, the address itself), which the real title can replace. */
++export function isPointerText(text: string): boolean {
++  const words = text.trim()
++  return WEB_ADDRESS.test(words) || NUMBERED.test(words)
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/native-chat-reference-load.ts b/src/renderer/src/components/native-chat/links/references/native-chat-reference-load.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d17844ab9bb28ed2e4d6fc22648ec0456a7278f
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/native-chat-reference-load.ts
+@@ -0,0 +1,32 @@
++import { loadBackgroundGitHubPreview } from '../previews/github-background-preview-admission'
++
++// A private, deleted or unreachable target is asked again on hover, not each time it scrolls past.
++const FAILED_RETRY_MS = 5 * 60_000
++const FAILED_LIMIT = 500
++const failedAt = new Map<string, number>()
++
++function rememberFailure(key: string): void {
++  failedAt.delete(key)
++  failedAt.set(key, Date.now())
++  const oldest = failedAt.keys().next().value
++  if (failedAt.size > FAILED_LIMIT && oldest !== undefined) {
++    failedAt.delete(oldest)
++  }
++}
++
++/** Reads a link's details for its pill: two at a time across every chat, and never throws. */
++export async function loadBackgroundReference(
++  key: string,
++  load: () => Promise<unknown>,
++  signal: AbortSignal
++): Promise<void> {
++  if (Date.now() - (failedAt.get(key) ?? -FAILED_RETRY_MS) < FAILED_RETRY_MS) {
++    return
++  }
++  const value = await loadBackgroundGitHubPreview(load, signal).catch(() => null)
++  if (value) {
++    failedAt.delete(key)
++  } else if (!signal.aborted) {
++    rememberFailure(key)
++  }
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/orca-reference-state-tone.ts b/src/renderer/src/components/native-chat/links/references/orca-reference-state-tone.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b765ac24ac169f06bf3f0f8e8f2231b0763e1f6
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/orca-reference-state-tone.ts
+@@ -0,0 +1,30 @@
++import type { AgentDotState } from '@/components/agent/status/AgentStateDot'
++import type { BotItemStatus } from '#shared/bots/items/bot-items'
++
++const WORKING = 'text-agent-working-text'
++const NEEDS_YOU = 'text-agent-question-text'
++const DONE = 'text-status-success'
++const QUIET = 'text-muted-foreground'
++
++export const AGENT_STATE_TONE: Record<AgentDotState, string> = {
++  working: WORKING,
++  monitoring: WORKING,
++  blocked: NEEDS_YOU,
++  waiting: NEEDS_YOU,
++  permission: NEEDS_YOU,
++  failed: 'text-destructive',
++  done: DONE,
++  interrupted: QUIET,
++  idle: QUIET,
++  unverifiable: QUIET,
++  unconfirmed: QUIET
++}
++
++export const BOT_ITEM_STATE_TONE: Record<BotItemStatus, string> = {
++  planned: QUIET,
++  working: WORKING,
++  waiting: QUIET,
++  needs_you: NEEDS_YOU,
++  done: DONE,
++  canceled: QUIET
++}
+diff --git a/src/renderer/src/components/native-chat/links/references/use-live-forge-item.ts b/src/renderer/src/components/native-chat/links/references/use-live-forge-item.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc28e1d05d78175e02fe77243655e4e5226127c6
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/links/references/use-live-forge-item.ts
+@@ -0,0 +1,95 @@
++import { useEffect, useReducer, useSyncExternalStore } from 'react'
++import type { GitHubWorkItem } from '../../../../../../shared/github/work-items/work-item-types'
++import type { PeekLookup } from '../previews/NativeChatGitHubLinkPeek'
++import { loadBackgroundReference } from './native-chat-reference-load'
++
++const MINUTE = 60_000
++// With many references in view each waits longer, so all of them together ask about ten times a minute.
++const SPACING_MS = 6_000
++// Past this without an answer, a state that can still change is no longer claimed.
++const UNCONFIRMED_AFTER_MS = 10 * MINUTE
++const CLOSED_REFRESH_MS = 10 * MINUTE
++
++let watched = 0
++
++const subscribeNothing = (): (() => void) => () => {}
++
++function subscribeVisibility(listener: () => void): () => void {
++  document.addEventListener('visibilitychange', listener)
++  return () => document.removeEventListener('visibilitychange', listener)
++}
++
++function refreshDelay(lookup: PeekLookup, now: number): number {
++  const interval =
++    lookup.read()?.state === 'closed' ? CLOSED_REFRESH_MS : Math.max(MINUTE, watched * SPACING_MS)
++  const readAt = lookup.readAt()
++  // After a failure, or when due at once, still wait: the failed lookup keeps its own longer pause.
++  const wait = readAt ? readAt + interval - now : interval
++  return (wait > 0 ? wait : interval) + 250
++}
++
++/** Whether a state read at `readAt` may still be shown as current. Merged is final. */
++export function isForgeStateConfirmed(
++  state: GitHubWorkItem['state'],
++  readAt: number,
++  now: number
++): boolean {
++  return (
++    state === 'merged' ||
++    now - readAt < UNCONFIRMED_AFTER_MS + (state === 'closed' ? CLOSED_REFRESH_MS : 0)
++  )
++}
++
++/** Reads `lookup` now and again on its schedule until it is merged; returns the stop. */
++function watchForgeItem(lookup: PeekLookup, onRead: () => void): () => void {
++  const controller = new AbortController()
++  let timer: ReturnType<typeof setTimeout> | undefined
++  const read = async (): Promise<void> => {
++    await loadBackgroundReference(lookup.key, lookup.load, controller.signal)
++    if (controller.signal.aborted) {
++      return
++    }
++    onRead()
++    if (lookup.read()?.state !== 'merged') {
++      timer = setTimeout(() => void read(), refreshDelay(lookup, Date.now()))
++    }
++  }
++  watched += 1
++  onRead()
++  void read()
++  return () => {
++    watched -= 1
++    clearTimeout(timer)
++    controller.abort()
++  }
++}
++
++/** A link's item, read again while it is in view in a visible window until it is merged. */
++export function useLiveForgeItem(
++  lookup: PeekLookup | null,
++  isInView: boolean
++): { item: GitHubWorkItem | null; isStateConfirmed: boolean } {
++  const item = useSyncExternalStore(
++    lookup?.subscribe ?? subscribeNothing,
++    () => lookup?.read() ?? null
++  )
++  const isWindowVisible = useSyncExternalStore(
++    subscribeVisibility,
++    () => document.visibilityState === 'visible'
++  )
++  const [now, readClock] = useReducer(
++    () => Date.now(),
++    undefined,
++    () => Date.now()
++  )
++  const isWatching = isInView && isWindowVisible
++  useEffect(
++    () => (lookup && isWatching ? watchForgeItem(lookup, readClock) : undefined),
++    [lookup, isWatching]
++  )
++  return {
++    item,
++    isStateConfirmed:
++      item !== null && lookup !== null && isForgeStateConfirmed(item.state, lookup.readAt(), now)
++  }
++}
+diff --git a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
+index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf7f8d0772 100644
+--- a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
++++ b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
+@@ -3,9 +3,7 @@ import {
+   cloneElement,
+   isValidElement,
+   useContext,
+-  useEffect,
+   useMemo,
+-  useState,
+   type ComponentProps,
+   type ReactNode
+ } from 'react'
+@@ -45,7 +43,10 @@ import {
+ import { isBoldOnlyParagraph } from './native-chat-bold-paragraph'
+ import { useNativeChatInsightQuotes, withInsightCallouts } from './native-chat-insight-callout'
+ import { remarkNativeChatListItemNumbers } from './native-chat-markdown-list-item-numbers'
+-import { createNativeChatItemLinkExtension } from './native-chat-markdown-item-links'
++import { createNativeChatOrcaLinkExtension } from './native-chat-markdown-orca-references'
++import { useBareForgeReferences } from './native-chat-markdown-bare-references'
++import { useWordFadeArmed } from './use-word-fade-armed'
++import { ForgeLinkLabel } from '../links/references/NativeChatForgePill'
+ import { NativeChatLinkPeek } from '../links/previews/NativeChatLinkPeek'
+ import {
+   createNativeChatMentionExtension,
+@@ -60,20 +61,6 @@ import { useNativeChatLinkClick } from '../links/actions/native-chat-link-click-
+ import { renderNativeChatFindDrawnSource } from '../viewport/find/NativeChatFindDrawnSource'
+ import './native-chat-markdown.css'
+ 
+-/** Existing words stay opaque when a reply first starts growing. */
+-function useWordFadeArmed(fading: boolean): boolean {
+-  const [armed, setArmed] = useState(false)
+-  useEffect(() => {
+-    if (!fading) {
+-      setArmed(false)
+-      return
+-    }
+-    const frame = requestAnimationFrame(() => setArmed(true))
+-    return () => cancelAnimationFrame(frame)
+-  }, [fading])
+-  return armed && fading
+-}
+-
+ type NativeChatMarkdownProps = Omit<
+   ComponentProps<typeof CommentMarkdown>,
+   | 'fileLinkExists'
+@@ -122,7 +109,7 @@ function withFileDestinations(
+       )
+     : null
+   // Mentions draw their spans over a visual's, as the merge below already lets them.
+-  const items = createNativeChatItemLinkExtension(
++  const orcaLinks = createNativeChatOrcaLinkExtension(
+     mentions?.components.span ?? visualExtension?.components.span
+   )
+   return {
+@@ -130,7 +117,7 @@ function withFileDestinations(
+       ...(visualExtension?.remarkPlugins ?? []),
+       remarkNativeChatFileDestinations,
+       ...(mentions?.remarkPlugins ?? []),
+-      ...items.remarkPlugins
++      ...orcaLinks.remarkPlugins
+     ],
+     extraFlowSyntaxMarkers: visualExtension?.remarkPlugins.length
+       ? visualExtension.extraFlowSyntaxMarkers
+@@ -142,10 +129,14 @@ function withFileDestinations(
+       span: [
+         ...(visualExtension?.sanitizeAttributes.span ?? []),
+         ...(mentions?.sanitizeAttributes.span ?? []),
+-        ...(items.sanitizeAttributes.span ?? [])
++        ...(orcaLinks.sanitizeAttributes.span ?? [])
+       ]
+     },
+-    components: { ...visualExtension?.components, ...mentions?.components, ...items.components }
++    components: {
++      ...visualExtension?.components,
++      ...mentions?.components,
++      ...orcaLinks.components
++    }
+   }
+ }
+ 
+@@ -287,7 +278,8 @@ function createNativeChatImageExtension(
+           <NativeChatMarkdownImageFallback src={src} alt={alt} Anchor={Anchor} />
+         ),
+       a: (props) => {
+-        const renderAnchor = (children: ReactNode): ReactNode => {
++        const renderAnchor = (words: ReactNode): ReactNode => {
++          const children = <ForgeLinkLabel {...props} isPill={documentVariant} words={words} />
+           const anchor =
+             typeof Anchor === 'function' ? (
+               <Anchor {...props}>{children}</Anchor>
+@@ -357,7 +349,7 @@ export function NativeChatMarkdown({
+   // A Slack message's drawn form has its tokens drawn already.
+   const chatSlackPeople = useContext(NativeChatSlackPeopleContext)
+   const slackPeople = slackMentions ? null : chatSlackPeople
+-  const extension = useMemo(
++  const baseExtension = useMemo(
+     () =>
+       createNativeChatImageExtension(
+         visualExtension,
+@@ -400,6 +392,7 @@ export function NativeChatMarkdown({
+     () => ({ rowKey, growing: contentGrowing }),
+     [rowKey, contentGrowing]
+   )
++  const extension = useBareForgeReferences(baseExtension, content, variant, contentGrowing)
+   return (
+     <NativeChatMarkdownCodeBlockContext.Provider value={codeBlockContext}>
+       <CommentMarkdownCarouselImageContext.Provider
+diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..396b87ea4172818b53ad38ede27a843eb6e4c02c
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-bare-references.ts
+@@ -0,0 +1,67 @@
++import { useContext, useMemo } from 'react'
++import type { CommentMarkdownExtension } from '@/components/comment-markdown/CommentMarkdown'
++import {
++  linkBareForgeReferences,
++  mentionedForgeAddresses
++} from '../../../../../shared/native-chat/references/bare-forge-references'
++import { nativeChatLinksBareGitHubReferences } from '../../../../../shared/native-chat/settings/native-chat-appearance-settings'
++import { useAppStoreKey } from '@/store/use-app-store-keys'
++import { NativeChatLinkPeekContext } from '../links/previews/native-chat-link-peek-context'
++
++/** On links the writer made, so one Orca makes of a bare `#12` can be told apart. */
++const WRITTEN_LINK_PROPERTY = 'dataWrittenLink'
++
++type MarkdownNode = {
++  type: string
++  value?: string
++  url?: string
++  data?: { hProperties?: Record<string, string> }
++  children?: MarkdownNode[]
++}
++
++function markWrittenLinks(node: MarkdownNode): void {
++  for (const child of node.children ?? []) {
++    if ((child.type === 'link' || child.type === 'linkReference') && !child.data) {
++      child.data = { hProperties: { [WRITTEN_LINK_PROPERTY]: '' } }
++    }
++    markWrittenLinks(child)
++  }
++}
++
++/** Adds links for a document's bare `#12` and `!12` where their project is certain. The result stays the
++ *  same object while nothing changes, since a new one remounts the message. Text that still grows waits:
++ *  the address that settles a number may be yet to come. */
++export function useBareForgeReferences(
++  extension: CommentMarkdownExtension,
++  content: string,
++  variant: 'compact' | 'document' | undefined,
++  isGrowing: boolean
++): CommentMarkdownExtension {
++  const { gitlabProjectPath = null } = useContext(NativeChatLinkPeekContext)
++  const isDocument = variant === 'document'
++  const linksBare = useAppStoreKey('settings', nativeChatLinksBareGitHubReferences)
++  const mentions = useMemo(
++    () => (isDocument && !isGrowing ? JSON.stringify([...mentionedForgeAddresses(content)]) : '[]'),
++    [content, isDocument, isGrowing]
++  )
++  return useMemo(() => {
++    if (!isDocument) {
++      return extension
++    }
++    const entries: [string, string][] = JSON.parse(mentions)
++    const targets = { mentioned: new Map(entries), gitlabProjectPath }
++    const isCertain = linksBare && (entries.length > 0 || gitlabProjectPath !== null)
++    return {
++      ...extension,
++      sanitizeAttributes: {
++        ...extension.sanitizeAttributes,
++        a: [...(extension.sanitizeAttributes.a ?? []), WRITTEN_LINK_PROPERTY]
++      },
++      remarkPlugins: [
++        ...extension.remarkPlugins,
++        () => markWrittenLinks,
++        ...(isCertain ? [() => (tree: MarkdownNode) => linkBareForgeReferences(tree, targets)] : [])
++      ]
++    }
++  }, [extension, gitlabProjectPath, isDocument, linksBare, mentions])
++}
+diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-item-links.tsx b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-item-links.tsx
+index 62fdb2e492c761415d542f9f94290808e28807bd..1586b8c70c285dd9131428ef4f39bb5c9ea4baf2 100644
+--- a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-item-links.tsx
++++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-item-links.tsx
+@@ -1,12 +1,6 @@
+-// An agent's `[words](item:<n>)` in a chat whose home is a bot's or a group's: the words open that
++// An agent's `[words](item:<n>)`, or `item:<n>#e<id>` for one comment on it, in a chat whose home is a bot's or a group's: the words open that
+ // item (botItemPanel picks the panel). In any other chat they stay plain words: no item opens there.
+-import {
+-  createContext,
+-  useContext,
+-  type ComponentPropsWithoutRef,
+-  type ElementType,
+-  type KeyboardEvent
+-} from 'react'
++import { createContext, useContext, type ComponentPropsWithoutRef, type ElementType } from 'react'
+ import type { Components, ExtraProps } from 'react-markdown'
+ import type { CommentMarkdownExtension } from '@/components/comment-markdown/CommentMarkdown'
+ import {
+@@ -23,9 +17,14 @@ import { useAppStoreKey } from '@/store/use-app-store-keys'
+ import type { Bot } from '../../../../../shared/bot-types'
+ import type { BotGroup } from '../../../../../shared/bots/bot-group'
+ import { botOfHomeWorkspace } from '../../../../../shared/bots/workspaces/bot-homes'
+-import { botItemReferenceNumber } from '../../../../../shared/bots/items/bot-item-references'
++import {
++  botItemReferenceEvent,
++  botItemReferenceNumber
++} from '../../../../../shared/bots/items/bot-item-references'
+ import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+ import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
++import { linkText } from '../links/references/native-chat-link-text'
++import { NativeChatItemPill } from '../links/references/NativeChatItemPill'
+ import { useNativeChatVisualOwner } from '../media/visuals/native-chat-visual-owner'
+ 
+ // Hast property sanitize must let through to the span renderer.
+@@ -45,7 +44,11 @@ function markItemLinks(node: MarkdownNode): void {
+       markItemLinks(child)
+       continue
+     }
+-    child.data = { hName: 'span', hProperties: { [ITEM_PROPERTY]: String(number) } }
++    const event = botItemReferenceEvent(child.url)
++    child.data = {
++      hName: 'span',
++      hProperties: { [ITEM_PROPERTY]: event ? `${number}#${event}` : String(number) }
++    }
+   }
+ }
+ 
+@@ -62,12 +65,17 @@ function chatGroup(
+ // Activity floats over an unrelated workspace, even when the item belongs to another computer.
+ export const ActivityItemLinkBotContext = createContext<Bot | null>(null)
+ 
+-function openChatItem(home: BotItemLinkHome, number: number, always?: Bot): void {
++function openChatItem(
++  home: BotItemLinkHome,
++  number: number,
++  event: string | null,
++  always?: Bot
++): void {
+   void runBotItemLinkOpen(
+-    [home.bot.hostId, home.bot.id, 'item', number],
++    [home.bot.hostId, home.bot.id, 'item', number, ...(event ? [event] : [])],
+     async (signal, openPage) =>
+       sayBotItemNotOpened(
+-        await openBotItemNumber(home, number, openPage, { signal, always }),
++        await openBotItemNumber(home, number, openPage, { signal, always, event }),
+         home.bot.hostId
+       )
+   )
+@@ -80,7 +88,17 @@ export function createNativeChatItemLinkExtension(
+   span?: Components['span']
+ ): Pick<CommentMarkdownExtension, 'remarkPlugins' | 'sanitizeAttributes' | 'components'> {
+   const Span: ElementType = span ?? 'span'
+-  function ItemLink({ number, children }: { number: number; children: React.ReactNode }) {
++  function ItemLink({
++    number,
++    event,
++    text,
++    children
++  }: {
++    number: number
++    event: string | null
++    text: string
++    children: React.ReactNode
++  }) {
+     const activityBot = useContext(ActivityItemLinkBotContext)
+     const owner = useNativeChatVisualOwner()
+     const activeWorktreeId = useAppStoreKey('activeWorktreeId', (activeWorktreeId) =>
+@@ -105,33 +123,29 @@ export function createNativeChatItemLinkExtension(
+     if (!home) {
+       return <>{children}</>
+     }
+-    const open = (): void => openChatItem(home, number, activityBot ?? undefined)
+     return (
+-      <a
+-        role="link"
+-        tabIndex={0}
+-        className="cursor-pointer underline"
+-        onClick={open}
+-        onKeyDown={(event: KeyboardEvent) => {
+-          if (event.key === 'Enter') {
+-            open()
+-          }
+-        }}
+-      >
+-        {children}
+-      </a>
++      <NativeChatItemPill
++        home={home.bot}
++        number={number}
++        isComment={event !== null}
++        text={text}
++        onOpen={() => openChatItem(home, number, event, activityBot ?? undefined)}
++      />
+     )
+   }
+   function ItemLinkSpan({
+-    node: _node,
++    node,
+     'data-orca-bot-item': item,
+     ...props
+   }: SpanProps & { 'data-orca-bot-item'?: string }): React.JSX.Element {
+-    const number = item === undefined ? null : botItemReferenceNumber(`item:${item}`)
++    const target = item === undefined ? null : `item:${item}`
++    const number = botItemReferenceNumber(target)
+     return number === null ? (
+       <Span {...props} />
+     ) : (
+-      <ItemLink number={number}>{props.children}</ItemLink>
++      <ItemLink number={number} event={botItemReferenceEvent(target)} text={linkText(node)}>
++        {props.children}
++      </ItemLink>
+     )
+   }
+   return {
+diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown-orca-references.tsx b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-orca-references.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..89bd5dc7bccf1c4a64bf3d86611a4b18d60c357b
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown-orca-references.tsx
+@@ -0,0 +1,161 @@
++// Agents, chats, bots and bot items an agent points at, as a link or as the bare address in its words.
++import type { ComponentPropsWithoutRef, ElementType } from 'react'
++import type { Components, ExtraProps } from 'react-markdown'
++import type { CommentMarkdownExtension } from '@/components/comment-markdown/CommentMarkdown'
++import { openBotLinkItem } from '@/lib/bot-link-open'
++import {
++  parseOrcaReference,
++  splitOrcaReferences
++} from '../../../../../shared/native-chat/references/orca-reference-links'
++import { createNativeChatItemLinkExtension } from './native-chat-markdown-item-links'
++import { linkText } from '../links/references/native-chat-link-text'
++import { NativeChatAgentPill } from '../links/references/NativeChatAgentPill'
++import { NativeChatBotPill, useReferencedBot } from '../links/references/NativeChatBotPill'
++import { NativeChatItemPill } from '../links/references/NativeChatItemPill'
++import { NativeChatWorkspacePill } from '../links/references/NativeChatWorkspacePill'
++
++// Hast property sanitize must let through to the span renderer, which reads it again from scratch.
++const REFERENCE_PROPERTY = 'dataOrcaReference'
++const SKIPPED = new Set(['code', 'inlineCode', 'html', 'math', 'inlineMath'])
++
++type MarkdownNode = {
++  type: string
++  value?: string
++  url?: string
++  identifier?: string
++  data?: { hName?: string; hProperties?: Record<string, string> }
++  children?: MarkdownNode[]
++}
++
++const referenceData = (target: string): MarkdownNode['data'] => ({
++  hName: 'span',
++  hProperties: { [REFERENCE_PROPERTY]: target }
++})
++
++/** Each label's first definition, as CommonMark resolves `[words][label]`; only Orca ones make pills. */
++function firstDefinitions(
++  node: MarkdownNode,
++  found = new Map<string, string>()
++): Map<string, string> {
++  if (node.type === 'definition' && node.identifier) {
++    const identifier = node.identifier.toUpperCase()
++    if (!found.has(identifier)) {
++      found.set(identifier, node.url ?? '')
++    }
++  }
++  for (const child of node.children ?? []) {
++    firstDefinitions(child, found)
++  }
++  return found
++}
++
++function markReferences(node: MarkdownNode, definitions: Map<string, string>): void {
++  if (SKIPPED.has(node.type) || !node.children) {
++    return
++  }
++  node.children = node.children.flatMap((child) => {
++    const target =
++      child.type === 'link'
++        ? child.url
++        : child.type === 'linkReference'
++          ? definitions.get(child.identifier?.toUpperCase() ?? '')
++          : undefined
++    if (child.type === 'link' || child.type === 'linkReference') {
++      // Never into a link's words: a pill there would be a link inside a link.
++      if (!child.data && target && parseOrcaReference(target)) {
++        child.data = referenceData(target)
++      }
++      return [child]
++    }
++    const parts =
++      child.type === 'text' && !child.data ? splitOrcaReferences(child.value ?? '') : null
++    if (!parts) {
++      markReferences(child, definitions)
++      return [child]
++    }
++    return parts.map(({ text, reference }): MarkdownNode => ({
++      type: 'text',
++      value: text,
++      ...(reference ? { data: referenceData(text) } : {})
++    }))
++  })
++}
++
++function OrcaReferencePill({
++  target,
++  text,
++  children
++}: {
++  target: string
++  text: string
++  children: React.ReactNode
++}): React.ReactNode {
++  const reference = parseOrcaReference(target)
++  switch (reference?.kind) {
++    case 'agent':
++      return <NativeChatAgentPill reference={reference} text={text} />
++    case 'bot':
++      return <NativeChatBotPill reference={reference} text={text} />
++    case 'bot-item':
++      return <LinkedBotItemPill botId={reference.botId} number={reference.number} text={text} />
++    case 'workspace':
++      return <NativeChatWorkspacePill workspaceId={reference.workspaceId} text={text} />
++    case undefined:
++      return children
++  }
++}
++
++function LinkedBotItemPill({
++  botId,
++  number,
++  ...shown
++}: {
++  botId: string
++  number: number
++  text: string
++}): React.JSX.Element {
++  const home = useReferencedBot(botId)
++  return (
++    <NativeChatItemPill
++      {...shown}
++      home={home}
++      number={number}
++      isComment={false}
++      onOpen={() => void openBotLinkItem(botId, number, home ?? undefined)}
++    />
++  )
++}
++
++type SpanProps = ComponentPropsWithoutRef<'span'> & ExtraProps
++
++/** Links to agents, bots and their items as pills, `item:<n>` links included; `span` draws every
++ *  other span. */
++export function createNativeChatOrcaLinkExtension(
++  span?: Components['span']
++): Pick<CommentMarkdownExtension, 'remarkPlugins' | 'sanitizeAttributes' | 'components'> {
++  const items = createNativeChatItemLinkExtension(span)
++  const Span: ElementType = items.components.span ?? 'span'
++  function ReferenceSpan({
++    node,
++    'data-orca-reference': target,
++    ...props
++  }: SpanProps & { 'data-orca-reference'?: string }): React.JSX.Element {
++    return target === undefined ? (
++      <Span node={node} {...props} />
++    ) : (
++      <OrcaReferencePill target={target} text={linkText(node)}>
++        {props.children}
++      </OrcaReferencePill>
++    )
++  }
++  return {
++    remarkPlugins: [
++      ...items.remarkPlugins,
++      () => (tree: MarkdownNode) => markReferences(tree, firstDefinitions(tree))
++    ],
++    sanitizeAttributes: {
++      span: [...(items.sanitizeAttributes.span ?? []), REFERENCE_PROPERTY]
++    },
++    components: { span: ReferenceSpan }
++  }
++}
+diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css b/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
+index 8c6f384ec963b302870d927aa698e57ebc62d056..0b09ef31340257b87e51284836ad5b536218dcd0 100644
+--- a/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
++++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
+@@ -41,6 +41,23 @@
+   text-underline-offset: 0.25em;
+ }
+ 
++/* A pill is its own link mark. */
++.native-chat-markdown a:has(> [data-chat-reference]) {
++  color: inherit;
++  text-decoration: none;
++}
++
++/* A table would otherwise grow to each pill's full title. */
++.native-chat-markdown :is(th, td) [data-chat-reference] > :last-child {
++  max-width: min(100% - 1em, 20em);
++}
++
++/* The address a pill's short label stands for: copied with the sentence, never seen. */
++.native-chat-markdown [data-copy-text] {
++  font-size: 0;
++  letter-spacing: 0;
++}
++
+ /* File links wrap inline code, so formatted labels follow the link color. */
+ .native-chat-markdown a :is(code, strong, b) {
+   color: inherit;
+diff --git a/src/renderer/src/components/native-chat/markdown/use-word-fade-armed.ts b/src/renderer/src/components/native-chat/markdown/use-word-fade-armed.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..557f43f76510fc5a40cef71cb332891cc488caf3
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/markdown/use-word-fade-armed.ts
+@@ -0,0 +1,15 @@
++import { useEffect, useState } from 'react'
++
++/** Existing words stay opaque when a reply first starts growing. */
++export function useWordFadeArmed(fading: boolean): boolean {
++  const [armed, setArmed] = useState(false)
++  useEffect(() => {
++    if (!fading) {
++      setArmed(false)
++      return
++    }
++    const frame = requestAnimationFrame(() => setArmed(true))
++    return () => cancelAnimationFrame(frame)
++  }, [fading])
++  return armed && fading
++}
+diff --git a/src/renderer/src/lib/bot-link-open.ts b/src/renderer/src/lib/bot-link-open.ts
+index ecbce6ad48435af3c7451bf6ad198ad8be382942..ced4fbf525e3a8781d8fffcd958af83edaa9c70e 100644
+--- a/src/renderer/src/lib/bot-link-open.ts
++++ b/src/renderer/src/lib/bot-link-open.ts
+@@ -66,10 +66,15 @@ export { sayBotItemNotOpened }
+ 
+ type LinkConversation = NonNullable<BotDeepLink['conversation']>
+ 
++/** `known`: the bot the link means, when the caller placed it on one host; ids can repeat across hosts. */
+ async function resolveBotLinkCachedOrRefresh(
+   botId: string,
+-  signal?: AbortSignal
++  signal?: AbortSignal,
++  known?: Bot
+ ): Promise<BotLinkResolution<Bot, ExecutionHostId> | null> {
++  if (known?.id === botId) {
++    return { kind: 'open', match: { hostId: known.hostId, bot: known } }
++  }
+   const cached = resolveBotLink(botId, botLinkHostAnswers())
+   if (cached.kind === 'open') {
+     return cached
+@@ -122,10 +127,11 @@ async function serverThreadSession(
+  */
+ export function openBotLinkHome(
+   botId: string,
+-  conversation: LinkConversation | null
++  conversation: LinkConversation | null,
++  known?: Bot
+ ): Promise<void> {
+   const run = (link?: Parameters<typeof resolveBotLinkHome>[1]): Promise<void> =>
+-    resolveBotLinkHome(botId, link).then(
++    resolveBotLinkHome(botId, link, known).then(
+       (outcome) => logBotDeepLinkOutcome('home', outcome, { botId }),
+       (error: unknown) => logBotDeepLinkOutcome('home', 'failed', { botId }, error)
+     )
+@@ -143,9 +149,10 @@ export function openBotLinkHome(
+ 
+ async function resolveBotLinkHome(
+   botId: string,
+-  link?: { conversation: LinkConversation; signal: AbortSignal; navigate: BotThreadNavigate }
++  link?: { conversation: LinkConversation; signal: AbortSignal; navigate: BotThreadNavigate },
++  known?: Bot
+ ): Promise<BotDeepLinkOutcomeLog | null> {
+-  const resolution = await resolveBotLinkCachedOrRefresh(botId, link?.signal)
++  const resolution = await resolveBotLinkCachedOrRefresh(botId, link?.signal, known)
+   if (!resolution || link?.signal.aborted) {
+     return 'cancelled'
+   }
+@@ -217,7 +224,7 @@ async function resolveBotLinkHome(
+               navigate(() => activateStructuredAgentSessionById(args))
+             )
+           },
+-          retry: () => openBotLinkHome(botId, conversation)
++          retry: () => openBotLinkHome(botId, conversation, known)
+         },
+         target
+       )
+@@ -239,13 +246,13 @@ async function resolveBotLinkHome(
+ 
+ /** An agent's link to its tracked work: that item in its bot's Items tab, on whichever computer
+  *  lists the bot. Anyone else's Orca has no such bot: only its owner can open it. */
+-export function openBotLinkItem(botId: string, number: number): Promise<void> {
++export function openBotLinkItem(botId: string, number: number, known?: Bot): Promise<void> {
+   const log = (outcome: BotDeepLinkOutcomeLog, error?: unknown): void =>
+     logBotDeepLinkOutcome('bot-item', outcome, { botId, botItem: number }, error)
+   return runBotItemLinkOpen(
+     [botId, 'item', number],
+     async (signal, openPage) => {
+-      const resolution = await resolveBotLinkCachedOrRefresh(botId, signal)
++      const resolution = await resolveBotLinkCachedOrRefresh(botId, signal, known)
+       if (!resolution || signal.aborted) {
+         return log('cancelled')
+       }
+diff --git a/src/renderer/src/lib/work-items/gitlab/gitlab-work-item-source-lookup.ts b/src/renderer/src/lib/work-items/gitlab/gitlab-work-item-source-lookup.ts
+index 8efd5188b9fd43c8dfbdb2c7fa72b91745309b51..46f7259a9245b5685feab22da042c4b300bed511 100644
+--- a/src/renderer/src/lib/work-items/gitlab/gitlab-work-item-source-lookup.ts
++++ b/src/renderer/src/lib/work-items/gitlab/gitlab-work-item-source-lookup.ts
+@@ -13,6 +13,8 @@ type GitLabWorkItemByPathLookupArgs = GitLabSourceLookupArgs & {
+   path: string
+   iid: number
+   type: 'issue' | 'mr'
++  /** A look at a link, not a visit: the project stays out of the recent projects. */
++  preview?: boolean
+ }
+ 
+ type GitLabWorkItemListLookupArgs = GitLabSourceLookupArgs & {
+diff --git a/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-api.ts b/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-api.ts
+index 2ecaab72ea32a9f7958f1e006c9fcca0d149db34..886263fce7c33c756a5a56f3b0126dac7346ff38 100644
+--- a/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-api.ts
++++ b/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-api.ts
+@@ -2,6 +2,7 @@ import type { PreloadApi } from '../../../../preload/api-types'
+ import {
+   GITLAB_ISSUE_SEARCH_RUNTIME_CAPABILITY,
+   GITLAB_ISSUE_SEARCH_UPDATE_REQUIRED_MESSAGE,
++  GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY,
+   GITLAB_MR_INVOLVEMENT_RUNTIME_CAPABILITY,
+   GITLAB_MR_INVOLVEMENT_UPDATE_REQUIRED_MESSAGE,
+   GITLAB_READY_FOR_REVIEW_RUNTIME_CAPABILITY,
+@@ -160,7 +161,9 @@ export function createRuntimeGitLabApi(transport: RuntimeGitLabTransport): GitLa
+       ),
+     jobTrace: (args) => route<GitLabApiResult<'jobTrace'>>(GITLAB_WEB_RPC_METHODS.jobTrace, args),
+     retryJob: (args) => route<GitLabApiResult<'retryJob'>>(GITLAB_WEB_RPC_METHODS.retryJob, args),
+-    workItemByPath: (args) =>
+-      route<GitLabApiResult<'workItemByPath'>>(GITLAB_WEB_RPC_METHODS.workItemByPath, args)
++    workItemByPath: async (args) =>
++      args.preview && !(await transport.supportsCapability(GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY))
++        ? null
++        : route<GitLabApiResult<'workItemByPath'>>(GITLAB_WEB_RPC_METHODS.workItemByPath, args)
+   } satisfies GitLabApi
+ }
+diff --git a/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-link-preview.test.ts b/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-link-preview.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e6fb890758b4224d2a6473a0a671485c6b8b86c
+--- /dev/null
++++ b/src/renderer/src/runtime/repository-gitlab/runtime-gitlab-link-preview.test.ts
+@@ -0,0 +1,21 @@
++import { expect, it, vi } from 'vitest'
++import { createRuntimeGitLabApi } from './runtime-gitlab-api'
++
++const link = {
++  repoPath: '/srv/a',
++  host: 'gitlab.com',
++  path: 'group/a',
++  iid: 1,
++  type: 'mr'
++} as const
++
++it('asks a server that would record the visit nothing for a link preview, but still opens links', async () => {
++  const call = vi.fn(async () => null)
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: both lookups answer null here.
++  const transport = { call: call as never, supportsCapability: async () => false }
++  const gitlab = createRuntimeGitLabApi(transport)
++  await expect(gitlab.workItemByPath({ ...link, preview: true })).resolves.toBeNull()
++  expect(call).not.toHaveBeenCalled()
++  await gitlab.workItemByPath(link)
++  expect(call).toHaveBeenCalledOnce()
++})
+diff --git a/src/renderer/src/web/preload-api/preferences/web-pending-link-api.ts b/src/renderer/src/web/preload-api/preferences/web-pending-link-api.ts
+index 3b95a732c8069637120d58725b4817c7202c5c2b..95e339b8194e15e3d0888816b31ce90a2f7841dc 100644
+--- a/src/renderer/src/web/preload-api/preferences/web-pending-link-api.ts
++++ b/src/renderer/src/web/preload-api/preferences/web-pending-link-api.ts
+@@ -6,6 +6,8 @@ export const WEB_PENDING_LINK_API = {
+   consumePendingSkillShare: () => Promise.resolve(null),
+   onBotLinkPending: () => noopUnsubscribe,
+   consumePendingBotLink: () => Promise.resolve(null),
++  // Its server's own records are not this window's: links resolve across hosts instead.
++  resolveBotLink: () => Promise.resolve(null),
+   onOpenPluginInstallLink: () => noopUnsubscribe,
+   consumePendingPluginInstallLink: () => Promise.resolve(null)
+ }
+diff --git a/src/shared/bots/items/bot-item-references.ts b/src/shared/bots/items/bot-item-references.ts
+index 386e25c8edb65f86db19d17a8fda79f95fef343d..c636bfdd131b867677bdba8b517f25054ef01ced 100644
+--- a/src/shared/bots/items/bot-item-references.ts
++++ b/src/shared/bots/items/bot-item-references.ts
+@@ -1,7 +1,8 @@
+-// The link an agent writes to an item (`[words](item:<n>)`), and the number a link target names. What
++// The link an agent writes to an item (`[words](item:<n>)`, or `item:<n>#e<id>` for one of its
++// comments), and what a link target names. What
+ // becomes of those links before text leaves (connector-contract item-links.ts) is decided in main.
+ 
+-const ITEM_TARGET = /^item:([1-9]\d{0,9})$/
++const ITEM_TARGET = /^item:([1-9]\d{0,9})(?:#(e\d{1,15}))?$/
+ 
+ /** The link an agent writes for an item: its title on one line as the words. */
+ export function botItemReference(title: string, number: number): string {
+@@ -14,8 +15,13 @@ export function botItemReference(title: string, number: number): string {
+   return `[${words || `#${number}`}](item:${number})`
+ }
+ 
+-/** The item number an `item:<number>` link target names, else null. */
++/** The item number an `item:` link target names, else null. */
+ export function botItemReferenceNumber(target: string | null | undefined): number | null {
+   const match = ITEM_TARGET.exec(target ?? '')
+   return match ? Number(match[1]) : null
+ }
++
++/** The comment an `item:<number>#e<id>` link target names, by its event id; null for the item itself. */
++export function botItemReferenceEvent(target: string | null | undefined): string | null {
++  return ITEM_TARGET.exec(target ?? '')?.[2] ?? null
++}
+diff --git a/src/shared/markdown/markdown-math-selection.ts b/src/shared/markdown/markdown-math-selection.ts
+index 7ab68c7f8c31901f062126145ed9661e5ab42f93..84bdcea3abac3135da6eb433027e49a11b6c16a8 100644
+--- a/src/shared/markdown/markdown-math-selection.ts
++++ b/src/shared/markdown/markdown-math-selection.ts
+@@ -238,6 +238,11 @@ function appendSelectionText(
+     out.lineBreaks = Math.max(out.lineBreaks, lineBreaks)
+     return
+   }
++  const copied = node.getAttribute('data-copy-text')
++  if (copied !== null) {
++    appendText(out, copied)
++    return
++  }
+   if (node.matches(HIDDEN_SELECTOR) || isOwnSubtreeHidden(node, out.caches)) {
+     return
+   }
+diff --git a/src/shared/native-chat/references/bare-forge-references.test.ts b/src/shared/native-chat/references/bare-forge-references.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..25e9bc8e0e1a1f8922a264cf6df7ba7424726331
+--- /dev/null
++++ b/src/shared/native-chat/references/bare-forge-references.test.ts
+@@ -0,0 +1,48 @@
++import { expect, it } from 'vitest'
++import { linkBareForgeReferences, mentionedForgeAddresses } from './bare-forge-references'
++
++function linked(text: string, gitlabProjectPath: string | null, source = text): string[] {
++  const tree = {
++    type: 'root',
++    children: [
++      { type: 'paragraph', children: [{ type: 'text', value: text }] },
++      { type: 'inlineCode', value: '!43 #12' },
++      { type: 'link', url: 'https://example.com', children: [{ type: 'text', value: '!43' }] }
++    ]
++  }
++  linkBareForgeReferences(tree, { mentioned: mentionedForgeAddresses(source), gitlabProjectPath })
++  const [paragraph, ...rest] = tree.children
++  expect(rest.map((node) => node.type)).toEqual(['inlineCode', 'link'])
++  const parts: { type: string; url?: string; value?: string; children?: { value: string }[] }[] =
++    paragraph?.children ?? []
++  expect(parts.map((part) => part.value ?? part.children?.[0]?.value).join('')).toBe(text)
++  return parts.flatMap((part) => part.url ?? [])
++}
++
++it('links nothing without a certain project', () => {
++  expect(linked('See !43 and #12 and acme/shop!4', null)).toEqual([])
++})
++
++it('follows the one address a message gives for that number', () => {
++  const mr = 'https://gitlab.com/acme/shop/-/merge_requests/43'
++  expect(linked('Live now (!43), not #43.', null, `!43 #43 ${mr}/diffs.`)).toEqual([mr])
++  expect(linked('#7', null, '#7 https://github.com/acme/app/pull/7#discussion_r1')).toEqual([
++    'https://github.com/acme/app/pull/7'
++  ])
++})
++
++it('refuses a number that two projects of the message share', () => {
++  const two = '#7 https://github.com/acme/app/pull/7 https://github.com/acme/web/pull/7'
++  expect(linked('#7', null, two)).toEqual([])
++  expect(linked('#7', null, `${two} https://github.com/acme/app/pull/7`)).toEqual([])
++})
++
++it("reads numbers as the chat's own GitLab project, whole tokens only", () => {
++  const base = 'https://gitlab.com/acme/shop/-'
++  expect(linked('!4, #5; other/group/app!6', 'acme/shop')).toEqual([
++    `${base}/merge_requests/4`,
++    `${base}/issues/5`,
++    'https://gitlab.com/other/group/app/-/merge_requests/6'
++  ])
++  expect(linked('wow!4 a#5 ##5 #1.5 #1/2 !0 #5-x &#39;', 'acme/shop')).toEqual([])
++})
+diff --git a/src/shared/native-chat/references/bare-forge-references.ts b/src/shared/native-chat/references/bare-forge-references.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2deb299055f838c8a52d0db94b47a4dca4cfee6d
+--- /dev/null
++++ b/src/shared/native-chat/references/bare-forge-references.ts
+@@ -0,0 +1,139 @@
++import { parseGitHubIssueOrPRLink } from '../../github/repositories/links'
++import { parseGitLabIssueOrMRLink } from '../../new-workspace/gitlab-links'
++
++type MarkdownNode = {
++  type: string
++  value?: string
++  url?: string
++  title?: string | null
++  data?: unknown
++  children?: MarkdownNode[]
++}
++
++/** Where a message's bare references point, as far as that is certain. */
++export type BareForgeTargets = {
++  /** `#12` or `!12` to the one address in the same message with that number. */
++  mentioned: ReadonlyMap<string, string>
++  /** The chat's own gitlab.com project. */
++  gitlabProjectPath: string | null
++}
++
++const ADDRESS = /https?:\/\/[^\s<>()[\]"'`|]+/g
++// `!12`, `#12` and `group/project!12`. Whole tokens only: not `a#1`, `##1`, `#1.5`, `#1/2` or `#1-a`.
++const BARE = /(?<![\w/#!&@.:-])((?:[\w.-]+\/)+[\w.-]+)?([#!])([1-9]\d{0,8})(?![\w#!/-]|\.\d)/g
++
++type Mention = { reference: string; item: string; address: string }
++
++function readMention(text: string): Mention | null {
++  const gitlab = parseGitLabIssueOrMRLink(text)
++  if (gitlab) {
++    const { slug, number, type } = gitlab
++    const sign = type === 'mr' ? '!' : '#'
++    const route = type === 'mr' ? 'merge_requests' : 'issues'
++    const { origin } = new URL(text)
++    return {
++      reference: `${sign}${number}`,
++      item: `${slug.host}/${slug.path}`.toLowerCase(),
++      address: `${origin}/${slug.path}/-/${route}/${number}`
++    }
++  }
++  const github = parseGitHubIssueOrPRLink(text)
++  if (!github) {
++    return null
++  }
++  const { slug, number, type } = github
++  return {
++    reference: `#${number}`,
++    item: `${slug.host}/${slug.owner}/${slug.repo}`.toLowerCase(),
++    address: `${new URL(text).origin}/${slug.owner}/${slug.repo}/${type === 'pr' ? 'pull' : 'issues'}/${number}`
++  }
++}
++
++/** The addresses a message gives in full for the bare references it also holds, by short reference; a
++ *  number two projects share is left out. */
++export function mentionedForgeAddresses(content: string): Map<string, string> {
++  const bare = new Set(
++    Array.from(content.matchAll(BARE), ([, , sign, number]) => `${sign}${number}`)
++  )
++  if (bare.size === 0) {
++    return new Map()
++  }
++  const mentions = new Map<string, Mention | null>()
++  for (const [match] of content.matchAll(ADDRESS)) {
++    const mention = readMention(match.replace(/[.,;:!?*_~]+$/, ''))
++    if (mention && bare.has(mention.reference)) {
++      const known = mentions.get(mention.reference)
++      mentions.set(
++        mention.reference,
++        known === undefined || known?.item === mention.item ? mention : null
++      )
++    }
++  }
++  return new Map(
++    [...mentions].flatMap(([reference, mention]) =>
++      mention ? [[reference, mention.address] as const] : []
++    )
++  )
++}
++
++function gitLabAddress(path: string, sign: string, number: string): string {
++  const route = sign === '!' ? 'merge_requests' : 'issues'
++  return `https://gitlab.com/${path}/-/${route}/${number}`
++}
++
++function addressOf(
++  [, path, sign, number]: RegExpMatchArray,
++  { mentioned, gitlabProjectPath }: BareForgeTargets
++): string | null {
++  if (!sign || !number) {
++    return null
++  }
++  if (path) {
++    // Beside a GitLab project, a full project path means GitLab too.
++    return gitlabProjectPath ? gitLabAddress(path, sign, number) : null
++  }
++  return (
++    mentioned.get(`${sign}${number}`) ??
++    (gitlabProjectPath ? gitLabAddress(gitlabProjectPath, sign, number) : null)
++  )
++}
++
++function splitText(value: string, targets: BareForgeTargets): MarkdownNode[] {
++  const parts: MarkdownNode[] = []
++  let end = 0
++  for (const match of value.matchAll(BARE)) {
++    const url = addressOf(match, targets)
++    if (!url) {
++      continue
++    }
++    if (match.index > end) {
++      parts.push({ type: 'text', value: value.slice(end, match.index) })
++    }
++    parts.push({
++      type: 'link',
++      url,
++      title: null,
++      children: [{ type: 'text', value: match[0] }]
++    })
++    end = match.index + match[0].length
++  }
++  if (end < value.length) {
++    parts.push({ type: 'text', value: value.slice(end) })
++  }
++  return parts
++}
++
++/** Links the bare references in an mdast tree's text whose project is certain, in place. Code and
++ *  links are never text here, so they stay as written. */
++export function linkBareForgeReferences(node: MarkdownNode, targets: BareForgeTargets): void {
++  if (!node.children || /^(?:link|linkReference|image)$/.test(node.type)) {
++    return
++  }
++  node.children = node.children.flatMap((child) => {
++    if (child.type === 'text' && child.value !== undefined && child.data === undefined) {
++      return splitText(child.value, targets)
++    }
++    linkBareForgeReferences(child, targets)
++    return [child]
++  })
++}
+diff --git a/src/shared/native-chat/references/orca-reference-links.test.ts b/src/shared/native-chat/references/orca-reference-links.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..54f1bc622f56af18babffb783a1968fd7ea4ee13
+--- /dev/null
++++ b/src/shared/native-chat/references/orca-reference-links.test.ts
+@@ -0,0 +1,81 @@
++import { expect, it } from 'vitest'
++import { botItemReferenceEvent, botItemReferenceNumber } from '../../bots/items/bot-item-references'
++import { parseOrcaReference, splitOrcaReferences } from './orca-reference-links'
++
++const SESSION = 'orca_session_id:188b6b69-0000-4000-8000-000000000001'
++
++it('reads agents, bots and bot items, and nothing else', () => {
++  expect(parseOrcaReference(SESSION)).toEqual({
++    kind: 'agent',
++    address: SESSION,
++    sessionId: '188b6b69-0000-4000-8000-000000000001'
++  })
++  expect(parseOrcaReference('dispatch:ctx_0a1b2c')).toEqual({
++    kind: 'agent',
++    address: 'dispatch:ctx_0a1b2c',
++    sessionId: null
++  })
++  expect(parseOrcaReference('orca://bot/pip')).toEqual({
++    kind: 'bot',
++    botId: 'pip',
++    url: 'orca://bot/pip'
++  })
++  expect(parseOrcaReference('orca://bot/pip?botItem=12')).toEqual({
++    kind: 'bot-item',
++    botId: 'pip',
++    number: 12
++  })
++  for (const other of [
++    'https://example.com',
++    'orca://pair?code=secret',
++    'orca://bot/access-request?t=secret',
++    'orca://bot/pip?botItem=0',
++    'orca_session_id:../../etc',
++    'dispatch:ctx_1/../x',
++    'javascript:alert(1)'
++  ]) {
++    expect(parseOrcaReference(other)).toBeNull()
++  }
++})
++
++it('keeps a message id exactly as written, escapes included', () => {
++  const id = 'claude:188b6b69-0000-4000-8000-000000000001:block%3Amsg_x%3A0'
++  expect(parseOrcaReference(`chat:188b6b69-0000-4000-8000-000000000001#${id}`)).toEqual({
++    kind: 'agent',
++    address: SESSION,
++    sessionId: '188b6b69-0000-4000-8000-000000000001',
++    messageId: id
++  })
++  expect(parseOrcaReference('chat:188b6b69-0000-4000-8000-000000000001')).toEqual({
++    kind: 'agent',
++    address: SESSION,
++    sessionId: '188b6b69-0000-4000-8000-000000000001'
++  })
++  expect(parseOrcaReference('chat:188b6b69-0000-4000-8000-000000000001#')).toBeNull()
++})
++
++it('reads an item link with and without a comment', () => {
++  expect([botItemReferenceNumber('item:100'), botItemReferenceEvent('item:100')]).toEqual([
++    100,
++    null
++  ])
++  expect([
++    botItemReferenceNumber('item:100#e1503'),
++    botItemReferenceEvent('item:100#e1503')
++  ]).toEqual([100, 'e1503'])
++  expect(botItemReferenceNumber('item:100#x')).toBeNull()
++})
++
++it('keeps every character of the text it splits', () => {
++  const text = `Ask ${SESSION}, then dispatch:ctx_0a1b2c. See (orca://bot/pip?botItem=12)!`
++  const parts = splitOrcaReferences(text)
++  expect(parts?.map((part) => part.text).join('')).toBe(text)
++  expect(parts?.filter((part) => part.reference).map((part) => part.text)).toEqual([
++    SESSION,
++    'dispatch:ctx_0a1b2c',
++    'orca://bot/pip?botItem=12'
++  ])
++  expect(splitOrcaReferences(`x-${SESSION} /dispatch:ctx_1 orca://pair?code=secret`)).toBeNull()
++  // Never a shorter address cut from a longer token.
++  expect(splitOrcaReferences(`dispatch:ctx_1/../x dispatch:ctx_1_suffix ${SESSION}/x`)).toBeNull()
++})
+diff --git a/src/shared/native-chat/references/orca-reference-links.ts b/src/shared/native-chat/references/orca-reference-links.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b54f66e3f47556b2b963fdb4a212a12f40d3f58
+--- /dev/null
++++ b/src/shared/native-chat/references/orca-reference-links.ts
+@@ -0,0 +1,91 @@
++import {
++  isOrcaSessionId,
++  type OrcaSessionId
++} from '../../agent-session/identity/orca-session-address'
++import { ORCA_SESSION_ADDRESS_PREFIX } from '../../agent-session/identity/orca-session-address-prefix'
++import { parseBotDeepLink, type BotDeepLink } from '../../bot-deep-link'
++
++/** What a link inside Orca names. A new kind of link is one more case here and in the pill that draws it. */
++export type OrcaReference =
++  | { kind: 'agent'; address: string; sessionId: OrcaSessionId | null; messageId?: string }
++  /** `url`: the link as written, which the deep-link resolver reads again whole. */
++  | { kind: 'bot'; botId: string; url: string; conversation?: BotDeepLink['conversation'] }
++  | { kind: 'bot-item'; botId: string; number: number }
++  | { kind: 'workspace'; workspaceId: string }
++
++// A chat, or one message in it. The message id is used as written: real ones hold a literal `%3A`, so
++// it is never decoded.
++const CHAT = /^chat:([0-9a-f-]{36})(?:#([^\s()<>]{1,512}))?$/
++// Orca's own workspace keys. A worktree's id holds its path, which Markdown may have percent-encoded.
++const FOLDER_WORKSPACE = /^folder:[0-9a-f-]{36}$/
++const WORKTREE = /^worktree:([\w-]{1,64}::.{1,1024})$/
++const DISPATCH_ADDRESS = /^dispatch:ctx_[A-Za-z0-9]{1,64}$/
++
++/** A link destination as the Orca agent, bot or bot item it names; null for anything else. */
++export function parseOrcaReference(target: string | null | undefined): OrcaReference | null {
++  const value = target?.trim() ?? ''
++  if (value.startsWith(ORCA_SESSION_ADDRESS_PREFIX)) {
++    const sessionId = value.slice(ORCA_SESSION_ADDRESS_PREFIX.length)
++    return isOrcaSessionId(sessionId) ? { kind: 'agent', address: value, sessionId } : null
++  }
++  if (DISPATCH_ADDRESS.test(value)) {
++    return { kind: 'agent', address: value, sessionId: null }
++  }
++  const chat = CHAT.exec(value)
++  if (chat?.[1] && isOrcaSessionId(chat[1])) {
++    return {
++      kind: 'agent',
++      address: `${ORCA_SESSION_ADDRESS_PREFIX}${chat[1]}`,
++      sessionId: chat[1],
++      ...(chat[2] ? { messageId: chat[2] } : {})
++    }
++  }
++  if (FOLDER_WORKSPACE.test(value)) {
++    return { kind: 'workspace', workspaceId: value }
++  }
++  const worktree = WORKTREE.exec(value)
++  if (worktree?.[1]) {
++    return { kind: 'workspace', workspaceId: worktree[1] }
++  }
++  const bot = value.startsWith('orca://bot/') ? parseBotDeepLink(value) : null
++  if (!bot) {
++    return null
++  }
++  return bot.botItem === undefined
++    ? {
++        kind: 'bot',
++        botId: bot.botId,
++        url: value,
++        ...(bot.conversation ? { conversation: bot.conversation } : {})
++      }
++    : { kind: 'bot-item', botId: bot.botId, number: bot.botItem }
++}
++
++// Whole tokens only: a longer word, path or address around one is left as text.
++const BARE_REFERENCE =
++  /(?<![\w:/.@-])(?:orca_session_id:[A-Za-z0-9_-]+|dispatch:ctx_[A-Za-z0-9]+|folder:[0-9a-f-]{36}(?![\w-])|worktree:[\w-]+::[^\s<>()[\]"'`]+|orca:\/\/bot\/[^\s<>()[\]"'`]+)(?![\w/\\-])/g
++const TRAILING_PUNCTUATION = /[.,;:!?*_~]+$/
++
++/** Text split at the references written out in it; null when it holds none. */
++export function splitOrcaReferences(text: string): { text: string; reference: boolean }[] | null {
++  const parts: { text: string; reference: boolean }[] = []
++  let end = 0
++  for (const match of text.matchAll(BARE_REFERENCE)) {
++    const token = match[0].replace(TRAILING_PUNCTUATION, '')
++    if (!parseOrcaReference(token)) {
++      continue
++    }
++    if (match.index > end) {
++      parts.push({ text: text.slice(end, match.index), reference: false })
++    }
++    parts.push({ text: token, reference: true })
++    end = match.index + token.length
++  }
++  if (parts.length === 0) {
++    return null
++  }
++  if (end < text.length) {
++    parts.push({ text: text.slice(end), reference: false })
++  }
++  return parts
++}
+diff --git a/src/shared/rpc-contract/source-control/gitlab-params.ts b/src/shared/rpc-contract/source-control/gitlab-params.ts
+index a16ea43ae8cc80a06058814e91bfa17c3b71867f..c8bf5eaef291208467f1a65bbd7e36dac7702f52 100644
+--- a/src/shared/rpc-contract/source-control/gitlab-params.ts
++++ b/src/shared/rpc-contract/source-control/gitlab-params.ts
+@@ -220,6 +220,8 @@ export const WorkItemByPath = lazyZodSchema(() =>
+     host: requiredString('Missing GitLab host'),
+     path: requiredString('Missing GitLab project path'),
+     iid: z.number().int().positive(),
+-    type: z.enum(['issue', 'mr'])
++    type: z.enum(['issue', 'mr']),
++    /** A look at a link, not a visit: the project stays out of the recent projects. */
++    preview: z.boolean().optional()
+   })
+ )
+diff --git a/src/shared/source-control/runtime/source-control-runtime-capabilities.ts b/src/shared/source-control/runtime/source-control-runtime-capabilities.ts
+index b7c8f4b93f9c3dc8781ca050cc9544b10ec7f867..979f99657a441a6478cc2da96347320ac3a0aee8 100644
+--- a/src/shared/source-control/runtime/source-control-runtime-capabilities.ts
++++ b/src/shared/source-control/runtime/source-control-runtime-capabilities.ts
+@@ -34,6 +34,9 @@ export const GITLAB_MR_INVOLVEMENT_UPDATE_REQUIRED_MESSAGE =
+   'Filtering merge requests by you requires a newer Orca server. Update the server and try again.'
+ // Older servers drop `query` from gitlab.listIssues and would list issues the search does not match.
+ export const GITLAB_ISSUE_SEARCH_RUNTIME_CAPABILITY = 'gitlab.listIssues.query.v1' as const
++
++/** An older server drops `preview` and treats the look at a link as a visit: it records the project. */
++export const GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY = 'gitlab.workItemByPath.preview.v1' as const
+ export const GITLAB_ISSUE_SEARCH_UPDATE_REQUIRED_MESSAGE =
+   'Searching issues requires a newer Orca server. Update the server and try again.'
+ // Commit-message generation: the host plans Antigravity with the model the user configured.
+@@ -66,5 +69,6 @@ export const SOURCE_CONTROL_RUNTIME_CAPABILITIES = [
+   GITLAB_READY_FOR_REVIEW_RUNTIME_CAPABILITY,
+   GITLAB_MR_INVOLVEMENT_RUNTIME_CAPABILITY,
+   GITLAB_ISSUE_SEARCH_RUNTIME_CAPABILITY,
++  GITLAB_LINK_PREVIEW_RUNTIME_CAPABILITY,
+   BITBUCKET_CREDENTIALS_RUNTIME_CAPABILITY
+ ] as const
+-- 
+2.43.0
+

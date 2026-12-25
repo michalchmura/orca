@@ -1,0 +1,1463 @@
+From e4f37c3e0b465034dd4854f695268218dc8eefa7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Mon, 21 Dec 2026 00:16:54 +0000
+Subject: [PATCH] feat(plugins): open a chat attachment from a panel with
+ attachment.open
+
+A panel or custom editor calls `attachment.open({ hostId, path })` on a click
+or key press. Orca opens the file in the computer's default app, also when it
+sits in the attachment store of a paired server.
+
+- Only a committed file directly inside a chat attachment store, checked by
+  that host's own store read (`agentSessionAttachment.readTextChunk` on a
+  server, the same read here): no other path, no `..`, no symlink out, no
+  upload still being written.
+- Only pictures, PDF, HTML, Markdown, text, CSV and office documents; never
+  programs, scripts, `.app`, `.command`, `.webloc`, `.desktop` or `.lnk`.
+- At most 50 MB. A server's ranges are pinned to its runtime id, as chat
+  previews' are.
+- Needs `workspace:read` and a gesture in the frame; desktop app only, and
+  audit-logged with the host and the file. Before a plugin's first file Orca
+  asks "<plugin> wants to open <file> from <computer>", with "Always allow
+  chat files for this plugin", kept in settings and dropped with the plugin;
+  nothing is read before the person agrees. Orca opens a private copy (folder 0700, file 0600, marked as
+  downloaded) under its data folder, which it empties when it starts. A
+  copy is written and marked under a private name, then renamed into place,
+  and none is kept for a plugin that lost its approval meanwhile. Copies are
+  kept per plugin.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/reference/plugin-host-api.md             |  12 +-
+ resources/plugins/declarative/orca.d.ts       |   2 +
+ resources/plugins/types/orca-host.d.ts        |   8 +-
+ src/cli/skills/bundled-skill-guides.ts        |   8 +-
+ .../references/host-api.md                    |   8 +-
+ ...ent-session-attachment-environment-call.ts |   7 +-
+ .../ipc/settings/renderer-settings-update.ts  |   1 +
+ .../installation/plugin-removal-settings.ts   |   6 +-
+ .../plugin-attachment-open-consent.test.ts    |  63 +++++
+ .../plugin-attachment-open-consent.ts         |  63 +++++
+ .../plugin-attachment-open.test.ts            | 267 ++++++++++++++++++
+ .../desktop-actions/plugin-attachment-open.ts | 148 ++++++++++
+ .../plugin-attachment-remote-read.ts          |  40 +++
+ .../plugin-frame-desktop-services.ts          |  61 +++-
+ .../plugin-save-as-download-mark.test.ts      |  25 ++
+ .../plugin-save-as-download-mark.ts           |  12 +-
+ .../plugin-host-attachment-method-bindings.ts |  25 ++
+ .../host-api/plugin-host-method-bindings.ts   |   2 +
+ .../workers/host-api/plugin-host-methods.ts   |   6 +
+ .../plugin-host-panel-method-bindings.ts      |   2 +
+ src/renderer/src/i18n/locales/de.json         |   7 +
+ src/renderer/src/i18n/locales/en.json         |   7 +
+ src/renderer/src/i18n/locales/es.json         |   7 +
+ src/renderer/src/i18n/locales/fr.json         |   7 +
+ src/renderer/src/i18n/locales/ja.json         |   7 +
+ src/renderer/src/i18n/locales/ko.json         |   7 +
+ src/renderer/src/i18n/locales/pt.json         |   7 +
+ src/renderer/src/i18n/locales/ru.json         |   7 +
+ src/renderer/src/i18n/locales/tr.json         |   7 +
+ src/renderer/src/i18n/locales/zh-Hant.json    |   7 +
+ src/renderer/src/i18n/locales/zh.json         |   7 +
+ .../languages/protected-copy-keys.json        |   5 +
+ src/shared/plugins/plugin-system-settings.ts  |   2 +
+ .../plugins/workers/plugin-host-api-1-14.ts   |   2 +
+ .../workers/plugin-host-api-attachment.ts     |  41 +++
+ .../workers/plugin-host-api-panel-methods.ts  |   2 +
+ .../workers/plugin-host-api-releases.ts       |   4 +-
+ 37 files changed, 882 insertions(+), 17 deletions(-)
+ create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
+ create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
+ create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
+ create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
+ create mode 100644 src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts
+ create mode 100644 src/main/plugins/panels/desktop-actions/plugin-save-as-download-mark.test.ts
+ create mode 100644 src/main/plugins/workers/host-api/plugin-host-attachment-method-bindings.ts
+ create mode 100644 src/shared/plugins/workers/plugin-host-api-1-14.ts
+ create mode 100644 src/shared/plugins/workers/plugin-host-api-attachment.ts
+
+diff --git a/docs/reference/plugin-host-api.md b/docs/reference/plugin-host-api.md
+index 5f6735e5f7e70c49e39f33d87dcd49dbc813d5a2..8c846eab257e7fc8b4f5b2407d25beebb88cf904 100644
+--- a/docs/reference/plugin-host-api.md
++++ b/docs/reference/plugin-host-api.md
+@@ -2,7 +2,7 @@
+ 
+ <!-- Generated by `pnpm generate:plugin-schemas` from src/shared/plugins. Do not edit. -->
+ 
+-Host API 1.13 (`"pluginApi": 1`). Workers call a method with `await orca.host.call(name, params)`; panels and custom editors call the same methods through `window.orca.host.call(name, params)`. Each method lists the surfaces allowed to call it; any other surface gets `not_permitted`. `orca.host.has(name)` answers synchronously whether this Orca offers a method on the current surface, and `orca.api` is `{ major, minor }`. See [Plugin authoring](./plugin-authoring.md) for the frame API.
++Host API 1.14 (`"pluginApi": 1`). Workers call a method with `await orca.host.call(name, params)`; panels and custom editors call the same methods through `window.orca.host.call(name, params)`. Each method lists the surfaces allowed to call it; any other surface gets `not_permitted`. `orca.host.has(name)` answers synchronously whether this Orca offers a method on the current surface, and `orca.api` is `{ major, minor }`. See [Plugin authoring](./plugin-authoring.md) for the frame API.
+ 
+ Every call is checked against the capabilities the user approved, and params are validated before Orca runs anything: params are strict, so a field this Orca does not know is refused with `invalid_params` instead of being dropped. Mutations are recorded in the audit log as `plugin:<publisher>.<id>`.
+ 
+@@ -27,6 +27,7 @@ Methods whose capability is `none` need no capability but still need the plugin
+ | [`settings.set`](#settingsset) | `settings:own` | worker, panel, editor | yes | 1.0 | Writes one setting the plugin owns. |
+ | [`shell.openExternal`](#shellopenexternal) | none | panel, editor | no | 1.1 | Opens an http:, https: or mailto: URL in the default browser. Needs a click or key press in the frame; desktop app only. Orca asks the person before an http(s) host the plugin was not allowed; `opened` is false if they cancel. |
+ | [`files.saveAs`](#filessaveas) | none | panel, editor | yes | 1.1 | Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only. |
++| [`attachment.open`](#attachmentopen) | `workspace:read` | panel, editor | yes | 1.14 | Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. |
+ | [`history.push`](#historypush) | none | panel | no | 1.13 | Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. |
+ | [`history.replace`](#historyreplace) | none | panel | no | 1.13 | Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. |
+ | [`history.read`](#historyread) | none | panel | no | 1.13 | The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page. |
+@@ -179,6 +180,14 @@ Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the p
+ (params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: "saved" | "cancelled" }
+ ```
+ 
++### `attachment.open`
++
++Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.
++
++```ts
++(params: { hostId: string; path: string }) => { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" }
++```
++
+ ### `history.push`
+ 
+ Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.
+@@ -502,3 +511,4 @@ The first Orca release with each minor, which is what `engines.orca` must reach
+ | 1.11 | 1.4.317 |
+ | 1.12 | 1.4.317 |
+ | 1.13 | 1.4.317 |
++| 1.14 | 1.4.317 |
+diff --git a/resources/plugins/declarative/orca.d.ts b/resources/plugins/declarative/orca.d.ts
+index 417a46464202b8b72938036304b78751bf437258..51c598476e320069c2ebcb08d19359874a0f88b7 100644
+--- a/resources/plugins/declarative/orca.d.ts
++++ b/resources/plugins/declarative/orca.d.ts
+@@ -107,6 +107,8 @@ declare module 'orca' {
+     "shell.openExternal": { params: { url: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" } }
+     /** Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only. */
+     "files.saveAs": { params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }; result: { status: "saved" | "cancelled" } }
++    /** Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. */
++    "attachment.open": { params: { hostId: string; path: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" } }
+     /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. */
+     "history.push": { params: { state: JsonValue; title: string }; result: { ok: true } }
+     /** Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. */
+diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
+index ca2fa195c3d376077c142eecc7d8e893cd2d294e..fb6290976cd9f85c1bfb38753d0c193557706903 100644
+--- a/resources/plugins/types/orca-host.d.ts
++++ b/resources/plugins/types/orca-host.d.ts
+@@ -1,5 +1,5 @@
+ // Generated by `pnpm generate:plugin-author-typings` from src/shared/plugins. Do not edit.
+-// Host API 1.13 types shared by frames (`window.orca`) and workers (`activate(orca)`).
++// Host API 1.14 types shared by frames (`window.orca`) and workers (`activate(orca)`).
+ 
+ declare module 'orca/host' {
+   // Why from 'orca': authors declare `PluginRequests` and `PluginPanelEvents` there once, and
+@@ -124,6 +124,12 @@ declare module 'orca/host' {
+       result: { status: "saved" | "cancelled" }
+       surfaces: "panel" | "editor"
+     }
++    /** Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only. Since host API 1.14. */
++    "attachment.open": {
++      params: { hostId: string; path: string }
++      result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" }
++      surfaces: "panel" | "editor"
++    }
+     /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. Since host API 1.13. */
+     "history.push": {
+       params: { state: JsonValue; title: string }
+diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
+index d7b8a45876c51200ff6ffa6a823c898f6d8f98fb..b1418259ba518996913e2c3ae6711489d2103dd9 100644
+--- a/src/cli/skills/bundled-skill-guides.ts
++++ b/src/cli/skills/bundled-skill-guides.ts
+@@ -3917,13 +3917,13 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
+   "",
+   "<!-- Generated by config/scripts/generate-plugin-authoring-skill-references.mjs. Do not edit. -->",
+   "",
+-  "Host API 1.13 (`\"pluginApi\": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.",
++  "Host API 1.14 (`\"pluginApi\": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.",
+   "",
+   "## Methods per surface",
+   "",
+   "- Worker (`trusted-worker`, `main`): `orca` passed to `activate(orca)`: `workspace.readContext`, `terminal.sendText`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `agents.list`, `statusBar.update`, `badge.set`, `appearance.read`, `appearance.apply`, `workspace.list`, `project.list`, `workspace.open`, `workspace.rename`, `terminal.create`, `terminal.read`, `agent.launch`, `editor.open`, `commands.run`, `project.setHidden`, `terminal.list`, `terminal.focus`, `terminal.close`, `workspace.create`, `agent.resume`, `automation.list`, `automation.create`, `automation.update`, `automation.delete`, `agent.listSessions`, `editor.readTypography`",
+-  "- Panel: global `orca` in an HTML panel; `host` imported from `orca` in a components panel: `workspace.readContext`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `shell.openExternal`, `files.saveAs`, `history.push`, `history.replace`, `history.read`, `plugin.request`, `agents.list`, `events.subscribe`, `editor.readTypography`",
+-  "- Custom editor: global `orca` in the editor frame: `workspace.readContext`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `shell.openExternal`, `files.saveAs`, `plugin.request`, `agents.list`, `events.subscribe`, `editor.readTypography`",
++  "- Panel: global `orca` in an HTML panel; `host` imported from `orca` in a components panel: `workspace.readContext`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `shell.openExternal`, `files.saveAs`, `attachment.open`, `history.push`, `history.replace`, `history.read`, `plugin.request`, `agents.list`, `events.subscribe`, `editor.readTypography`",
++  "- Custom editor: global `orca` in the editor frame: `workspace.readContext`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `shell.openExternal`, `files.saveAs`, `attachment.open`, `plugin.request`, `agents.list`, `events.subscribe`, `editor.readTypography`",
+   "",
+   "## Worker API (`import type { OrcaWorkerApi } from 'orca/worker'`)",
+   "",
+@@ -4016,6 +4016,8 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
+   "  `(params: { url: string }) => { opened: boolean; reason?: \"cancelled\" | \"consent-unavailable\" }`",
+   "- `files.saveAs` (no capability; panel, editor; since 1.1; needs a user gesture): Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only.",
+   "  `(params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: \"saved\" | \"cancelled\" }`",
++  "- `attachment.open` (capability `workspace:read`; panel, editor; since 1.14; needs a user gesture): Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.",
++  "  `(params: { hostId: string; path: string }) => { opened: boolean; reason?: \"cancelled\" | \"consent-unavailable\" | \"not-confirmed\" }`",
+   "- `history.push` (no capability; panel; since 1.13): Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.",
+   "  `(params: { state: JSON; title: string }) => { ok: true }`",
+   "- `history.replace` (no capability; panel; since 1.13): Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden.",
+diff --git a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
+index 3b8e5b293bdf130aeda6e9c73231c881d826baae..9fe6c2d2f14c2d2aaa2abe8c11b3dd914eb85c38 100644
+--- a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
++++ b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
+@@ -2,13 +2,13 @@
+ 
+ <!-- Generated by config/scripts/generate-plugin-authoring-skill-references.mjs. Do not edit. -->
+ 
+-Host API 1.13 (`"pluginApi": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.
++Host API 1.14 (`"pluginApi": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.
+ 
+ ## Methods per surface
+ 
+ - Worker (`trusted-worker`, `main`): `orca` passed to `activate(orca)`: `workspace.readContext`, `terminal.sendText`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `agents.list`, `statusBar.update`, `badge.set`, `appearance.read`, `appearance.apply`, `workspace.list`, `project.list`, `workspace.open`, `workspace.rename`, `terminal.create`, `terminal.read`, `agent.launch`, `editor.open`, `commands.run`, `project.setHidden`, `terminal.list`, `terminal.focus`, `terminal.close`, `workspace.create`, `agent.resume`, `automation.list`, `automation.create`, `automation.update`, `automation.delete`, `agent.listSessions`, `editor.readTypography`
+-- Panel: global `orca` in an HTML panel; `host` imported from `orca` in a components panel: `workspace.readContext`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `shell.openExternal`, `files.saveAs`, `history.push`, `history.replace`, `history.read`, `plugin.request`, `agents.list`, `events.subscribe`, `editor.readTypography`
+-- Custom editor: global `orca` in the editor frame: `workspace.readContext`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `shell.openExternal`, `files.saveAs`, `plugin.request`, `agents.list`, `events.subscribe`, `editor.readTypography`
++- Panel: global `orca` in an HTML panel; `host` imported from `orca` in a components panel: `workspace.readContext`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `shell.openExternal`, `files.saveAs`, `attachment.open`, `history.push`, `history.replace`, `history.read`, `plugin.request`, `agents.list`, `events.subscribe`, `editor.readTypography`
++- Custom editor: global `orca` in the editor frame: `workspace.readContext`, `notifications.show`, `storage.get`, `storage.set`, `storage.delete`, `storage.keys`, `secrets.get`, `secrets.set`, `secrets.delete`, `secrets.protection`, `settings.get`, `settings.set`, `shell.openExternal`, `files.saveAs`, `attachment.open`, `plugin.request`, `agents.list`, `events.subscribe`, `editor.readTypography`
+ 
+ ## Worker API (`import type { OrcaWorkerApi } from 'orca/worker'`)
+ 
+@@ -101,6 +101,8 @@ HTML panels and custom editors get these CSS variables from Orca's active theme
+   `(params: { url: string }) => { opened: boolean; reason?: "cancelled" | "consent-unavailable" }`
+ - `files.saveAs` (no capability; panel, editor; since 1.1; needs a user gesture): Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only.
+   `(params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: "saved" | "cancelled" }`
++- `attachment.open` (capability `workspace:read`; panel, editor; since 1.14; needs a user gesture): Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.
++  `(params: { hostId: string; path: string }) => { opened: boolean; reason?: "cancelled" | "consent-unavailable" | "not-confirmed" }`
+ - `history.push` (no capability; panel; since 1.13): Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.
+   `(params: { state: JSON; title: string }) => { ok: true }`
+ - `history.replace` (no capability; panel; since 1.13): Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden.
+diff --git a/src/main/ipc/agent-attachments/agent-session-attachment-environment-call.ts b/src/main/ipc/agent-attachments/agent-session-attachment-environment-call.ts
+index efe3d45b121687c0d9e28eab27f91547060a17d8..d455ee0aa26bfd7f63d6fdb7c7509ccdf7275148 100644
+--- a/src/main/ipc/agent-attachments/agent-session-attachment-environment-call.ts
++++ b/src/main/ipc/agent-attachments/agent-session-attachment-environment-call.ts
+@@ -11,7 +11,12 @@ import { callRuntimeEnvironment } from '../runtime-environments/requests/runtime
+ 
+ export const ATTACHMENT_CALL_TIMEOUT_MS = 30_000
+ 
+-type AttachmentCallContext = AgentSessionAttachmentUploadTarget & {
++type AttachmentCallContext = Pick<
++  AgentSessionAttachmentUploadTarget,
++  'environmentId' | 'expectedEnvironmentPairingRevision' | 'streamedUpload'
++> & {
++  /** Absent only for a first call that learns the runtime id, such as `status.get`. */
++  expectedEnvironmentRuntimeId?: string
+   userDataPath: string
+   signal?: AbortSignal
+ }
+diff --git a/src/main/ipc/settings/renderer-settings-update.ts b/src/main/ipc/settings/renderer-settings-update.ts
+index d0e3f3fc4337b34a5e34e4f65da508d717e6e8ea..2b2970475170b3108f652dd3c4e80efc595edbf6 100644
+--- a/src/main/ipc/settings/renderer-settings-update.ts
++++ b/src/main/ipc/settings/renderer-settings-update.ts
+@@ -21,5 +21,6 @@ export function sanitizeRendererSettingsUpdate(
+   delete sanitizedArgs.pluginConsents
+   delete sanitizedArgs.disabledPlugins
+   delete sanitizedArgs.pluginExternalHostGrants
++  delete sanitizedArgs.pluginAttachmentOpenGrants
+   // Main-owned: frozen rollout cohorts and one-shot stamps are written only on load.
+   delete sanitizedArgs.agentHookAdmission
+diff --git a/src/main/plugins/installation/plugin-removal-settings.ts b/src/main/plugins/installation/plugin-removal-settings.ts
+index 470f77792c698b298d15ffb67c981baa9e725675..f24babd2cbbae5d8062723896ca4d22c924345de 100644
+--- a/src/main/plugins/installation/plugin-removal-settings.ts
++++ b/src/main/plugins/installation/plugin-removal-settings.ts
+@@ -4,7 +4,8 @@ import { normalizePluginIdList } from '../../../shared/plugins/approval/plugin-c
+ import type { Store } from '../../persistence/loading-store/store'
+ 
+ /**
+- * Forgets a removed plugin's consent, disabled flag, allowed external hosts, theme and font choices.
++ * Forgets a removed plugin's consent, disabled flag, allowed external hosts and chat files, theme
++ * and font choices.
+  * `keepDisabled`: Orca republishes a copy it ships on the next launch; that copy comes back off.
+  */
+ export function clearRemovedPluginSettings(
+@@ -26,6 +27,9 @@ export function clearRemovedPluginSettings(
+       pluginConsents: consents,
+       disabledPlugins,
+       pluginExternalHostGrants,
++      pluginAttachmentOpenGrants: settings.pluginAttachmentOpenGrants?.filter(
++        (key) => key !== pluginKey
++      ),
+       ...pluginThemeSettingsAfterRemoval(settings, pluginKey),
+       ...pluginFontSettingsAfterRemoval(settings, pluginKey)
+     },
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b513d254799395d5540f86e48f3e4708c566f32a
+--- /dev/null
++++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.test.ts
+@@ -0,0 +1,63 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++import { getDefaultSettings } from '../../../../shared/orca-profiles/constants'
++
++const { confirmPluginAction } = vi.hoisted(() => ({
++  confirmPluginAction: vi.fn(async () => ({ answer: 'allowed' as const, remember: true }))
++}))
++vi.mock('../../consent/plugin-action-confirmation', () => ({ confirmPluginAction }))
++vi.mock('../../../i18n/main-i18n', () => ({ translateMain: (_key: string, text: string) => text }))
++
++const { confirmPluginAttachmentOpen } = await import('./plugin-attachment-open-consent')
++
++let settings: ReturnType<typeof getDefaultSettings>
++const store = {
++  getSettings: () => settings,
++  updateSettings: (next: Partial<typeof settings>) => {
++    settings = { ...settings, ...next }
++    return settings
++  }
++}
++const ask = (assertActive: () => void = () => {}) =>
++  confirmPluginAttachmentOpen({
++    // The window only reaches the mocked dialog.
++    window: Object.create(null),
++    store,
++    pluginId: 'acme.files',
++    pluginName: 'Acme',
++    fileName: 'report.pdf',
++    hostName: 'build-box',
++    assertActive
++  })
++
++beforeEach(() => {
++  settings = getDefaultSettings('/home/test')
++  confirmPluginAction.mockClear()
++})
++
++describe('attachment.open consent', () => {
++  it('remembers "Always allow" for the plugin and then asks no more', async () => {
++    await expect(ask()).resolves.toBe('allowed')
++    expect(settings.pluginAttachmentOpenGrants).toEqual(['acme.files'])
++    await expect(ask()).resolves.toBe('allowed')
++    expect(confirmPluginAction).toHaveBeenCalledTimes(1)
++  })
++
++  it('refuses a remembered plugin that lost its approval, before anything is read', async () => {
++    settings = { ...settings, pluginAttachmentOpenGrants: ['acme.files'] }
++    await expect(
++      ask(() => {
++        throw new Error('plugin is no longer approved')
++      })
++    ).rejects.toThrow('plugin is no longer approved')
++    expect(confirmPluginAction).not.toHaveBeenCalled()
++  })
++
++  it('keeps no grant for a plugin removed while the person read the question', async () => {
++    await expect(
++      ask(() => {
++        throw new Error('plugin is no longer approved')
++      })
++    ).rejects.toThrow('plugin is no longer approved')
++    expect(settings.pluginAttachmentOpenGrants).toBeUndefined()
++  })
++})
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e0201078865927f5feb23760bf7e8210c5592627
+--- /dev/null
++++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open-consent.ts
+@@ -0,0 +1,63 @@
++// @protected-copy: a plugin language pack must not reword what the person is asked to allow.
++import type { BrowserWindow } from 'electron'
++import type { Store } from '../../../persistence/loading-store/store'
++import { translateMain } from '../../../i18n/main-i18n'
++import {
++  confirmPluginAction,
++  type PluginActionConfirmation
++} from '../../consent/plugin-action-confirmation'
++
++type GrantStore = Pick<Store, 'getSettings' | 'updateSettings'>
++
++const granted = (store: GrantStore, pluginId: string): boolean =>
++  store.getSettings().pluginAttachmentOpenGrants?.includes(pluginId) === true
++
++/**
++ * A plugin's approval says nothing about chat files, so the person confirms the first one it opens,
++ * named with its computer, unless they always allowed that plugin before.
++ */
++export async function confirmPluginAttachmentOpen(input: {
++  window: BrowserWindow
++  store: GrantStore
++  pluginId: string
++  pluginName: string
++  fileName: string
++  hostName: string | null
++  signal?: AbortSignal
++  /** Throws once the plugin lost its approval, as when it was removed while the person read. */
++  assertActive: () => void
++}): Promise<PluginActionConfirmation> {
++  if (granted(input.store, input.pluginId)) {
++    input.assertActive()
++    return 'allowed'
++  }
++  const host =
++    input.hostName ?? translateMain('plugins.frameAttachmentOpen.thisComputer', 'this computer')
++  const { answer, remember } = await confirmPluginAction(
++    input.window,
++    {
++      confirmLabel: translateMain('plugins.frameAttachmentOpen.open', 'Open'),
++      cancelLabel: translateMain('plugins.frameAttachmentOpen.cancel', 'Cancel'),
++      message: translateMain(
++        'plugins.frameAttachmentOpen.message',
++        '{{plugin}} wants to open {{file}} from {{host}}',
++        { plugin: input.pluginName, file: input.fileName, host }
++      ),
++      checkboxLabel: translateMain(
++        'plugins.frameAttachmentOpen.alwaysAllow',
++        'Always allow chat files for this plugin'
++      )
++    },
++    input.signal
++  )
++  if (answer !== 'allowed') {
++    return answer
++  }
++  // Why: a grant written after removal would carry over to a later install of the same id.
++  input.assertActive()
++  if (remember && !granted(input.store, input.pluginId)) {
++    const grants = input.store.getSettings().pluginAttachmentOpenGrants ?? []
++    input.store.updateSettings({ pluginAttachmentOpenGrants: [...grants, input.pluginId] })
++  }
++  return answer
++}
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..806251f5847f004c49718ee7efb3f57f758d0cc5
+--- /dev/null
++++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.test.ts
+@@ -0,0 +1,267 @@
++import {
++  mkdir,
++  mkdtemp,
++  readdir,
++  readFile,
++  rm,
++  stat,
++  symlink,
++  truncate,
++  writeFile
++} from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { readAttachmentTextChunk } from '../../../native-chat/agent-session-attachments/agent-session-attachment-text-read'
++import { openPluginAttachment, type PluginAttachmentOpenDeps } from './plugin-attachment-open'
++import { pairedServerAttachmentReader } from './plugin-attachment-remote-read'
++
++const UPLOAD = '0b7c4a52-6f1e-4c1d-9a3b-2e5f8d7c6b1a'
++const PDF = Buffer.from('%PDF-1.7\n'.repeat(40_000))
++
++let base: string
++let stores: { local: string; server: string }
++let opened: string[]
++let reads: string[]
++let revoked: boolean
++let marks: boolean
++let asked: { fileName: string; hostName: string | null }[]
++let answer: 'allowed' | 'cancelled' | 'unavailable'
++
++function deps(pluginId = 'acme.files'): PluginAttachmentOpenDeps {
++  return {
++    pluginId,
++    copiesDir: join(base, 'userData', 'plugin-attachment-open'),
++    // Each host reads its own store, as the desktop's and the server's stores do.
++    readerFor: async (host) => {
++      const root = host.kind === 'local' ? stores.local : stores.server
++      return {
++        read: (request) => {
++          reads.push(request.path)
++          return readAttachmentTextChunk(root, request)
++        },
++        hostName: host.kind === 'local' ? null : 'build-box'
++      }
++    },
++    confirm: async (file) => {
++      asked.push(file)
++      return answer
++    },
++    assertActive: () => {
++      if (revoked) {
++        throw new Error('plugin is no longer approved')
++      }
++    },
++    open: async (path) => {
++      opened.push(path)
++      return ''
++    },
++    markDownloaded: async () => marks
++  }
++}
++
++function expectBytes(actual: Buffer, expected: Buffer): void {
++  expect(actual.length).toBe(expected.length)
++  expect(actual.equals(expected)).toBe(true)
++}
++
++async function stored(root: string, name: string, bytes: Buffer = PDF): Promise<string> {
++  await mkdir(join(root, UPLOAD), { recursive: true })
++  const path = join(root, UPLOAD, name)
++  await writeFile(path, bytes)
++  return path
++}
++
++beforeEach(async () => {
++  base = await mkdtemp(join(tmpdir(), 'plugin-attachment-open-'))
++  stores = {
++    local: join(base, 'desktop', 'agent-session-attachments'),
++    server: join(base, 'server', 'agent-session-attachments')
++  }
++  opened = []
++  reads = []
++  revoked = false
++  marks = true
++  asked = []
++  answer = 'allowed'
++})
++
++afterEach(async () => {
++  await rm(base, { recursive: true, force: true })
++})
++
++describe('attachment.open', () => {
++  it('opens a private copy of a local store file', async () => {
++    const path = await stored(stores.local, 'report.pdf')
++    await expect(openPluginAttachment({ hostId: 'local', path }, deps())).resolves.toEqual({
++      opened: true
++    })
++    expect(opened).toHaveLength(1)
++    expectBytes(await readFile(opened[0]!), PDF)
++    expect(opened[0]!.startsWith(join(base, 'userData', 'plugin-attachment-open'))).toBe(true)
++    if (process.platform !== 'win32') {
++      expect((await stat(opened[0]!)).mode & 0o777).toBe(0o600)
++      expect((await stat(join(opened[0]!, '..'))).mode & 0o777).toBe(0o700)
++    }
++  })
++
++  it('asks the person, naming the file and its computer, and reads nothing unless allowed', async () => {
++    const path = await stored(stores.server, 'scan.png')
++    answer = 'cancelled'
++    await expect(openPluginAttachment({ hostId: 'runtime:box', path }, deps())).resolves.toEqual({
++      opened: false,
++      reason: 'cancelled'
++    })
++    answer = 'unavailable'
++    await expect(openPluginAttachment({ hostId: 'runtime:box', path }, deps())).resolves.toEqual({
++      opened: false,
++      reason: 'consent-unavailable'
++    })
++    expect(asked).toEqual([
++      { fileName: 'scan.png', hostName: 'build-box' },
++      { fileName: 'scan.png', hostName: 'build-box' }
++    ])
++    expect(reads).toEqual([])
++    expect(opened).toEqual([])
++  })
++
++  it('leaves only the finished copy, and none for a plugin that lost its approval', async () => {
++    const path = await stored(stores.local, 'report.pdf')
++    await openPluginAttachment({ hostId: 'local', path }, deps())
++    const dir = join(opened[0]!, '..')
++    expect(await readdir(dir)).toEqual(['report.pdf'])
++    await rm(dir, { recursive: true })
++    revoked = true
++    await expect(openPluginAttachment({ hostId: 'local', path }, deps())).rejects.toThrow(
++      'plugin is no longer approved'
++    )
++    expect(opened).toHaveLength(1)
++    expect(await readdir(dir).catch(() => [])).toEqual([])
++  })
++
++  it('opens nothing and keeps no copy when the copy cannot be marked as downloaded', async () => {
++    const path = await stored(stores.local, 'report.pdf')
++    await openPluginAttachment({ hostId: 'local', path }, deps())
++    const dir = join(opened[0]!, '..')
++    await rm(opened[0]!)
++    marks = false
++    await expect(openPluginAttachment({ hostId: 'local', path }, deps())).rejects.toThrow(
++      'could not be marked as downloaded'
++    )
++    expect(opened).toHaveLength(1)
++    expect(await readdir(dir)).toEqual([])
++  })
++
++  it('stops reading once the plugin loses its approval mid-read', async () => {
++    const path = await stored(stores.server, 'scan.png', Buffer.alloc(5 * 1024 * 1024, 7))
++    const base = deps()
++    const revokeAfterProbe: PluginAttachmentOpenDeps = {
++      ...base,
++      readerFor: async (host) => {
++        const { read, hostName } = await base.readerFor(host)
++        return {
++          hostName,
++          read: (request) => {
++            revoked = true
++            return read(request)
++          }
++        }
++      }
++    }
++    await expect(
++      openPluginAttachment({ hostId: 'runtime:box', path }, revokeAfterProbe)
++    ).rejects.toThrow('plugin is no longer approved')
++    expect(reads).toHaveLength(1)
++    expect(opened).toEqual([])
++  })
++
++  it("never removes another plugin's copy when one plugin is refused", async () => {
++    const path = await stored(stores.local, 'report.pdf')
++    await openPluginAttachment({ hostId: 'local', path }, deps('acme.files'))
++    revoked = true
++    await expect(
++      openPluginAttachment({ hostId: 'local', path }, deps('other.plugin'))
++    ).rejects.toThrow('plugin is no longer approved')
++    expectBytes(await readFile(opened[0]!), PDF)
++  })
++
++  it("reads a paired server's file through that server's store, in ranges", async () => {
++    const bytes = Buffer.alloc(5 * 1024 * 1024, 7)
++    const path = await stored(stores.server, 'scan.png', bytes)
++    await expect(
++      openPluginAttachment({ hostId: 'runtime:nq-spark-2', path }, deps())
++    ).resolves.toEqual({ opened: true })
++    expect(reads.length).toBeGreaterThan(2)
++    expectBytes(await readFile(opened[0]!), bytes)
++  })
++
++  it('keeps one copy per host, so the same upload on two hosts never shares a file', async () => {
++    const local = await stored(stores.local, 'a.pdf')
++    const remote = await stored(stores.server, 'a.pdf', Buffer.from('%PDF-other'))
++    await openPluginAttachment({ hostId: 'local', path: local }, deps())
++    await openPluginAttachment({ hostId: 'runtime:server', path: remote }, deps())
++    expect(opened[0]).not.toBe(opened[1])
++    expectBytes(await readFile(opened[0]!), PDF)
++  })
++
++  it.each([
++    ['a path outside any store', () => join(base, 'notes.pdf')],
++    ['a relative path', () => `agent-session-attachments/${UPLOAD}/a.pdf`],
++    ['a path with ..', () => `${stores.local}/${UPLOAD}/../${UPLOAD}/a.pdf`],
++    ['a folder that is no upload id', () => join(stores.local, 'not-an-upload', 'a.pdf')],
++    ['an upload still being written', () => join(stores.local, UPLOAD, '.upload.part')]
++  ])('refuses %s before reading anything', async (_label, path) => {
++    await expect(openPluginAttachment({ hostId: 'local', path: path() }, deps())).rejects.toThrow(
++      'path is not a file in a chat attachment store'
++    )
++    expect(reads).toEqual([])
++  })
++
++  it("refuses a path shaped like a store that is not this host's store", async () => {
++    const elsewhere = join(base, 'other', 'agent-session-attachments')
++    const path = await stored(elsewhere, 'a.pdf')
++    await expect(openPluginAttachment({ hostId: 'local', path }, deps())).rejects.toThrow(
++      'Not a committed chat attachment'
++    )
++    expect(opened).toEqual([])
++  })
++
++  it.skipIf(process.platform === 'win32')('refuses a symlink out of the store', async () => {
++    const outside = join(base, 'secret.pdf')
++    await writeFile(outside, PDF)
++    await mkdir(join(stores.local, UPLOAD), { recursive: true })
++    const path = join(stores.local, UPLOAD, 'link.pdf')
++    await symlink(outside, path)
++    await expect(openPluginAttachment({ hostId: 'local', path }, deps())).rejects.toThrow()
++    expect(opened).toEqual([])
++  })
++
++  it.each(['run.command', 'tool.app', 'setup.exe', 'x.sh', 'a.webloc', 'b.desktop', 'c.lnk', 'd'])(
++    'refuses %s, which a computer may run',
++    async (name) => {
++      const path = await stored(stores.local, name)
++      await expect(openPluginAttachment({ hostId: 'local', path }, deps())).rejects.toThrow(
++        /plugins cannot open/
++      )
++      expect(reads).toEqual([])
++    }
++  )
++
++  it('refuses a file over 50 MB', async () => {
++    const path = await stored(stores.server, 'big.pdf', Buffer.alloc(0))
++    await truncate(path, 50 * 1024 * 1024 + 1)
++    await expect(openPluginAttachment({ hostId: 'runtime:server', path }, deps())).rejects.toThrow()
++    expect(opened).toEqual([])
++  })
++
++  it.each(['ssh:box', 'runtime:', 'elsewhere'])('refuses host %s', async (hostId) => {
++    const path = await stored(stores.local, 'a.pdf')
++    await expect(openPluginAttachment({ hostId, path }, deps())).rejects.toThrow(
++      'hostId must be local or runtime:<environment>'
++    )
++  })
++
++  it('refuses a server this desktop is not paired with', async () => {
++    await expect(pairedServerAttachmentReader(join(base, 'userData'), 'nowhere')).rejects.toThrow()
++  })
++})
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..da09bc6640088ef751184cd9feb918ece9d4aede
+--- /dev/null
++++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-open.ts
+@@ -0,0 +1,148 @@
++// `attachment.open`: a chat attachment store file, on this computer or a paired server, opened from a
++// private copy. The store's own read checks the path, so this never reads anything else.
++import { createHash, randomUUID } from 'node:crypto'
++import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
++import { dirname, extname, join, posix, win32 } from 'node:path'
++import {
++  AGENT_SESSION_ATTACHMENT_MAX_BYTES,
++  AGENT_SESSION_ATTACHMENTS_DIR_NAME,
++  sanitizeAgentSessionAttachmentName
++} from '../../../../shared/agent-session/agent-session-attachments'
++import { readAttachmentBase64InRanges } from '../../../../shared/agent-session/agent-session-attachment-paged-read'
++import type { AttachmentTextRequest } from '../../../../shared/attachment-text/attachment-text-source'
++import {
++  parseExecutionHostId,
++  type ParsedExecutionHost
++} from '../../../../shared/execution-host/execution-host'
++import { PLUGIN_ATTACHMENT_OPEN_EXTENSIONS } from '../../../../shared/plugins/workers/plugin-host-api-attachment'
++import type { PluginHostResult } from '../../../../shared/plugins/workers/plugin-host-api'
++import type { PluginActionConfirmation } from '../../consent/plugin-confirmation-subject'
++import {
++  isAgentSessionAttachmentPartFile,
++  isAgentSessionAttachmentUploadId
++} from '../../../native-chat/agent-session-attachments/agent-session-attachment-references'
++
++export type AttachmentRangeRead = (request: AttachmentTextRequest) => Promise<unknown>
++
++export type PluginAttachmentOpenDeps = {
++  /** The calling plugin: each keeps copies of its own. */
++  pluginId: string
++  /** Where the copies go; Orca empties it when it starts. */
++  copiesDir: string
++  /** The store read of the host that holds the file; it refuses paths outside its store. */
++  readerFor: (
++    host: Extract<ParsedExecutionHost, { kind: 'local' | 'runtime' }>
++  ) => Promise<{ read: AttachmentRangeRead; hostName: string | null }>
++  /** Asks the person, unless they always allowed this plugin; `hostName` null is this computer. */
++  confirm: (file: {
++    fileName: string
++    hostName: string | null
++  }) => Promise<PluginActionConfirmation>
++  /** Throws once the plugin lost its approval. */
++  assertActive: () => void
++  /** '' once opened, else why not. */
++  open: (path: string) => Promise<string>
++  /** False when the copy could not be marked; it is then not opened. */
++  markDownloaded: (path: string) => Promise<boolean>
++}
++
++/** The upload id and file name of a path shaped like `<store>/<upload id>/<name>` on any OS. */
++function storeFileOf(path: string): { uploadId: string; name: string } | null {
++  if (!posix.isAbsolute(path) && !win32.isAbsolute(path)) {
++    return null
++  }
++  const parts = path.split(/[\\/]/)
++  const [store, uploadId, name] = parts.slice(-3)
++  if (
++    parts.includes('..') ||
++    store !== AGENT_SESSION_ATTACHMENTS_DIR_NAME ||
++    !uploadId ||
++    !isAgentSessionAttachmentUploadId(uploadId) ||
++    !name ||
++    isAgentSessionAttachmentPartFile(name) ||
++    sanitizeAgentSessionAttachmentName(name) !== name
++  ) {
++    return null
++  }
++  return { uploadId, name }
++}
++
++export async function openPluginAttachment(
++  params: { hostId: string; path: string },
++  deps: PluginAttachmentOpenDeps
++): Promise<PluginHostResult<'attachment.open'>> {
++  const host = parseExecutionHostId(params.hostId)
++  if (host?.kind !== 'local' && host?.kind !== 'runtime') {
++    throw new Error('hostId must be local or runtime:<environment>')
++  }
++  const file = storeFileOf(params.path)
++  if (!file) {
++    throw new Error('path is not a file in a chat attachment store')
++  }
++  const extension = extname(file.name).slice(1).toLowerCase()
++  if (!PLUGIN_ATTACHMENT_OPEN_EXTENSIONS.includes(extension)) {
++    throw new Error(`plugins cannot open ${extension ? `.${extension}` : 'these'} files`)
++  }
++  const { read, hostName } = await deps.readerFor(host)
++  const answer = await deps.confirm({ fileName: file.name, hostName })
++  if (answer !== 'allowed') {
++    return { opened: false, reason: answer === 'cancelled' ? 'cancelled' : 'consent-unavailable' }
++  }
++  // Each range first: a plugin that lost its approval mid-read fetches nothing more.
++  const content = await readAttachmentBase64InRanges(
++    (request) => {
++      deps.assertActive()
++      return read(request)
++    },
++    params.path,
++    AGENT_SESSION_ATTACHMENT_MAX_BYTES,
++    { concurrency: 2 }
++  )
++  if (content === null) {
++    throw new Error('the file is larger than 50 MB')
++  }
++  const bytes = Buffer.from(content, 'base64')
++  // The read may have taken a while: nothing is kept for a plugin that lost its approval.
++  deps.assertActive()
++  // Why per plugin, host and upload: two files of one name, one id on two hosts, or one file
++  // opened by two plugins never share a copy, so one plugin's refusal never removes another's.
++  const owner = createHash('sha256').update(`${deps.pluginId}\0${host.id}`).digest('hex')
++  const dir = join(deps.copiesDir, owner.slice(0, 16), file.uploadId)
++  const target = join(dir, file.name)
++  await mkdir(dir, { recursive: true, mode: 0o700 })
++  // An app may still hold the earlier copy open; the same bytes need no new write.
++  const earlier = await readFile(target).catch(() => null)
++  const wrote = !earlier?.equals(bytes)
++  if (wrote) {
++    await publish(target, bytes, deps.markDownloaded)
++  }
++  try {
++    deps.assertActive()
++  } catch (error) {
++    if (wrote) {
++      await rm(target, { force: true })
++    }
++    throw error
++  }
++  const failure = await deps.open(target)
++  return failure ? { opened: false, reason: 'not-confirmed' } : { opened: true }
++}
++
++/** Written and marked under a private name, then renamed: an opener never sees a partial or
++ *  unmarked copy, and one that holds the earlier copy keeps it. */
++async function publish(
++  target: string,
++  bytes: Buffer,
++  markDownloaded: (path: string) => Promise<boolean>
++): Promise<void> {
++  const staged = join(dirname(target), `.${randomUUID()}.part`)
++  try {
++    await writeFile(staged, bytes, { mode: 0o600, flag: 'wx' })
++    if (!(await markDownloaded(staged))) {
++      throw new Error('the copy could not be marked as downloaded, so it was not opened')
++    }
++    await rename(staged, target)
++  } finally {
++    await rm(staged, { force: true })
++  }
++}
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts b/src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..17a0ed2a26034d2baec81269dd96d9e1f5badbf2
+--- /dev/null
++++ b/src/main/plugins/panels/desktop-actions/plugin-attachment-remote-read.ts
+@@ -0,0 +1,40 @@
++// The store read of a paired server, as chat previews read it: every range pinned to the server's
++// runtime, so a re-pair cannot move later ranges to another host.
++import { z } from 'zod'
++import { lazyZodSchema } from '../../../../shared/schema/lazy-zod-schema'
++import { AGENT_SESSION_TEXT_ATTACHMENT_READ_CAPABILITY } from '../../../../shared/agent-session/capabilities/agent-session-runtime-capabilities'
++import {
++  environmentCall,
++  resolveAttachmentEnvironmentId
++} from '../../../ipc/agent-attachments/agent-session-attachment-environment-call'
++import { resolveEnvironment } from '../../../../shared/remote-runtime/host-store/runtime-environment-store'
++import type { AttachmentRangeRead } from './plugin-attachment-open'
++
++const hostStatusSchema = lazyZodSchema(() =>
++  z.object({ runtimeId: z.string().min(1), capabilities: z.array(z.string()).optional() })
++)
++
++export async function pairedServerAttachmentReader(
++  userDataPath: string,
++  selector: string,
++  signal?: AbortSignal
++): Promise<{ read: AttachmentRangeRead; hostName: string }> {
++  const environmentId = await resolveAttachmentEnvironmentId(userDataPath, selector)
++  const hostName = await resolveEnvironment(userDataPath, environmentId).then(
++    ({ name }) => name,
++    () => selector
++  )
++  const status = hostStatusSchema.parse(
++    await environmentCall({ userDataPath, environmentId, signal })('status.get', undefined)
++  )
++  if (!status.capabilities?.includes(AGENT_SESSION_TEXT_ATTACHMENT_READ_CAPABILITY)) {
++    throw new Error('this server runs an Orca too old to send whole files')
++  }
++  const call = environmentCall({
++    userDataPath,
++    environmentId,
++    signal,
++    expectedEnvironmentRuntimeId: status.runtimeId
++  })
++  return { read: (request) => call('agentSessionAttachment.readTextChunk', request), hostName }
++}
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts b/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
+index 45b118dccfd7130d680ca7492bf6d467c5226891..fb98fad4c02feca764f1c1c0421802b0995614aa 100644
+--- a/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
++++ b/src/main/plugins/panels/desktop-actions/plugin-frame-desktop-services.ts
+@@ -1,5 +1,5 @@
+ import { app, BrowserWindow, dialog, shell, webContents } from 'electron'
+-import { writeFile } from 'node:fs/promises'
++import { rm, writeFile } from 'node:fs/promises'
+ import { extname, join } from 'node:path'
+ import type { PanelMessageBudget } from '../../../../shared/plugins/frames/plugin-panel-message-budget'
+ import type { PluginDesktopFrameServices } from '../../workers/host-api/plugin-host-method-bindings'
+@@ -27,6 +27,9 @@ const DESKTOP_FRAME_RATE_LIMIT = {
+ const hostWindows = new Set<BrowserWindow>()
+ const budgets = new Map<string, PanelMessageBudget>()
+ let services: PluginDesktopFrameServices | null = null
++/** `attachment.open` copies; emptied once per launch, before the first open. */
++const attachmentCopiesDir = (): string => join(app.getPath('userData'), 'plugin-attachment-open')
++let copiesCleared: Promise<void> = Promise.resolve()
+ const getAskOnce = memoizeSuccessfulLoad(() =>
+   import('../../consent/plugin-confirmation-gate').then(({ createPluginConfirmationGate }) =>
+     createPluginConfirmationGate()
+@@ -107,6 +110,10 @@ export function installPluginDesktopFrameServices(
+   if (services) {
+     return
+   }
++  // Copies of the last run go before this run's first open.
++  copiesCleared = rm(attachmentCopiesDir(), { recursive: true, force: true }).catch((error) =>
++    console.warn('[plugins] earlier attachment.open copies could not be removed:', error)
++  )
+   services = {
+     async confirm(pluginId, subject, scope) {
+       const [{ canConfirmInWindow, confirmPluginAction }, { pluginConfirmationCopy }, askOnce] =
+@@ -195,6 +202,57 @@ export function installPluginDesktopFrameServices(
+       await shell.openExternal(url)
+       return { opened: true }
+     },
++    async openAttachment(pluginId, file, scope) {
++      const [
++        { openPluginAttachment },
++        { pairedServerAttachmentReader },
++        { getAgentSessionAttachmentStore },
++        { openPathWithSystemDefault },
++        { markPluginSavedFileAsDownloaded },
++        { confirmPluginAttachmentOpen }
++      ] = await Promise.all([
++        import('./plugin-attachment-open'),
++        import('./plugin-attachment-remote-read'),
++        import('../../../native-chat/agent-session-attachments/agent-session-attachment-store-registry'),
++        import('../../../system-default-open-path'),
++        import('./plugin-save-as-download-mark'),
++        import('./plugin-attachment-open-consent')
++      ])
++      const window = callingWindow(scope)
++      await admit(window, pluginId)
++      await copiesCleared
++      return openPluginAttachment(file, {
++        pluginId,
++        copiesDir: attachmentCopiesDir(),
++        readerFor: async (host) => {
++          if (host.kind === 'runtime') {
++            return pairedServerAttachmentReader(
++              app.getPath('userData'),
++              host.environmentId,
++              scope.signal
++            )
++          }
++          const attachments = getAgentSessionAttachmentStore()
++          if (!attachments) {
++            throw new Error('chat attachments are not available here')
++          }
++          return { read: (request) => attachments.readTextChunk(request), hostName: null }
++        },
++        confirm: (named) =>
++          confirmPluginAttachmentOpen({
++            ...named,
++            window,
++            store,
++            pluginId,
++            pluginName: scope.pluginName ?? pluginId,
++            signal: scope.signal,
++            assertActive: () => scope.assertActive()
++          }),
++        assertActive: () => scope.assertActive(),
++        open: (path) => openPathWithSystemDefault(path),
++        markDownloaded: markPluginSavedFileAsDownloaded
++      })
++    },
+     async saveFile(pluginId, input, scope) {
+       const [
+         { normalizeBrowserDownloadFilename },
+@@ -233,6 +291,7 @@ export function installPluginDesktopFrameServices(
+       scope.assertActive()
+       const { data } = input
+       await writeFile(result.filePath, data instanceof ArrayBuffer ? new Uint8Array(data) : data)
++      // The file is saved either way; the mark only adds an OS warning.
+       await markPluginSavedFileAsDownloaded(result.filePath)
+       return true
+     }
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-save-as-download-mark.test.ts b/src/main/plugins/panels/desktop-actions/plugin-save-as-download-mark.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d566ce0edc9eb3b40cf6daf5063d552c7dc61bb6
+--- /dev/null
++++ b/src/main/plugins/panels/desktop-actions/plugin-save-as-download-mark.test.ts
+@@ -0,0 +1,25 @@
++import { expect, it } from 'vitest'
++import { markPluginSavedFileAsDownloaded } from './plugin-save-as-download-mark'
++
++const exit = (code: number | null) => async () => ({
++  code,
++  signal: null,
++  stdout: '',
++  stderr: '',
++  timedOut: code === null
++})
++const deps = { now: () => 0, writeFile: async () => undefined, runProcess: exit(0) }
++const noStreams = async (): Promise<void> => {
++  throw new Error('no alternate data streams')
++}
++
++it.each([
++  ['macOS, marked', { ...deps, platform: 'darwin' as const }, true],
++  ['macOS, xattr failed', { ...deps, platform: 'darwin' as const, runProcess: exit(1) }, false],
++  ['macOS, xattr hung', { ...deps, platform: 'darwin' as const, runProcess: exit(null) }, false],
++  ['Windows, marked', { ...deps, platform: 'win32' as const }, true],
++  ['Windows, no streams', { ...deps, platform: 'win32' as const, writeFile: noStreams }, false],
++  ['Linux, which has no mark', { ...deps, platform: 'linux' as const, runProcess: exit(1) }, true]
++])('reports whether the file carries its mark: %s', async (_case, os, marked) => {
++  await expect(markPluginSavedFileAsDownloaded('/copy.pdf', os)).resolves.toBe(marked)
++})
+diff --git a/src/main/plugins/panels/desktop-actions/plugin-save-as-download-mark.ts b/src/main/plugins/panels/desktop-actions/plugin-save-as-download-mark.ts
+index 7da90068ab20c986e919fcb15b32bc09c6b9db3f..08c7ab2cfe7bd322bb4d928023a24842047974d0 100644
+--- a/src/main/plugins/panels/desktop-actions/plugin-save-as-download-mark.ts
++++ b/src/main/plugins/panels/desktop-actions/plugin-save-as-download-mark.ts
+@@ -17,27 +17,29 @@ const defaultDeps: DownloadMarkDeps = {
+ 
+ /**
+  * Marks a plugin-saved file as downloaded from the internet, as a browser would, so the OS warns
+- * before opening anything a denylist missed. Best effort: FAT volumes have no streams or xattrs.
+- * Linux has no OS-level download mark that desktop environments act on.
++ * before opening anything a denylist missed. False when it could not: FAT volumes have no streams
++ * or xattrs. True on Linux, which has no OS-level download mark that desktop environments act on.
+  */
+ export async function markPluginSavedFileAsDownloaded(
+   filePath: string,
+   deps: DownloadMarkDeps = defaultDeps
+-): Promise<void> {
++): Promise<boolean> {
+   try {
+     if (deps.platform === 'win32') {
+       // ZoneId=3 is the Internet zone: SmartScreen and Office Protected View apply.
+       await deps.writeFile(`${filePath}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n')
+     } else if (deps.platform === 'darwin') {
+       const seconds = Math.floor(deps.now() / 1000).toString(16)
+-      await deps.runProcess({
++      const { code } = await deps.runProcess({
+         program: '/usr/bin/xattr',
+         args: ['-w', 'com.apple.quarantine', `0083;${seconds};Orca;`, filePath],
+         timeoutMs: 5_000,
+         maxOutputBytes: 64 * 1024
+       })
++      return code === 0
+     }
++    return true
+   } catch {
+-    // The file is saved either way; the mark only adds an OS warning.
++    return false
+   }
+ }
+diff --git a/src/main/plugins/workers/host-api/plugin-host-attachment-method-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-attachment-method-bindings.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..071c908f4129b3639d4670fc54c94052db13d1bc
+--- /dev/null
++++ b/src/main/plugins/workers/host-api/plugin-host-attachment-method-bindings.ts
+@@ -0,0 +1,25 @@
++import {
++  PLUGIN_HOST_API,
++  type PluginHostResult
++} from '../../../../shared/plugins/workers/plugin-host-api'
++import { bind, type BoundPluginHostMethod } from './plugin-host-method-bind'
++import type { PluginHostCallScope } from './plugin-host-call-scope'
++
++/** Opens a chat attachment store file of this computer or a paired server from a private copy. */
++export type PluginAttachmentOpener = (
++  pluginId: string,
++  file: { hostId: string; path: string },
++  scope: PluginHostCallScope
++) => Promise<PluginHostResult<'attachment.open'>>
++
++export const PLUGIN_ATTACHMENT_HANDLERS = {
++  'attachment.open': bind(
++    PLUGIN_HOST_API['attachment.open'],
++    async (file, { pluginId, services, scope }) => {
++      if (!services.desktop) {
++        throw new Error('this method is only available in the Orca desktop app')
++      }
++      return services.desktop.openAttachment(pluginId, file, scope)
++    }
++  )
++} satisfies Record<string, BoundPluginHostMethod>
+diff --git a/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
+index 180ebb0f5b336db506b2a783e42c5f496eedc832..1de5d27a34c488927bbf1295b8d4a7a826f229f3 100644
+--- a/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
++++ b/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
+@@ -44,6 +44,7 @@ import {
+ import type { PluginAppearanceService } from '../../appearance/plugin-appearance-service'
+ import type { PluginEditorTypographySource } from '../../appearance/plugin-editor-typography'
+ import { PluginHostCallError } from './plugin-host-call-scope'
++import type { PluginAttachmentOpener } from './plugin-host-attachment-method-bindings'
+ import type {
+   PluginActionConfirmation,
+   PluginConfirmationSubject
+@@ -70,6 +71,7 @@ export type PluginDesktopFrameServices = {
+     url: string,
+     scope: PluginHostCallScope
+   ): Promise<{ opened: boolean; reason?: 'cancelled' | 'consent-unavailable' }>
++  openAttachment: PluginAttachmentOpener
+   /** False when the person cancelled the dialog. */
+   saveFile(
+     pluginId: string,
+diff --git a/src/main/plugins/workers/host-api/plugin-host-methods.ts b/src/main/plugins/workers/host-api/plugin-host-methods.ts
+index c5d69b83319d9113b65eb6b775e7d9b844ffebe7..ddafabdf9d037def33441764845bc41586f6c05c 100644
+--- a/src/main/plugins/workers/host-api/plugin-host-methods.ts
++++ b/src/main/plugins/workers/host-api/plugin-host-methods.ts
+@@ -196,6 +196,12 @@ function summarizeParams(method: string, params: unknown): string {
+         .join(',')}`
+     case 'automation.delete':
+       return `automation=${String(record.automationId)}`
++    case 'attachment.open':
++      return `host=${String(record.hostId)} file=${String(record.path)
++        .split(/[\\/]/)
++        .pop()
++        ?.slice(0, 255)
++        .replace(/\p{Cc}/gu, '_')}`
+     case 'notifications.show': {
+       const title = typeof record.title === 'string' ? record.title : ''
+       return `titleChars=${title.length}`
+diff --git a/src/main/plugins/workers/host-api/plugin-host-panel-method-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-panel-method-bindings.ts
+index e80ea2c61d833f77c98a1858d9d01ed56d824d27..d46132bb0afd6760f503fe7b9e584261d1d11688 100644
+--- a/src/main/plugins/workers/host-api/plugin-host-panel-method-bindings.ts
++++ b/src/main/plugins/workers/host-api/plugin-host-panel-method-bindings.ts
+@@ -9,6 +9,7 @@ import type {
+ } from '../../../../shared/plugins/workers/plugin-panel-bridge-protocol'
+ import { bind, type BoundPluginHostMethod } from './plugin-host-method-bind'
+ import { PluginHostCallError } from './plugin-host-call-scope'
++import { PLUGIN_ATTACHMENT_HANDLERS } from './plugin-host-attachment-method-bindings'
+ 
+ /** What `plugin.request`, `events.subscribe` and data-change notices reach (PluginPanelBridge). */
+ export type PluginPanelBridgeServices = {
+@@ -40,6 +41,7 @@ function requireBridge(
+ const api = PLUGIN_HOST_API
+ 
+ export const PLUGIN_PANEL_BRIDGE_HANDLERS = {
++  ...PLUGIN_ATTACHMENT_HANDLERS,
+   'plugin.request': bind(
+     api['plugin.request'],
+     async ({ name, input, timeoutMs }, { pluginId, services, scope }) => {
+diff --git a/src/renderer/src/i18n/locales/de.json b/src/renderer/src/i18n/locales/de.json
+index e77f88c93f6d396012a58b969b0153e34e589abf..128176254a6b1e81d5ee0bba020455e950aa0061 100644
+--- a/src/renderer/src/i18n/locales/de.json
++++ b/src/renderer/src/i18n/locales/de.json
+@@ -34997,6 +34997,13 @@
+       "title": "Datei speichern",
+       "allFiles": "Alle Dateien"
+     },
++    "frameAttachmentOpen": {
++      "open": "Öffnen",
++      "cancel": "Abbrechen",
++      "message": "{{plugin}} möchte {{file}} von {{host}} öffnen",
++      "alwaysAllow": "Chat-Dateien für dieses Plugin immer erlauben",
++      "thisComputer": "diesem Computer"
++    },
+     "frameOpenExternal": {
+       "open": "Öffnen",
+       "cancel": "Abbrechen",
+diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
+index 6a3991a1f3f8a592e8cdb1a136e916071f616e48..63fde486de64e2fb6e2a906d0c6cc07f51eb6780 100644
+--- a/src/renderer/src/i18n/locales/en.json
++++ b/src/renderer/src/i18n/locales/en.json
+@@ -35092,6 +35092,13 @@
+       "title": "Save File",
+       "allFiles": "All Files"
+     },
++    "frameAttachmentOpen": {
++      "open": "Open",
++      "cancel": "Cancel",
++      "message": "{{plugin}} wants to open {{file}} from {{host}}",
++      "alwaysAllow": "Always allow chat files for this plugin",
++      "thisComputer": "this computer"
++    },
+     "frameOpenExternal": {
+       "open": "Open",
+       "cancel": "Cancel",
+diff --git a/src/renderer/src/i18n/locales/es.json b/src/renderer/src/i18n/locales/es.json
+index eee385e810588b09d43d8ca83674a8eaacbdb3ca..fd9f8e99381e0abd630e27dd281338e8e4bf5473 100644
+--- a/src/renderer/src/i18n/locales/es.json
++++ b/src/renderer/src/i18n/locales/es.json
+@@ -35769,6 +35769,13 @@
+       "title": "Guardar archivo",
+       "allFiles": "Todos los archivos"
+     },
++    "frameAttachmentOpen": {
++      "open": "Abrir",
++      "cancel": "Cancelar",
++      "message": "{{plugin}} quiere abrir {{file}} de {{host}}",
++      "alwaysAllow": "Permitir siempre los archivos de chat para este plugin",
++      "thisComputer": "este ordenador"
++    },
+     "frameOpenExternal": {
+       "open": "Abrir",
+       "cancel": "Cancelar",
+diff --git a/src/renderer/src/i18n/locales/fr.json b/src/renderer/src/i18n/locales/fr.json
+index aa713d9f758a90d4e84e383487e27b397b9c156c..9fadda0612d71d5094657e30eafb2ad2c62a30f9 100644
+--- a/src/renderer/src/i18n/locales/fr.json
++++ b/src/renderer/src/i18n/locales/fr.json
+@@ -35734,6 +35734,13 @@
+       "title": "Enregistrer le fichier",
+       "allFiles": "Tous les fichiers"
+     },
++    "frameAttachmentOpen": {
++      "open": "Ouvrir",
++      "cancel": "Annuler",
++      "message": "{{plugin}} veut ouvrir {{file}} depuis {{host}}",
++      "alwaysAllow": "Toujours autoriser les fichiers de chat pour ce plugin",
++      "thisComputer": "cet ordinateur"
++    },
+     "frameOpenExternal": {
+       "open": "Ouvrir",
+       "cancel": "Annuler",
+diff --git a/src/renderer/src/i18n/locales/ja.json b/src/renderer/src/i18n/locales/ja.json
+index c2fa3ddf1e770768f5001081be7c14bcc7c6a312..faac079ae2b553f57e63d96a855ffb7371e89616 100644
+--- a/src/renderer/src/i18n/locales/ja.json
++++ b/src/renderer/src/i18n/locales/ja.json
+@@ -30933,6 +30933,13 @@
+       "title": "ファイルを保存",
+       "allFiles": "すべてのファイル"
+     },
++    "frameAttachmentOpen": {
++      "open": "開く",
++      "cancel": "キャンセル",
++      "message": "{{plugin}} が {{host}} の {{file}} を開こうとしています",
++      "alwaysAllow": "このプラグインにはチャットのファイルを常に許可",
++      "thisComputer": "このコンピューター"
++    },
+     "frameOpenExternal": {
+       "open": "開く",
+       "cancel": "キャンセル",
+diff --git a/src/renderer/src/i18n/locales/ko.json b/src/renderer/src/i18n/locales/ko.json
+index 17deba173bdbc68ed3cde36e440489b09a27aed9..3781886c89f4d8a4b6926aeed86ce2a95726e3ef 100644
+--- a/src/renderer/src/i18n/locales/ko.json
++++ b/src/renderer/src/i18n/locales/ko.json
+@@ -35084,6 +35084,13 @@
+       "title": "파일 저장",
+       "allFiles": "모든 파일"
+     },
++    "frameAttachmentOpen": {
++      "open": "열기",
++      "cancel": "취소",
++      "message": "{{plugin}}이(가) {{host}}의 {{file}}을(를) 열려고 합니다",
++      "alwaysAllow": "이 플러그인에 채팅 파일을 항상 허용",
++      "thisComputer": "이 컴퓨터"
++    },
+     "frameOpenExternal": {
+       "open": "열기",
+       "cancel": "취소",
+diff --git a/src/renderer/src/i18n/locales/pt.json b/src/renderer/src/i18n/locales/pt.json
+index f8c964ec252a5f5ac5b93d289882a85c8ffd904f..0a3ba0a304687b30d2da55dd1a4b5ec6d2b6bb7f 100644
+--- a/src/renderer/src/i18n/locales/pt.json
++++ b/src/renderer/src/i18n/locales/pt.json
+@@ -35772,6 +35772,13 @@
+       "title": "Salvar arquivo",
+       "allFiles": "Todos os arquivos"
+     },
++    "frameAttachmentOpen": {
++      "open": "Abrir",
++      "cancel": "Cancelar",
++      "message": "{{plugin}} quer abrir {{file}} de {{host}}",
++      "alwaysAllow": "Sempre permitir arquivos de chat para este plugin",
++      "thisComputer": "este computador"
++    },
+     "frameOpenExternal": {
+       "open": "Abrir",
+       "cancel": "Cancelar",
+diff --git a/src/renderer/src/i18n/locales/ru.json b/src/renderer/src/i18n/locales/ru.json
+index 0dd9719e9273b28d5147220e36879d0726dd885f..fd73da4940e64f7c5285f596663434acd8011374 100644
+--- a/src/renderer/src/i18n/locales/ru.json
++++ b/src/renderer/src/i18n/locales/ru.json
+@@ -36220,6 +36220,13 @@
+       "title": "Сохранить файл",
+       "allFiles": "Все файлы"
+     },
++    "frameAttachmentOpen": {
++      "open": "Открыть",
++      "cancel": "Отмена",
++      "message": "{{plugin}} хочет открыть {{file}} с {{host}}",
++      "alwaysAllow": "Всегда разрешать этому плагину открывать файлы чатов",
++      "thisComputer": "этого компьютера"
++    },
+     "frameOpenExternal": {
+       "open": "Открыть",
+       "cancel": "Отмена",
+diff --git a/src/renderer/src/i18n/locales/tr.json b/src/renderer/src/i18n/locales/tr.json
+index b725fad804ecc026028fc270ddf61ef7bc75c48f..20e0163d9e666ce8ffcd9a7004f2e4be8b2e1f22 100644
+--- a/src/renderer/src/i18n/locales/tr.json
++++ b/src/renderer/src/i18n/locales/tr.json
+@@ -34871,6 +34871,13 @@
+       "title": "Dosyayı Kaydet",
+       "allFiles": "Tüm Dosyalar"
+     },
++    "frameAttachmentOpen": {
++      "open": "Aç",
++      "cancel": "İptal",
++      "message": "{{plugin}}, {{host}} üzerindeki {{file}} dosyasını açmak istiyor",
++      "alwaysAllow": "Bu eklenti için sohbet dosyalarına her zaman izin ver",
++      "thisComputer": "bu bilgisayar"
++    },
+     "frameOpenExternal": {
+       "open": "Aç",
+       "cancel": "İptal",
+diff --git a/src/renderer/src/i18n/locales/zh-Hant.json b/src/renderer/src/i18n/locales/zh-Hant.json
+index 78a3dc9e88e58016d8313bad7d5982142b206ee6..5e226a5c5981dda928298df5624e4c15e21cac7b 100644
+--- a/src/renderer/src/i18n/locales/zh-Hant.json
++++ b/src/renderer/src/i18n/locales/zh-Hant.json
+@@ -34956,6 +34956,13 @@
+       "title": "儲存檔案",
+       "allFiles": "所有檔案"
+     },
++    "frameAttachmentOpen": {
++      "open": "開啟",
++      "cancel": "取消",
++      "message": "{{plugin}} 想要開啟 {{host}} 上的 {{file}}",
++      "alwaysAllow": "一律允許此外掛程式開啟聊天檔案",
++      "thisComputer": "這台電腦"
++    },
+     "frameOpenExternal": {
+       "open": "開啟",
+       "cancel": "取消",
+diff --git a/src/renderer/src/i18n/locales/zh.json b/src/renderer/src/i18n/locales/zh.json
+index dad1ec7f6883f6fd8fd9e97cefb408c8b757b17a..13e347962c10bfaf42d1cee9756541d471123106 100644
+--- a/src/renderer/src/i18n/locales/zh.json
++++ b/src/renderer/src/i18n/locales/zh.json
+@@ -35138,6 +35138,13 @@
+       "title": "保存文件",
+       "allFiles": "所有文件"
+     },
++    "frameAttachmentOpen": {
++      "open": "打开",
++      "cancel": "取消",
++      "message": "{{plugin}} 想要打开 {{host}} 上的 {{file}}",
++      "alwaysAllow": "始终允许此插件打开聊天文件",
++      "thisComputer": "此电脑"
++    },
+     "frameOpenExternal": {
+       "open": "打开",
+       "cancel": "取消",
+diff --git a/src/shared/plugins/languages/protected-copy-keys.json b/src/shared/plugins/languages/protected-copy-keys.json
+index 109975d5e7fb058932d417265b0d6c72c38ff768..1576c1c6bbf78e4397644c79d9c405a653f0a97c 100644
+--- a/src/shared/plugins/languages/protected-copy-keys.json
++++ b/src/shared/plugins/languages/protected-copy-keys.json
+@@ -2150,6 +2150,11 @@
+     "plugins.catalog.managedByNamedTeams",
+     "plugins.catalog.managedByTeam",
+     "plugins.catalog.teamPublisher",
++    "plugins.frameAttachmentOpen.alwaysAllow",
++    "plugins.frameAttachmentOpen.cancel",
++    "plugins.frameAttachmentOpen.message",
++    "plugins.frameAttachmentOpen.open",
++    "plugins.frameAttachmentOpen.thisComputer",
+     "plugins.frameOpenExternal.alwaysAllow",
+     "plugins.frameOpenExternal.cancel",
+     "plugins.frameOpenExternal.message",
+diff --git a/src/shared/plugins/plugin-system-settings.ts b/src/shared/plugins/plugin-system-settings.ts
+index beed68ef544bb921a0cb0a14647eb5dbeec3d946..360fc99726e4c63802f63a584a1e172c5def37ce 100644
+--- a/src/shared/plugins/plugin-system-settings.ts
++++ b/src/shared/plugins/plugin-system-settings.ts
+@@ -20,6 +20,8 @@ export type PluginSystemSettings = {
+   pluginReplacementsOff?: string[]
+   /** Qualified plugin key → hosts the person always allows its frames to open. Main-only. */
+   pluginExternalHostGrants?: Record<string, string[]>
++  /** Qualified plugin keys the person always allows to open chat files. Main-only. */
++  pluginAttachmentOpenGrants?: string[]
+   /** Only toggles the app rail's Plugins page; Plugins stay reachable from Settings. */
+   showPluginsButton?: boolean
+ }
+diff --git a/src/shared/plugins/workers/plugin-host-api-1-14.ts b/src/shared/plugins/workers/plugin-host-api-1-14.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1da40cdbaf408ea5802105ff23cd78bce0e03c01
+--- /dev/null
++++ b/src/shared/plugins/workers/plugin-host-api-1-14.ts
+@@ -0,0 +1,2 @@
++/** Release floor for host API 1.14 (`attachment.open`), for plugins that require it in `engines.orca`. */
++export const PLUGIN_HOST_API_1_14_SINCE = '1.4.317'
+diff --git a/src/shared/plugins/workers/plugin-host-api-attachment.ts b/src/shared/plugins/workers/plugin-host-api-attachment.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..80acc989d95f4f7236124ebe19d7ff8da8c67fed
+--- /dev/null
++++ b/src/shared/plugins/workers/plugin-host-api-attachment.ts
+@@ -0,0 +1,41 @@
++import { z } from 'zod'
++import { FRAMES_ONLY, spec } from './plugin-host-method-spec'
++import { lazyZodSchema } from '../../schema/lazy-zod-schema'
++
++/** What a computer shows without running it: pictures, PDF, web pages, text and office documents. */
++export const PLUGIN_ATTACHMENT_OPEN_EXTENSIONS: readonly string[] =
++  'png jpg jpeg gif webp avif svg pdf html htm md markdown txt rtf csv doc docx odt xls xlsx ods ppt pptx odp'.split(
++    ' '
++  )
++
++const attachmentOpenParams = lazyZodSchema(() =>
++  z.strictObject({
++    /** `local`, or `runtime:<environment>` for a paired server, as `workspace.list` names hosts. */
++    hostId: z.string().min(1).max(512),
++    /** The file's absolute path in that host's chat attachment store. */
++    path: z.string().min(1).max(4096)
++  })
++)
++/** `reason`, when not opened: the person said no, nobody could be asked (Orca's window hidden), or
++ *  the system opener did not confirm it opened the copy. */
++const attachmentOpenResult = lazyZodSchema(() =>
++  z.object({
++    opened: z.boolean(),
++    reason: z.enum(['cancelled', 'consent-unavailable', 'not-confirmed']).optional()
++  })
++)
++
++export const PLUGIN_ATTACHMENT_API = {
++  'attachment.open': spec({
++    summary:
++      "Opens a file from a chat's attachment store, on this computer or a paired server, in the computer's default app. Only committed store files of up to 50 MB, and only pictures, PDF, HTML, Markdown, text, CSV and office documents. Orca asks the person first, naming the file and its computer, unless they always allowed the plugin; `opened` is false if they cancel. It reads the file through the store's own checks, keeps a private copy until it restarts, and opens that. Needs a click or key press in the frame; desktop app only.",
++    since: 14,
++    scope: 'desktop',
++    capability: 'workspace:read',
++    userActivation: true,
++    mutation: true,
++    surfaces: FRAMES_ONLY,
++    params: attachmentOpenParams,
++    result: attachmentOpenResult
++  })
++}
+diff --git a/src/shared/plugins/workers/plugin-host-api-panel-methods.ts b/src/shared/plugins/workers/plugin-host-api-panel-methods.ts
+index 9f5773cce1ca0f51dd0c691b9dfd28ab90c824e9..51cfb51df867bd59f741aa30e673c530b35c0b36 100644
+--- a/src/shared/plugins/workers/plugin-host-api-panel-methods.ts
++++ b/src/shared/plugins/workers/plugin-host-api-panel-methods.ts
+@@ -10,6 +10,7 @@ import {
+   PLUGIN_PANEL_REQUEST_MAX_TIMEOUT_MS,
+   pluginBridgeNameSchema
+ } from './plugin-panel-bridge-protocol'
++import { PLUGIN_ATTACHMENT_API } from './plugin-host-api-attachment'
+ 
+ /** An agent's own session id, as it reports it; `agent.resume` takes it. */
+ export const pluginAgentSessionIdSchema = lazyZodSchema(() =>
+@@ -81,6 +82,7 @@ const eventsSubscribeResult = lazyZodSchema(() => z.object({ ok: z.literal(true)
+ 
+ /** Panels and their own worker; spread into PLUGIN_HOST_API. */
+ export const PLUGIN_PANEL_BRIDGE_API = {
++  ...PLUGIN_ATTACHMENT_API,
+   ...PLUGIN_HISTORY_API,
+   'plugin.request': spec({
+     summary:
+diff --git a/src/shared/plugins/workers/plugin-host-api-releases.ts b/src/shared/plugins/workers/plugin-host-api-releases.ts
+index 76f28eafa0b79ebf12eaa515a84944af42aee329..56f87a4a39a858ceff323b9e9c5e431875884c8e 100644
+--- a/src/shared/plugins/workers/plugin-host-api-releases.ts
++++ b/src/shared/plugins/workers/plugin-host-api-releases.ts
+@@ -9,6 +9,7 @@ import { PLUGIN_HOST_API_1_10_SINCE } from './plugin-host-api-1-10'
+ import { PLUGIN_HOST_API_1_11_SINCE } from './plugin-host-api-1-11'
+ import { PLUGIN_HOST_API_1_12_SINCE } from './plugin-host-api-1-12'
+ import { PLUGIN_HOST_API_1_13_SINCE } from './plugin-host-api-1-13'
++import { PLUGIN_HOST_API_1_14_SINCE } from './plugin-host-api-1-14'
+ import { PLUGIN_HOST_API_1_7_SINCE } from './plugin-host-api-workspace-methods'
+ import { pluginHostMethodSinceFor, type PluginHostMethodSpec } from './plugin-host-method-spec'
+ 
+@@ -32,7 +33,8 @@ export const PLUGIN_HOST_API_MINOR_SINCE: readonly string[] = [
+   PLUGIN_HOST_API_1_10_SINCE,
+   PLUGIN_HOST_API_1_11_SINCE,
+   PLUGIN_HOST_API_1_12_SINCE,
+-  PLUGIN_HOST_API_1_13_SINCE
++  PLUGIN_HOST_API_1_13_SINCE,
++  PLUGIN_HOST_API_1_14_SINCE
+ ]
+ 
+ /** `orca.host.has` arrived with manifest format 2; on older Orca a guard throws instead of answering. */
+-- 
+2.43.0
+

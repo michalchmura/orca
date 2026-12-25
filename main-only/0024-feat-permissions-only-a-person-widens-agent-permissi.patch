@@ -1,0 +1,739 @@
+From 5322d9cd7391dbebd84c5177057714bfd7264908 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Sun, 20 Dec 2026 22:24:56 +0000
+Subject: [PATCH] feat(permissions): only a person widens agent permissions or
+ lets a coordinator approve
+
+Giving agents more access now needs a person's window, judged by the transport's identity as
+answering a prompt is: a chat's permission mode, a new chat's mode, the new-chat and terminal
+permission defaults, terminal launch arguments, commands and environment, and a bot's mode.
+Programs, plugins and the CLI may still lower a mode to Ask or below the current one.
+
+With "Let coordinators approve worker permissions" on, an agent's approval now counts only from
+the coordinator of that dispatch, never from the worker or its own chat. A chat caller must also
+send its agent process's per-launch secret with its session id, and a terminal caller its launch
+token, so a session id or handle alone no longer names the coordinator. The secret stays on the
+host the CLI talks to and is masked in logs.
+
+Limit: a process of the same OS user that reads another process's environment or Orca's data
+folder can still pose as the coordinator.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../orchestration-compatibility-envelope.ts   | 39 +++++++--
+ .../bot-home-permission-sync.test.ts          |  4 +-
+ .../orchestration-caller-identity.ts          |  2 +
+ .../remote-owned-approval.test.ts             | 43 ++++++++++
+ .../rpc/callers/permission-widening-gate.ts   | 82 +++++++++++++++++++
+ src/main/runtime/rpc/methods/bots-create.ts   |  5 ++
+ src/main/runtime/rpc/methods/bots-update.ts   |  9 ++
+ .../client-agent-launch-settings-method.ts    | 17 ++++
+ .../rpc/methods/client-state/client-ui.ts     | 17 ++--
+ .../access/worker-approval-access.ts          | 68 +++++++++++++++
+ .../release/worker-release.test-fixture.ts    |  1 +
+ ...-agent-session-permission-widening.test.ts | 70 ++++++++++++++++
+ ...structured-agent-session-create-handler.ts |  9 ++
+ .../callers/orchestration-session-caller.ts   | 15 +++-
+ ...orchestration-session-launch-proof.test.ts | 23 ++++++
+ .../orchestration-compatibility-evidence.ts   |  3 +
+ 16 files changed, 386 insertions(+), 21 deletions(-)
+ create mode 100644 src/main/runtime/rpc/callers/permission-widening-gate.ts
+ create mode 100644 src/main/runtime/rpc/methods/client-state/client-agent-launch-settings-method.ts
+ create mode 100644 src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts
+ create mode 100644 src/main/runtime/rpc/orchestration/callers/orchestration-session-launch-proof.test.ts
+
+diff --git a/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts b/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
+index e420f68453c22b604576f412016c9fe43ad3fd41..45f00a73dd05a1730cacc452e9e4745d367aefd2 100644
+--- a/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
++++ b/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
+@@ -1,5 +1,8 @@
+ import { randomUUID } from 'node:crypto'
+-import { readInjectedAgentSessionId } from '../../../shared/agent-session/lifecycle/launch/agent-session-caller-env'
++import {
++  ORCA_AGENT_SESSION_SPAWN_TOKEN_ENV,
++  readInjectedAgentSessionId
++} from '../../../shared/agent-session/lifecycle/launch/agent-session-caller-env'
+ import { readOrchestrationCompatibilityEvidence } from '../../../shared/orchestration/orchestration-compatibility-evidence'
+ import {
+   BOT_ITEM_READ_METHOD_NAMES,
+@@ -14,9 +17,12 @@ export function createOrchestrationCompatibilityEnvelope(
+   const evidence = readOrchestrationCompatibilityEvidence(env)
+   // Only local environment session ids can identify a session on this host.
+   const agentSessionId = readInjectedAgentSessionId(env)
++  const agentSessionProof = env[ORCA_AGENT_SESSION_SPAWN_TOKEN_ENV]?.trim()
+   return {
+     compatibilityInvocationId: randomUUID(),
+-    orchestrationCompatibilityEvidence: agentSessionId ? { ...evidence, agentSessionId } : evidence
++    orchestrationCompatibilityEvidence: agentSessionId
++      ? { ...evidence, agentSessionId, ...(agentSessionProof ? { agentSessionProof } : {}) }
++      : evidence
+   }
+ }
+ 
+@@ -65,17 +71,27 @@ export class OrchestrationRequestEvidence {
+   private readonly orchestration: RuntimeOrchestrationEnvelope
+   // A chat's session id means nothing on another server, so reads there go like a shell's.
+   private readonly remoteRead: RuntimeOrchestrationEnvelope
++  private readonly remoteMutation: RuntimeOrchestrationEnvelope
+   private readonly chatCaller: RuntimeOrchestrationEnvelope['orchestrationCompatibilityEvidence']
+   private readonly bridgeCaller: RuntimeOrchestrationEnvelope['orchestrationCompatibilityEvidence']
+ 
+   constructor(env: NodeJS.ProcessEnv) {
+     this.orchestration = createOrchestrationCompatibilityEnvelope(env)
+-    const { agentSessionId: _session, ...shell } =
+-      this.orchestration.orchestrationCompatibilityEvidence ?? {}
++    const {
++      agentSessionId: _session,
++      agentSessionProof: _proof,
++      ...shell
++    } = this.orchestration.orchestrationCompatibilityEvidence ?? {}
+     this.remoteRead = {
+       ...this.orchestration,
+       orchestrationCompatibilityEvidence: Object.keys(shell).length > 0 ? shell : undefined
+     }
++    const { agentSessionProof: _secret, ...sent } =
++      this.orchestration.orchestrationCompatibilityEvidence ?? {}
++    this.remoteMutation = {
++      ...this.orchestration,
++      orchestrationCompatibilityEvidence: Object.keys(sent).length > 0 ? sent : undefined
++    }
+     this.chatCaller = createChatCallerEvidence(env)
+     // Only same-host terminals carry routing identity; host-stamped (WSL) shells belong to another host.
+     const terminalHandle = shell.host ? undefined : shell.terminalHandle
+@@ -90,7 +106,12 @@ export class OrchestrationRequestEvidence {
+     request: { remote: boolean; mutation: boolean; requestId: string | undefined }
+   ): RuntimeOrchestrationEnvelope {
+     if (method.startsWith('orchestration.')) {
+-      const base = request.remote && !request.mutation ? this.remoteRead : this.orchestration
++      // The launch secret proves the caller only to this host, so it never leaves it.
++      const base = request.remote
++        ? request.mutation
++          ? this.remoteMutation
++          : this.remoteRead
++        : this.orchestration
+       return {
+         ...base,
+         compatibilityInvocationId: request.requestId ?? base.compatibilityInvocationId
+@@ -98,9 +119,11 @@ export class OrchestrationRequestEvidence {
+     }
+     // A worker's own terminal or chat names itself, so the terminal it creates closes with it.
+     if ((method === 'terminal.create' || method === 'terminal.split') && !request.remote) {
+-      return {
+-        orchestrationCompatibilityEvidence: this.orchestration.orchestrationCompatibilityEvidence
+-      }
++      const { agentSessionProof: _proof, ...evidence } =
++        this.orchestration.orchestrationCompatibilityEvidence ?? {}
++      return Object.keys(evidence).length > 0
++        ? { orchestrationCompatibilityEvidence: evidence }
++        : {}
+     }
+     // An item read names its chat, or its worker's terminal, so it reaches only what that caller may.
+     if (BOT_ITEM_READS.has(method) && !request.remote) {
+diff --git a/src/main/bots/workspaces/bot-home-permission-sync.test.ts b/src/main/bots/workspaces/bot-home-permission-sync.test.ts
+index 552ce8d50f20800c44352d9d3e669e1fe6c5161a..27088cf4f0cd78aaa913e949b3d6969e50ab17e7 100644
+--- a/src/main/bots/workspaces/bot-home-permission-sync.test.ts
++++ b/src/main/bots/workspaces/bot-home-permission-sync.test.ts
+@@ -103,7 +103,7 @@ describe("a bot's Permissions pick applies to its existing Home chat", () => {
+         requireStore: () => ({ getSettings: () => ({ agentPermissionDefault: 'auto' }) })
+       }
+       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow RpcContext subset exercised by updateBot.
+-      const owner = { runtime } as unknown as RpcContext
++      const owner = { runtime, caller: { kind: 'desktop' } } as unknown as RpcContext
+       const mode = () => cur.store.getRecord('home-chat')?.permissionMode
+       expect(mode()).toBe('ask')
+ 
+@@ -275,7 +275,7 @@ describe("a bot's Permissions pick applies to its existing Home chat", () => {
+       expect(records.get(unseenTight)?.permissionMode).toBe('ask')
+ 
+       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow RpcContext subset exercised by updateBot.
+-      const owner = { runtime } as unknown as RpcContext
++      const owner = { runtime, caller: { kind: 'desktop' } } as unknown as RpcContext
+       await updateBot({ botId: saved.id, updates: { permissionMode: 'full-access' } }, owner)
+       expect([...records.values()].map((record) => record.permissionMode)).toEqual([
+         'full-access',
+diff --git a/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts b/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts
+index c39e4b8768202be25f38ab6907b41b521aff3dbe..9b18473d04395ec9cbde3539123cd9dd64c6bf67 100644
+--- a/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts
++++ b/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts
+@@ -23,6 +23,8 @@ export type OrchestrationSessionCaller = OrchestrationCallerIdentity &
+     sessionId: OrcaSessionId
+     /** Where the session runs, from its record; `worker-start --worktree current` places here. */
+     workspaceId: string
++    /** The call carried the session's current per-launch secret, not just its public id. */
++    launchProven?: true
+   }>
+ 
+ /** A paired Orca acting as the coordinator of its Run here, as its authenticated frame names it.
+diff --git a/src/main/runtime/orchestration/federation/remote-owned/remote-owned-approval.test.ts b/src/main/runtime/orchestration/federation/remote-owned/remote-owned-approval.test.ts
+index d51aa87359b9ad95cc37e38e572a7c33f6b8f75f..a9c07ffc69aaa3267e3b4a3cd23e3b632e0557c4 100644
+--- a/src/main/runtime/orchestration/federation/remote-owned/remote-owned-approval.test.ts
++++ b/src/main/runtime/orchestration/federation/remote-owned/remote-owned-approval.test.ts
+@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+ import { tmpdir } from 'node:os'
+ import { join } from 'node:path'
+ import { afterEach, describe, expect, it, vi } from 'vitest'
++import type * as SessionCallerModule from '../../../rpc/orchestration/callers/orchestration-session-caller'
+ import { parsePairingCode } from '../../../../../shared/remote-runtime/pairing/pairing'
+ import {
+   pairedRuntimeConnectionFromOffer,
+@@ -49,6 +50,40 @@ const DIALOG_SCREEN = ['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc
+ 
+ type PromptDecision = ClaudePermissionVerdict
+ 
++const COORDINATOR_PROOF = 'coordinator-launch-secret'
++
++// The coordinator chat's identity as the session resolver proves it; this rig runs no chat host.
++vi.mock('../../../rpc/orchestration/callers/orchestration-session-caller', async (load) => {
++  const real = await load<typeof SessionCallerModule>()
++  return {
++    ...real,
++    resolveOrchestrationSessionCaller: async (
++      ...args: Parameters<typeof real.resolveOrchestrationSessionCaller>
++    ) => {
++      const [, request] = args
++      const evidence = request.orchestrationCompatibilityEvidence
++      const sessionId = '11111111-1111-4111-8111-111111111111'
++      if (evidence?.agentSessionId !== sessionId) {
++        return real.resolveOrchestrationSessionCaller(...args)
++      }
++      return {
++        request: { ...request, orchestrationCompatibilityEvidence: { agentSessionId: sessionId } },
++        caller: {
++          address: `orca_session_id:${sessionId}`,
++          terminalHandle: null,
++          paneKey: null,
++          orcaSessionId: sessionId,
++          sessionId,
++          workspaceId: 'repo::/w',
++          ...(evidence.agentSessionProof === 'coordinator-launch-secret'
++            ? { launchProven: true }
++            : {})
++        }
++      }
++    }
++  }
++})
++
+ const cleanups: (() => Promise<void> | void)[] = []
+ 
+ afterEach(async () => {
+@@ -509,6 +544,10 @@ describe('remote-owned worker approval cards across real E2EE pairing', () => {
+         authToken: '',
+         method: 'orchestration.approvalAnswer',
+         orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION,
++        orchestrationCompatibilityEvidence: {
++          agentSessionId: CHAT_SESSION_ID,
++          agentSessionProof: COORDINATOR_PROOF
++        },
+         params: {
+           dispatch: rig.remoteDispatch.id,
+           prompt: first.approvalId,
+@@ -558,6 +597,10 @@ describe('remote-owned worker approval cards across real E2EE pairing', () => {
+         authToken: '',
+         method: 'orchestration.approvalAnswer',
+         orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION,
++        orchestrationCompatibilityEvidence: {
++          agentSessionId: CHAT_SESSION_ID,
++          agentSessionProof: COORDINATOR_PROOF
++        },
+         params: {
+           dispatch: rig.remoteDispatch.id,
+           prompt: second.approvalId,
+diff --git a/src/main/runtime/rpc/callers/permission-widening-gate.ts b/src/main/runtime/rpc/callers/permission-widening-gate.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..78ee9ab85dae8524f2306b5afac2e8335b007031
+--- /dev/null
++++ b/src/main/runtime/rpc/callers/permission-widening-gate.ts
+@@ -0,0 +1,82 @@
++import type { AgentLaunchSettingsMutation } from '../../../../shared/agent-launch/choices/agent-launch-settings'
++import { InvalidArgumentError, type RpcContext } from '../core'
++import { isPersonRpcCaller } from './rpc-caller-identity'
++
++export const PERMISSION_WIDENING_NEEDS_PERSON =
++  "Only a person can give agents more access, from Orca's window, a paired phone or desktop, or the browser page. Nothing was changed. Lowering it to Ask works from anywhere."
++
++// 'own' runs on the agent's own settings, which may skip every prompt; an unknown value counts as widest.
++const BREADTH: Readonly<Record<string, number>> = {
++  ask: 0,
++  manual: 0,
++  'accept-edits': 1,
++  auto: 2,
++  'full-access': 3,
++  yolo: 3,
++  own: 3
++}
++
++function breadth(mode: string | null | undefined, unset: number): number {
++  return mode === null || mode === undefined ? unset : (BREADTH[mode] ?? 3)
++}
++
++/** Whether moving from `from` to `to` lets an agent act with fewer prompts. Unset `from` runs as Ask. */
++export function widensPermission(
++  from: string | null | undefined,
++  to: string | null | undefined
++): boolean {
++  return breadth(to, 0) > breadth(from, 0)
++}
++
++/** Judged by the transport's identity alone, as answering a prompt is: programs may only narrow. */
++export function requirePersonToWiden(
++  ctx: Pick<RpcContext, 'caller' | 'plugin'>,
++  widens: boolean
++): void {
++  if (widens && !isPersonRpcCaller(ctx)) {
++    throw new InvalidArgumentError(PERMISSION_WIDENING_NEEDS_PERSON)
++  }
++}
++
++/** Programs may set Ask or leave permissions alone; a launch's arguments, command or environment can
++ *  carry a permission flag, so only a person edits those. */
++export function agentLaunchMutationMayWiden(mutation: AgentLaunchSettingsMutation): boolean {
++  switch (mutation.type) {
++    // seed-permission applies only while the host is still at the product default, the widest choice.
++    case 'default':
++    case 'availability':
++    case 'seed-permission':
++      return false
++    case 'permission':
++      return mutation.choice !== 'ask'
++    case 'permissions':
++      return mutation.mode !== 'manual'
++    case 'command':
++    case 'arguments':
++    case 'user-arguments':
++    case 'launch-choices':
++    case 'environment-set':
++    case 'environment-remove':
++      return true
++  }
++}
++
++/** The new-chat default, and terminal arguments or environment that can carry a permission flag. */
++export function settingsUpdateMayWiden(
++  update: {
++    agentDefaultArgs?: unknown
++    agentDefaultEnv?: unknown
++    nativeChatPermissionMode?: string
++  },
++  runtime: Pick<RpcContext['runtime'], 'requireStore'>
++): boolean {
++  return (
++    update.agentDefaultArgs !== undefined ||
++    update.agentDefaultEnv !== undefined ||
++    (update.nativeChatPermissionMode !== undefined &&
++      widensPermission(
++        runtime.requireStore().getSettings().agentPermissionDefault,
++        update.nativeChatPermissionMode
++      ))
++  )
++}
+diff --git a/src/main/runtime/rpc/methods/bots-create.ts b/src/main/runtime/rpc/methods/bots-create.ts
+index f1d43f7292e8592e0cb7c1bdd831d0748740c57b..f05d2b24b855c308cb1dd9c64dfe2db3303a115d 100644
+--- a/src/main/runtime/rpc/methods/bots-create.ts
++++ b/src/main/runtime/rpc/methods/bots-create.ts
+@@ -6,6 +6,7 @@ import { botFirstKickoff } from '../../../../shared/bots/create/bot-import'
+ import { botMadeForWorkspacesKickoff } from '../../../../shared/bots/workspaces/bot-made-for-workspaces'
+ import { runtimeBotChats } from '../../../bots/bot-chat-session'
+ import { ownerOnly } from './bots-caller-gates'
++import { requirePersonToWiden, widensPermission } from '../callers/permission-widening-gate'
+ import { createBotFromShare } from '../../../bots/sharing/bot-share-create'
+ import { botTemplateCreation, createBotFromTemplate } from '../../../bots/bot-template-create'
+ import { botShareCreateDeps } from './bots-share-create-deps'
+@@ -27,6 +28,10 @@ export const BOT_CREATE_METHOD = defineMethod({
+       context,
+       'A bot can’t create a bot. Propose one with `orca bot create --offer`; your owner creates it from the card.'
+     )
++    if (params.permissionMode !== undefined) {
++      const fallback = runtime.requireStore().getSettings().agentPermissionDefault
++      requirePersonToWiden(context, widensPermission(fallback, params.permissionMode))
++    }
+     let bot: Bot
+     if (fromShare) {
+       bot = await createBotFromShare(botShareCreateDeps(runtime), { ...params, fromShare })
+diff --git a/src/main/runtime/rpc/methods/bots-update.ts b/src/main/runtime/rpc/methods/bots-update.ts
+index 356c0fce0006b348bf95bfab7f6a39f4ca446e2c..64ef90b1082bf016eaddd5e2b229b1684f0779bc 100644
+--- a/src/main/runtime/rpc/methods/bots-update.ts
++++ b/src/main/runtime/rpc/methods/bots-update.ts
+@@ -1,6 +1,7 @@
+ // `bots.update`: the owner-only fields refused to anyone else, then the update and what follows it.
+ import type { BotHostUpdates, BotUpdateParams } from '../../../../shared/rpc-contract/bots-params'
+ import { ownerOnly } from './bots-caller-gates'
++import { requirePersonToWiden, widensPermission } from '../callers/permission-widening-gate'
+ import { prepareBotAgentSetupUpdate } from '../../../bots/settings/bot-agent-setup-validation'
+ import { createBotUpdateSwitchTracker } from '../../../telemetry/bot-outcomes'
+ import { isAgentRpcCaller } from '../callers/rpc-caller-identity'
+@@ -71,6 +72,14 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+   ) {
+     const refusal = 'Only your owner changes your Who can ask or permissions, in Orca.'
+     ownerOnly(context, refusal)
++    if (u.permissionMode !== undefined) {
++      const fallback = context.runtime.requireStore().getSettings().agentPermissionDefault
++      const current = context.runtime.bots.list().find((bot) => bot.id === params.botId)
++      requirePersonToWiden(
++        context,
++        widensPermission(current?.permissionMode ?? fallback, u.permissionMode ?? fallback)
++      )
++    }
+     // A teammate's Orca may rename the shared agent, not change who reaches it or its permission.
+     if (isTeammate) {
+       throw new InvalidArgumentError(refusal)
+diff --git a/src/main/runtime/rpc/methods/client-state/client-agent-launch-settings-method.ts b/src/main/runtime/rpc/methods/client-state/client-agent-launch-settings-method.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ebdea13b5e0a3f3b7387b25a160ad34941be8ec3
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/client-state/client-agent-launch-settings-method.ts
+@@ -0,0 +1,17 @@
++import { AgentLaunchSettingsMutation } from '../../../../../shared/rpc-contract/agent-launch/agent-launch-settings-params'
++import { defineMethod } from '../../core'
++import {
++  agentLaunchMutationMayWiden,
++  requirePersonToWiden
++} from '../../callers/permission-widening-gate'
++
++export const AGENT_LAUNCH_SETTINGS_METHOD = defineMethod({
++  name: 'settings.mutateAgentLaunch',
++  permission: 'settings-write',
++  share: 'not-shared',
++  params: AgentLaunchSettingsMutation,
++  handler: async (params, context) => {
++    requirePersonToWiden(context, agentLaunchMutationMayWiden(params))
++    return { settings: await context.runtime.clientSettings.mutateAgentLaunch(params) }
++  }
++})
+diff --git a/src/main/runtime/rpc/methods/client-state/client-ui.ts b/src/main/runtime/rpc/methods/client-state/client-ui.ts
+index 45c89cd5685b8f75c16075af56d1e6ba88cc5fe2..6da6a24fbcbdedf14902ee9d78aaf2c23985e47f 100644
+--- a/src/main/runtime/rpc/methods/client-state/client-ui.ts
++++ b/src/main/runtime/rpc/methods/client-state/client-ui.ts
+@@ -34,7 +34,11 @@ import { UiSetWorkspaceNotificationMuted } from '../../../../../shared/rpc-contr
+ // Keep schema/PersistedUIState parity assertions in the typecheck graph so drift fails before reaching paired clients.
+ 
+ import { TerminalQuickCommandsUpdate } from '../../../../../shared/rpc-contract/terminal/terminal-quick-command-params'
+-import { AgentLaunchSettingsMutation } from '../../../../../shared/rpc-contract/agent-launch/agent-launch-settings-params'
++import {
++  requirePersonToWiden,
++  settingsUpdateMayWiden
++} from '../../callers/permission-widening-gate'
++import { AGENT_LAUNCH_SETTINGS_METHOD } from './client-agent-launch-settings-method'
+ import {
+   assertTerminalQuickCommandMutationReadableForClient,
+   projectTerminalQuickCommandsForClient
+@@ -113,15 +117,7 @@ export const CLIENT_UI_METHODS = [
+     params: null,
+     handler: (_params, { runtime }) => ({ settings: runtime.clientSettings.getAgentLaunch() })
+   }),
+-  defineMethod({
+-    name: 'settings.mutateAgentLaunch',
+-    permission: 'settings-write',
+-    share: 'not-shared',
+-    params: AgentLaunchSettingsMutation,
+-    handler: async (params, { runtime }) => ({
+-      settings: await runtime.clientSettings.mutateAgentLaunch(params)
+-    })
+-  }),
++  AGENT_LAUNCH_SETTINGS_METHOD,
+   defineMethod({
+     name: 'settings.get',
+     permission: 'workspace',
+@@ -163,6 +159,7 @@ export const CLIENT_UI_METHODS = [
+       if (params.workspaceDir !== undefined && (plugin || isAgentRpcCaller(caller))) {
+         throw new InvalidArgumentError('Change the workspace folder from Orca Settings.')
+       }
++      requirePersonToWiden(context, settingsUpdateMayWiden(params, runtime))
+       if (params.botsEnabled !== undefined) {
+         assertTeamAllowsBots()
+       }
+diff --git a/src/main/runtime/rpc/methods/orchestration/access/worker-approval-access.ts b/src/main/runtime/rpc/methods/orchestration/access/worker-approval-access.ts
+index b8259fc421e1dec4230fea0b5502f83648d52d17..b6a97ef7cfdb0ca42206ef46b8eec893b89e8bd0 100644
+--- a/src/main/runtime/rpc/methods/orchestration/access/worker-approval-access.ts
++++ b/src/main/runtime/rpc/methods/orchestration/access/worker-approval-access.ts
+@@ -5,6 +5,12 @@ import { isAgentRpcCaller } from '../../../callers/rpc-caller-identity'
+ import { ORCHESTRATION_PERSON_APPROVALS_CLIENT_CAPABILITY } from '../../../../../../shared/orchestration/orchestration-runtime-capabilities'
+ import type { OrchestrationAccessRuleInput } from './orchestration-method-access'
+ import type { RpcContext } from '../../../core'
++import { activeCreatorDispatch } from '../../../../orchestration/workers/reports/dispatch-report-mailbox'
++import { currentRunCoordinatorOrcaSessionId } from '../../../../orchestration/db/runs/run-coordinator-orca-session'
++import { runBoundToCoordinator } from '../../../../orchestration/addressing/orchestration-caller-identity'
++import { getRemoteDispatch } from '../../../../orchestration/db/remote-owned/remote-dispatch-records'
++import { isEquivalentPaneKey } from '../../../../orchestration/db/pane-key-match'
++import { parseOrcaSessionAddress } from '../../../../../../shared/agent-session/identity/orca-session-address'
+ 
+ /** A person, proven by the transport: the desktop app's own IPC, a phone's pairing, or a paired
+  *  window that says so; never the orca CLI, an agent session, or a paired Orca's forwarded call. */
+@@ -56,6 +62,13 @@ export function workerApprovalAccess({
+       { effectsApplied: false }
+     )
+   }
++  if (params.decision === 'allow' && !person && !isProvenCoordinatorOf(ctx, params.dispatch)) {
++    throw new OrchestrationError(
++      'approval_requires_person',
++      `Only this worker's coordinator, from its own chat, or a person can allow ${params.prompt}. You can deny it with a reason, or leave it for the person.`,
++      { effectsApplied: false }
++    )
++  }
+   if (!person && !reason) {
+     throw new OrchestrationError(
+       'invalid_argument',
+@@ -65,3 +78,58 @@ export function workerApprovalAccess({
+   }
+   return { answeredBy: person ? 'person' : 'coordinator', reason }
+ }
++
++/** A paired Orca is held to the Run it coordinates here by its pairing. A local agent must be the
++ *  dispatch's coordinator, never its worker, proven by its own launch secret: a chat's spawn token
++ *  or a terminal's launch token, never a session id or handle alone. */
++function isProvenCoordinatorOf(ctx: RpcContext, dispatchId: string): boolean {
++  const caller = ctx.orchestrationCaller
++  if (caller?.kind === 'peer') {
++    return true
++  }
++  const terminal = ctx.orchestrationCompatibilityCallerAuthority
++  const proven = caller?.launchProven
++    ? {
++        handles: [caller.address, caller.terminalHandle],
++        orcaSessionId: caller.orcaSessionId,
++        paneKey: caller.paneKey
++      }
++    : !caller && terminal
++      ? { handles: [terminal.terminalHandle], orcaSessionId: null, paneKey: terminal.paneKey }
++      : null
++  if (!proven) {
++    return false
++  }
++  const db = ctx.runtime.getOrchestrationDb()
++  const dispatch = db.getDispatchContextById(dispatchId)
++  // A worker a paired server owns runs there; this Orca keeps only the Run it belongs to.
++  const remoteRunId = dispatch ? undefined : getRemoteDispatch(db, dispatchId)?.run_id
++  if (!dispatch?.assignee_handle && !remoteRunId) {
++    return false
++  }
++  const names = (handle: string | null | undefined, paneKey?: string | null): boolean =>
++    !!handle &&
++    (proven.handles.includes(handle) ||
++      (proven.orcaSessionId !== null && parseOrcaSessionAddress(handle) === proven.orcaSessionId) ||
++      (!!paneKey && proven.paneKey !== null && isEquivalentPaneKey(paneKey, proven.paneKey)))
++  if (dispatch && names(dispatch.assignee_handle, dispatch.assignee_pane_key)) {
++    return false
++  }
++  const creator = dispatch && activeCreatorDispatch(db, dispatch)
++  if (creator) {
++    return names(creator.assignee_handle, creator.assignee_pane_key)
++  }
++  const run = db.getRun(dispatch?.run_id ?? remoteRunId ?? '')
++  return (
++    !!run &&
++    run.legacy !== 1 &&
++    (runBoundToCoordinator(run, {
++      terminalHandle: proven.handles[0] ?? null,
++      paneKey: proven.paneKey,
++      orcaSessionId: proven.orcaSessionId
++    }) ||
++      names(run.coordinator_handle) ||
++      (proven.orcaSessionId !== null &&
++        currentRunCoordinatorOrcaSessionId(run) === proven.orcaSessionId))
++  )
++}
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/release/worker-release.test-fixture.ts b/src/main/runtime/rpc/methods/orchestration/worker/release/worker-release.test-fixture.ts
+index d26a11fe8780c2e8c4cde40516c8ec566a6df21b..66a4eb2f9c53a4548c05a7381e56b99973e22cb9 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/release/worker-release.test-fixture.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/release/worker-release.test-fixture.ts
+@@ -211,6 +211,7 @@ export function createWorkerReleaseFixture() {
+   return {
+     db,
+     runtime,
++    ctx,
+     activeRunId,
+     call,
+     startWorker,
+diff --git a/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d67035a797a75ce83bbd4b7df88e78cddc22658
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts
+@@ -0,0 +1,70 @@
++import { afterEach, beforeEach, expect, it, type Mock } from 'vitest'
++import { STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY } from '../../../../../../shared/agent-session/capabilities/agent-session-runtime-capabilities'
++import type { RpcDispatchStreamingOptions } from '../../../dispatch/dispatcher-stream-options'
++import {
++  clearStructuredHostStub,
++  dispatcher,
++  hostCalls,
++  hostStub
++} from '../protocol/structured-agent-session-rpc.test-fixture'
++import { setStructuredAgentSessionHost } from '../../../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
++import { envelope, request } from '../protocol/structured-agent-session-rpc-client.test-fixture'
++
++const clientCapabilities = [STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY]
++const window: RpcDispatchStreamingOptions = {
++  caller: { kind: 'desktop' },
++  clientKind: 'runtime',
++  clientCapabilities
++}
++const programs: Record<string, RpcDispatchStreamingOptions> = {
++  'the runtime socket': { caller: { kind: 'local-cli' } },
++  'a plugin behind a window': {
++    caller: { kind: 'desktop' },
++    plugin: { key: 'local.example', name: 'Example', assertActive: () => {} }
++  },
++  'the orca CLI over a pairing': {
++    callerScope: { kind: 'runtime-paired', grants: [] },
++    caller: { kind: 'paired-device', deviceId: 'desktop-1', agent: true },
++    clientKind: 'runtime',
++    clientCapabilities
++  }
++}
++
++beforeEach(() => setStructuredAgentSessionHost(hostStub()))
++afterEach(clearStructuredHostStub)
++
++const pick = (value: string, transport: RpcDispatchStreamingOptions, current?: string) => {
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the stub host's store is these vi.fn mocks.
++  const { store } = Reflect.get(hostCalls, 'deps') as unknown as { store: { getRecord: Mock } }
++  store.getRecord.mockReturnValue(current === undefined ? null : { permissionMode: current })
++  return dispatcher().dispatch(
++    request('agentSession.setOption', { envelope: envelope(), key: 'permissionMode', value }),
++    transport
++  )
++}
++
++it.each(Object.entries(programs))('%s can never give a chat more access', async (_, transport) => {
++  for (const [from, to] of [
++    ['ask', 'full-access'],
++    ['ask', 'own'],
++    ['ask', 'auto'],
++    ['accept-edits', 'auto'],
++    ['auto', 'full-access'],
++    [undefined, 'accept-edits']
++  ] as const) {
++    expect(await pick(to, transport, from)).toMatchObject({
++      ok: false,
++      error: { code: 'invalid_argument', message: expect.stringContaining('Only a person') }
++    })
++  }
++  expect(hostCalls.setOption).not.toHaveBeenCalled()
++  // Narrowing, back to Ask or below the current mode, works from anywhere.
++  expect(await pick('ask', transport, 'full-access')).toMatchObject({ ok: true })
++  expect(await pick('auto', transport, 'own')).toMatchObject({ ok: true })
++  expect(await pick('ask', transport)).toMatchObject({ ok: true })
++})
++
++it("a person's window may give a chat full access", async () => {
++  expect(await pick('full-access', window, 'ask')).toMatchObject({ ok: true })
++  expect(hostCalls.setOption).toHaveBeenCalledTimes(1)
++})
+diff --git a/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts b/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts
+index 1772ef1eb0470862835e00667e70dc60bb3d95b9..aa38a6f1e2bdb63fea551bda3336c0cef00cbf9b 100644
+--- a/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts
++++ b/src/main/runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-handler.ts
+@@ -16,6 +16,7 @@ import { agentSessionFingerprintConflict } from '../../../../../../shared/agent-
+ import { AGENT_SESSION_CREATE_MESSAGE_RUNTIME_CAPABILITY } from '../../../../../../shared/agent-session/lifecycle/operations/agent-session-create-capabilities'
+ import type { RpcContext } from '../../../core'
+ import { isPersonRpcCaller } from '../../../callers/rpc-caller-identity'
++import { requirePersonToWiden, widensPermission } from '../../../callers/permission-widening-gate'
+ import {
+   ensureStructuredHostInstalled as ensureHostInstalled,
+   requireStructuredHost as requireHost,
+@@ -88,6 +89,14 @@ export async function handleStructuredAgentSessionCreate(
+   capture?: (surface: StructuredSessionSurface) => void
+ ) {
+   requireStructuredAgentAudience(ctx, params.agent)
++  const pickedMode =
++    'options' in params ? params.options?.[AGENT_CHAT_PERMISSION_MODE_OPTION_ID] : undefined
++  if (pickedMode !== undefined) {
++    const seeded = ctx.runtime.structuredAgentSessionLaunchSeedOptions(params.agent)?.[
++      AGENT_CHAT_PERMISSION_MODE_OPTION_ID
++    ]
++    requirePersonToWiden(ctx, widensPermission(seeded, pickedMode))
++  }
+   if (params.envelope.expectedRuntimeFence !== null) {
+     throw agentSessionRefusalError('agent_session_operation_invalid', {
+       reason: 'requestMalformed'
+diff --git a/src/main/runtime/rpc/orchestration/callers/orchestration-session-caller.ts b/src/main/runtime/rpc/orchestration/callers/orchestration-session-caller.ts
+index 1bfb9e8024fd83bd40e97a8212efeb31fde3d186..a25be6a9047556e9300e48ce326074b6a79ad760 100644
+--- a/src/main/runtime/rpc/orchestration/callers/orchestration-session-caller.ts
++++ b/src/main/runtime/rpc/orchestration/callers/orchestration-session-caller.ts
+@@ -1,6 +1,7 @@
+ /** Resolve session identity before params, compatibility, receipts and dispatch branching; ids identify same-user callers, not credentials.
+  * Refuse paired/SSH/WSL claims, provider ids that rotate on /clear, and non-live leases; a released (sleeping) one may act except as NEEDS_RUNNING_AGENT lists. Session identity overrides declarations and maps workers to minted handles/panes.
+  * Without session evidence, a declared orca_session_id: may resolve a worker handle; a chat address alone identifies no caller. */
++import { timingSafeEqual } from 'node:crypto'
+ import {
+   agentSessionLeaseAdmitsWriter,
+   agentSessionLeaseIsReleased
+@@ -139,7 +140,8 @@ export async function resolveOrchestrationSessionCaller(
+   const caller: OrchestrationSessionCaller = Object.freeze({
+     ...resolveOrcaSessionParty(sessionId, db),
+     sessionId,
+-    workspaceId: record.location.workspaceId
++    workspaceId: record.location.workspaceId,
++    ...(provesSessionLaunch(record, evidence?.agentSessionProof) ? { launchProven: true } : {})
+   })
+   return {
+     request: {
+@@ -152,6 +154,17 @@ export async function resolveOrchestrationSessionCaller(
+   }
+ }
+ 
++/** Whether `proof` is the spawn token of the process that owns the session now. */
++export function provesSessionLaunch(record: AgentSessionRecord, proof: unknown): boolean {
++  const token = record.lease.ownerProcess?.spawnToken
++  if (typeof proof !== 'string' || !token) {
++    return false
++  }
++  const a = Buffer.from(proof)
++  const b = Buffer.from(token)
++  return a.length === b.length && timingSafeEqual(a, b)
++}
++
+ /** The record of the session an id names, refused unless that session runs on this host and may act now. */
+ export async function readActingSessionRecord(
+   runtime: Pick<OrcaRuntimeService, 'ensureStructuredAgentSessionHost'>,
+diff --git a/src/main/runtime/rpc/orchestration/callers/orchestration-session-launch-proof.test.ts b/src/main/runtime/rpc/orchestration/callers/orchestration-session-launch-proof.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cc5902f71da7a0057eb2ddb1c81a6344728fb9bb
+--- /dev/null
++++ b/src/main/runtime/rpc/orchestration/callers/orchestration-session-launch-proof.test.ts
+@@ -0,0 +1,23 @@
++import { expect, it } from 'vitest'
++import type { AgentSessionRecord } from '../../../../../shared/agent-session/lifecycle/agent-session-record'
++import { provesSessionLaunch } from './orchestration-session-caller'
++
++const owned = (spawnToken: string | null) =>
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the check reads only the lease's owner process.
++  ({
++    lease: {
++      ownerProcess:
++        spawnToken === null ? null : { hostId: 'h', pid: 1, processStartTimeMs: null, spawnToken }
++    }
++  }) as unknown as AgentSessionRecord
++
++it('takes a session id as its agent only with that launch secret', () => {
++  expect(provesSessionLaunch(owned('spawn-secret-1'), 'spawn-secret-1')).toBe(true)
++  // A worker that knows the coordinator id, but not its secret.
++  expect(provesSessionLaunch(owned('spawn-secret-1'), undefined)).toBe(false)
++  expect(provesSessionLaunch(owned('spawn-secret-1'), 'spawn-secret-2')).toBe(false)
++  expect(provesSessionLaunch(owned('spawn-secret-1'), 'spawn-secret-1x')).toBe(false)
++  // A released chat has no process to prove.
++  expect(provesSessionLaunch(owned(null), 'spawn-secret-1')).toBe(false)
++  expect(provesSessionLaunch(owned(''), '')).toBe(false)
++})
+diff --git a/src/shared/orchestration/orchestration-compatibility-evidence.ts b/src/shared/orchestration/orchestration-compatibility-evidence.ts
+index e7dca2c7265a48b9b44b17ced16d7162d99cc112..dc3598e0150bf5942a882cc12707972505d39a07 100644
+--- a/src/shared/orchestration/orchestration-compatibility-evidence.ts
++++ b/src/shared/orchestration/orchestration-compatibility-evidence.ts
+@@ -30,10 +30,13 @@ export type OrchestrationCompatibilityEvidence = {
+   host?: OrchestrationCompatibilityHostStamp
+   /** Injected Orca session identity is authoritative when present; dispatch resolves it and validates any declared handle against it. */
+   agentSessionId?: string
++  /** That session's per-launch secret, so a copied session id alone never passes as its agent. */
++  agentSessionProof?: string
+ }
+ 
+ const SECRET_KEYS = new Set([
+   'launchToken',
++  'agentSessionProof',
+   'connectionIncarnation',
+   'attachmentId',
+   'compatibilityEvidence',
+-- 
+2.43.0
+

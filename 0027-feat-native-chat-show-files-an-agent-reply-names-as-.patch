@@ -1,0 +1,1122 @@
+From bfd7a6de771572c7b0643f06b2f9657ef3255122 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
+Date: Mon, 21 Dec 2026 10:03:45 +0000
+Subject: [PATCH] feat(native-chat): show files an agent reply names as cards
+ with a preview
+
+An agent reply that names a file in the chat's attachment store as `@<path>`
+(the form Orca writes for item comment files, user uploads and agent mail)
+now shows it as a file card, as user messages and mail already do. Stored
+images and PDFs draw their picture (a PDF's first page) on the card. The
+picture is read through the chat attachment reader of the chat's host, so a
+paired server's file draws and opens on the desktop. Paths outside the store,
+in code and in a reply still streaming stay text.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../find/journal-domain-find-texts.ts         |   8 +-
+ .../native-chat/files/NativeChatFileCard.tsx  |  31 ++++-
+ .../files/NativeChatAttachmentThumbnail.tsx   |  54 ++++++++
+ .../files/native-chat-attachment-thumbnail.ts |  73 ++++++++++
+ .../media/files/native-chat-pdf-first-page.ts |  24 ++++
+ .../media/text/NativeChatTextAttachments.tsx  |  85 +++++++++---
+ .../text/native-chat-text-attachment-read.ts  |   6 +-
+ .../rows/NativeChatAssistantMessageRow.tsx    |  36 +++--
+ .../native-chat-reply-file-cards.test.tsx     |  79 +++++++++++
+ ...tive-chat-reply-attachment-display.test.ts | 104 ++++++++++++++
+ .../native-chat-reply-attachment-display.ts   | 131 ++++++++++++++++++
+ .../native-chat-text-attachment-references.ts |  94 +++++++++----
+ .../native-chat/find/native-chat-find-text.ts |  36 ++++-
+ 13 files changed, 681 insertions(+), 80 deletions(-)
+ create mode 100644 src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
+ create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
+ create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
+ create mode 100644 src/renderer/src/components/native-chat/messages/rows/native-chat-reply-file-cards.test.tsx
+ create mode 100644 src/shared/native-chat/attachments/native-chat-reply-attachment-display.test.ts
+ create mode 100644 src/shared/native-chat/attachments/native-chat-reply-attachment-display.ts
+
+diff --git a/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts b/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
+index 349c0fc730e3ba84b3ebc6f904b421b9479b730b..40afee2fce03d4e467feb4b25f68b51e8586677a 100644
+--- a/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
++++ b/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
+@@ -1,10 +1,7 @@
+ import type { AgentJournalRenderItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
+ import { findFoldedText } from '../../../../shared/locale-lowercase-index'
+ import { projectStructuredItemToNativeChat } from '../../../../shared/agent-session/view/structured-agent-session-projection'
+-import {
+-  nativeChatFindSource,
+-  nativeChatFindText
+-} from '../../../../shared/native-chat/find/native-chat-find-text'
++import { nativeChatFindMessageText } from '../../../../shared/native-chat/find/native-chat-find-text'
+ import { scanNativeChatFindMatches } from '../../../../shared/native-chat/find/native-chat-find-match-count'
+ import { hasJournalTextTailTable, hydrateJournalTextTail } from '../text-tail/journal-text-tail'
+ import type { JournalSqlScope } from '../chat-reads/journal-sql-scope'
+@@ -104,6 +101,5 @@ function foldFindText(
+   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the admitted payload holds the stored render item.
+   const item = JSON.parse(String(payload)) as AgentJournalRenderItem
+   const message = projectStructuredItemToNativeChat(hydrateJournalTextTail(db, prefix, item))
+-  const source = message && nativeChatFindSource(message)
+-  return source ? findFoldedText(nativeChatFindText(source), foldSearchVariants) : ''
++  return message ? findFoldedText(nativeChatFindMessageText(message), foldSearchVariants) : ''
+ }
+diff --git a/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx b/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
+index 021b7dfc048eb4f99f141b19e39e6fd3a84e2238..6f52c076bfdb67dda5fbb9cb7135ea59be9e6971 100644
+--- a/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
++++ b/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
+@@ -32,7 +32,9 @@ export function NativeChatFileCard({
+   detail,
+   meta,
+   uploadState,
+-  action
++  action,
++  preview,
++  findEntry
+ }: {
+   variant: 'row' | 'card'
+   path: string
+@@ -44,6 +46,10 @@ export function NativeChatFileCard({
+   meta: ReactNode
+   uploadState?: NativeChatStagedUploadState
+   action: NativeChatFileCardAction | null
++  /** A card's picture of the file (an image, a PDF's first page), drawn above its name. */
++  preview?: ReactNode
++  /** The stored message whose host Find text counts a card's name. */
++  findEntry?: string
+ }): React.JSX.Element {
+   const row = variant === 'row'
+   const uploadCtx = useContext(NativeChatComposerHostOfflineContext)
+@@ -52,7 +58,7 @@ export function NativeChatFileCard({
+     uploadState.retryable !== false &&
+     !(uploadState.unreachable && uploadCtx?.hostOffline)
+   const uploadActive = uploadState?.status === 'uploading'
+-  const content = (
++  const body = (
+     <>
+       {row ? (
+         <FileTypeIcon filePath={path} className="size-3.5 shrink-0" />
+@@ -80,19 +86,36 @@ export function NativeChatFileCard({
+         </span>
+       ) : (
+         <span className="flex min-w-0 flex-1 flex-col">
+-          <span className="truncate text-sm text-chat-foreground">{name}</span>
++          <span
++            className="truncate text-sm text-chat-foreground"
++            data-native-chat-find-entry={findEntry}
++          >
++            {name}
++          </span>
+           <span className="truncate text-xs">{meta}</span>
+         </span>
+       )}
+     </>
+   )
++  const content =
++    preview && !row ? (
++      <>
++        <span className="block h-36 w-full overflow-hidden border-b border-chat-code-border bg-chat-code-surface">
++          {preview}
++        </span>
++        <span className="flex min-w-0 items-center gap-2.5 px-2.5 py-2">{body}</span>
++      </>
++    ) : (
++      body
++    )
+   const className = cn(
+     'flex min-w-0 items-center text-left text-xs text-chat-foreground-faint',
+     row
+       ? 'h-6 flex-1 gap-2 rounded-md pl-1.5 pr-2'
+       : // Never wider than its column, so a long name truncates instead of overflowing a narrow chat.
+         cn(
+-          'max-w-[min(18rem,100%)] gap-2.5 rounded-lg border px-2.5 py-2',
++          'max-w-[min(18rem,100%)] rounded-lg border',
++          preview ? 'w-72 flex-col items-stretch overflow-hidden' : 'gap-2.5 px-2.5 py-2',
+           uploadFailed ? 'border-destructive/70' : 'border-chat-code-border'
+         )
+   )
+diff --git a/src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx b/src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6fc40a33e6638fc265927b398528140cf5a3ada
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
+@@ -0,0 +1,54 @@
++import { useContext, useEffect, useState } from 'react'
++import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
++import {
++  loadNativeChatAttachmentThumbnail,
++  nativeChatThumbnailKind
++} from './native-chat-attachment-thumbnail'
++import { NativeChatMarkdownImageOwnerContext } from '../images/native-chat-markdown-image-owner'
++import { cn } from '@/lib/class-names'
++
++/** Fills its card's picture area; stays empty while loading or when the file can't be drawn. */
++export function NativeChatAttachmentThumbnail({
++  path,
++  target,
++  onUnavailable
++}: {
++  path: string
++  target: RuntimeClientTarget | null
++  /** The file can't be drawn (too large, unreadable, not a picture): the card drops its picture area. */
++  onUnavailable: () => void
++}): React.JSX.Element | null {
++  const key = JSON.stringify([path, target])
++  const [picture, setPicture] = useState<{ key: string; url: string } | null>(null)
++  const visible = useContext(NativeChatMarkdownImageOwnerContext)?.isVisible ?? true
++  useEffect(() => {
++    // A pane being prepared must not read files before it shows.
++    if (!visible) {
++      return
++    }
++    let live = true
++    // A new but equal target re-runs this as a cache hit, and the same picture sets no state.
++    loadNativeChatAttachmentThumbnail(path, target).then(
++      (url) =>
++        live &&
++        setPicture((shown) => (shown?.key === key && shown.url === url ? shown : { key, url })),
++      () => live && onUnavailable()
++    )
++    return () => {
++      live = false
++    }
++  }, [key, path, target, visible, onUnavailable])
++  return picture?.key === key ? (
++    <img
++      src={picture.url}
++      alt=""
++      draggable={false}
++      onError={onUnavailable}
++      // A PDF page is white paper; a picture keeps its own background.
++      className={cn(
++        'size-full object-cover',
++        nativeChatThumbnailKind(path) === 'pdf' && 'bg-white object-top'
++      )}
++    />
++  ) : null
++}
+diff --git a/src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts b/src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bf3904ca2bf96163e36b0ca8d75f4dc9f33bd8b
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
+@@ -0,0 +1,73 @@
++import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
++import { attachmentBase64Ranges } from '../../../../../../shared/agent-session/agent-session-attachment-paged-read'
++import { attachmentTextBytes } from '../../../../../../shared/attachment-text/attachment-text-source'
++import { filePreviewForPath } from '../../../../../../shared/file-preview/file-preview-kind'
++import { assertRasterImagePreviewWithinLimits } from '../../../../../../shared/file-preview/raster-image-preview-limits'
++import { createChatAttachmentReader } from '../text/native-chat-text-attachment-read'
++
++/** Larger files keep a plain card: a thumbnail is not worth reading that much from a paired host. */
++export const NATIVE_CHAT_THUMBNAIL_MAX_BYTES = 10 * 1024 * 1024
++const THUMBNAIL_WIDTH = 288
++const CACHE_LIMIT = 24
++
++// Cards remount as the transcript virtualizes; keep recent pictures so scrolling back costs no read.
++const cache = new Map<string, Promise<string>>()
++
++export function nativeChatThumbnailKind(path: string): 'image' | 'pdf' | null {
++  const kind = filePreviewForPath(path)?.kind
++  return kind === 'image' || kind === 'pdf' ? kind : null
++}
++
++async function load(path: string, target: RuntimeClientTarget | null): Promise<string> {
++  const kind = nativeChatThumbnailKind(path)
++  const preview = filePreviewForPath(path)
++  if (!kind || !preview) {
++    throw new Error('No thumbnail for this file')
++  }
++  const read = createChatAttachmentReader(target, undefined, undefined, true)
++  const ranges: string[] = []
++  const parts: Uint8Array<ArrayBuffer>[] = []
++  for await (const range of attachmentBase64Ranges(
++    (request) => read(request),
++    path,
++    NATIVE_CHAT_THUMBNAIL_MAX_BYTES
++  )) {
++    ranges.push(range.base64)
++    // Decoding a whole large file at once overflows the stack.
++    parts.push(attachmentTextBytes(range.base64))
++  }
++  const bytes = new Uint8Array(await new Blob(parts).arrayBuffer())
++  if (kind === 'image') {
++    // A small file can still declare a picture too large to decode.
++    assertRasterImagePreviewWithinLimits(bytes, preview.mimeType)
++    // A data URL needs no release, so evicting it from the cache can never break a card showing it.
++    return `data:${preview.mimeType};base64,${ranges.join('')}`
++  }
++  const { renderPdfFirstPage } = await import('./native-chat-pdf-first-page')
++  return renderPdfFirstPage(bytes, THUMBNAIL_WIDTH)
++}
++
++/** A picture of a stored chat attachment: the image itself, or a PDF's first page. */
++export function loadNativeChatAttachmentThumbnail(
++  path: string,
++  target: RuntimeClientTarget | null
++): Promise<string> {
++  const key = JSON.stringify([path, target])
++  const cached = cache.get(key)
++  if (cached) {
++    cache.delete(key)
++    cache.set(key, cached)
++    return cached
++  }
++  const loading = load(path, target)
++  cache.set(key, loading)
++  // A newer load may have replaced an evicted one under the same key; only drop this one.
++  loading.catch(() => cache.get(key) === loading && cache.delete(key))
++  for (const oldest of cache.keys()) {
++    if (cache.size <= CACHE_LIMIT) {
++      break
++    }
++    cache.delete(oldest)
++  }
++  return loading
++}
+diff --git a/src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts b/src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8670ed69de058ba78830135dc34c98f708b3a2bf
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
+@@ -0,0 +1,24 @@
++import * as pdfjsLib from 'pdfjs-dist'
++import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
++import { buildPdfJsDocumentOptions } from '@/components/editor/pdf/pdf-js-document-options'
++
++if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
++  pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
++}
++
++/** The first page as a PNG data URL, `width` CSS pixels wide at the screen's density. */
++export async function renderPdfFirstPage(bytes: Uint8Array, width: number): Promise<string> {
++  const task = pdfjsLib.getDocument(buildPdfJsDocumentOptions({ data: bytes }, document.baseURI))
++  try {
++    const page = await (await task.promise).getPage(1)
++    const scale = (width * window.devicePixelRatio) / page.getViewport({ scale: 1 }).width
++    const viewport = page.getViewport({ scale })
++    const canvas = document.createElement('canvas')
++    canvas.width = Math.ceil(viewport.width)
++    canvas.height = Math.ceil(viewport.height)
++    await page.render({ canvas, viewport }).promise
++    return canvas.toDataURL('image/png')
++  } finally {
++    await task.destroy()
++  }
++}
+diff --git a/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx b/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
+index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e6a43fb82 100644
+--- a/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
++++ b/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
+@@ -1,6 +1,6 @@
+ import { useTranslate } from '@/i18n/use-translate'
+ import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
+-import { createContext, useContext, useState, useMemo, type ReactNode } from 'react'
++import { createContext, useCallback, useContext, useState, useMemo, type ReactNode } from 'react'
+ import { NativeChatFileCard, nativeChatFileType } from '../../files/NativeChatFileCard'
+ import {
+   isNativeChatStagedFileInScope,
+@@ -17,7 +17,8 @@ import {
+   chatTextAttachmentName,
+   isAbsoluteChatPath,
+   isAttachmentCardPath,
+-  isChatAttachmentStorePath
++  isChatAttachmentStorePath,
++  nativeChatFindCardName
+ } from '../../../../../../shared/native-chat/attachments/native-chat-text-attachment-references'
+ import { isDropStagingPath } from '../../../../../../shared/file-import/drop-staging-ignore'
+ import { createNativeChatFileHref } from '../../../../../../shared/native-chat/file-access/native-chat-href-routing'
+@@ -27,6 +28,8 @@ import {
+ } from '../../links/actions/native-chat-link-click-context'
+ import type { NativeChatFileOpener } from '../../links/actions/use-native-chat-file-link-click'
+ import { NativeChatAttachmentPreview } from '../files/NativeChatAttachmentPreview'
++import { NativeChatAttachmentThumbnail } from '../files/NativeChatAttachmentThumbnail'
++import { nativeChatThumbnailKind } from '../files/native-chat-attachment-thumbnail'
+ import { NativeChatMarkdownImageOwnerContext } from '../images/native-chat-markdown-image-owner'
+ import { useNativeChatVisualOwner } from '../visuals/native-chat-visual-owner'
+ import { handleChatAttachmentClick, isChatAttachmentHtmlPage } from './native-chat-attachment-click'
+@@ -145,15 +148,21 @@ function StructuredAttachmentScope({
+ function AttachmentButton({
+   path,
+   runtimeContext,
+-  stagedScope
++  stagedScope,
++  withPreview,
++  findEntry
+ }: {
+   path: string
+   runtimeContext?: RuntimeFileOperationArgs | null
+   stagedScope?: string | null
++  withPreview?: boolean
++  findEntry?: string
+ }) {
+   const t = useTranslate()
+   useUiLanguageRevision()
+   const [open, setOpen] = useState<'staged' | 'stored' | null>(null)
++  const [previewUnavailable, setPreviewUnavailable] = useState(false)
++  const markPreviewUnavailable = useCallback(() => setPreviewUnavailable(true), [])
+   const opener = useContext(NativeChatAttachmentOpener)
+   const fileOpen = useNativeChatFileOpen()
+   const onLinkClick = useNativeChatLinkClick()
+@@ -216,6 +225,20 @@ function AttachmentButton({
+             : nativeChatFileType(path)
+         }
+         uploadState={uploadState}
++        findEntry={nativeChatFindCardName(path) === null ? undefined : findEntry}
++        preview={
++          withPreview &&
++          !previewUnavailable &&
++          !staged &&
++          stored &&
++          nativeChatThumbnailKind(path) ? (
++            <NativeChatAttachmentThumbnail
++              path={path}
++              target={effectiveTarget}
++              onUnavailable={markPreviewUnavailable}
++            />
++          ) : undefined
++        }
+         action={
+           canOpen
+             ? {
+@@ -260,6 +283,9 @@ export function NativeChatTextAttachments({
+   hideTokens = true,
+   runtimeContext,
+   stagedScope,
++  display,
++  withPreviews = false,
++  findEntry,
+   renderText
+ }: {
+   content: string
+@@ -267,6 +293,12 @@ export function NativeChatTextAttachments({
+   hideTokens?: boolean
+   runtimeContext?: RuntimeFileOperationArgs | null
+   stagedScope?: string | null
++  /** Picks the cards and the text left around them instead of the default `@` rule. */
++  display?: (content: string) => { text: string; paths: string[] }
++  /** Draw stored images and PDFs on their cards. */
++  withPreviews?: boolean
++  /** The stored message whose host Find text counts these cards' names. */
++  findEntry?: string
+   renderText: (text: string) => ReactNode
+ }) {
+   const stagedPaths = useNativeChatStagedScopePaths(stagedScope)
+@@ -274,29 +306,38 @@ export function NativeChatTextAttachments({
+   const effectiveTarget = runtimeContext?.target ?? visualOwner?.target ?? null
+   const { paths, text } = useMemo(
+     () =>
+-      structured
+-        ? nativeChatAttachmentDisplay(
+-            content,
+-            stagedScope
+-              ? (path) =>
+-                  isAttachmentCardPath(path) ||
+-                  (isPairedStagedAttachmentTarget(effectiveTarget, path) && stagedPaths.has(path))
+-              : isAttachmentCardPath
+-          )
+-        : { paths: [], text: content },
+-    [content, effectiveTarget, stagedPaths, stagedScope, structured]
++      !structured
++        ? { paths: [], text: content }
++        : display
++          ? display(content)
++          : nativeChatAttachmentDisplay(
++              content,
++              stagedScope
++                ? (path) =>
++                    isAttachmentCardPath(path) ||
++                    (isPairedStagedAttachmentTarget(effectiveTarget, path) && stagedPaths.has(path))
++                : isAttachmentCardPath
++            ),
++    [content, display, effectiveTarget, stagedPaths, stagedScope, structured]
+   )
++  const cards = paths.map((path) => (
++    <AttachmentButton
++      key={JSON.stringify([path, runtimeContext])}
++      path={path}
++      runtimeContext={runtimeContext}
++      stagedScope={stagedScope}
++      withPreview={withPreviews}
++      findEntry={findEntry}
++    />
++  ))
+   return (
+     <>
+       {!hideTokens || text || paths.length === 0 ? renderText(hideTokens ? text : content) : null}
+-      {paths.map((path) => (
+-        <AttachmentButton
+-          key={JSON.stringify([path, runtimeContext])}
+-          path={path}
+-          runtimeContext={runtimeContext}
+-          stagedScope={stagedScope}
+-        />
+-      ))}
++      {withPreviews && paths.length > 0 ? (
++        <div className="mt-2 flex flex-wrap gap-2">{cards}</div>
++      ) : (
++        cards
++      )}
+     </>
+   )
+ }
+diff --git a/src/renderer/src/components/native-chat/media/text/native-chat-text-attachment-read.ts b/src/renderer/src/components/native-chat/media/text/native-chat-text-attachment-read.ts
+index a19b1c78aa513c482e5d1121cf57bf87307cc886..eb7397b4a90a777a73cbc7a68e2f691e2f1991a0 100644
+--- a/src/renderer/src/components/native-chat/media/text/native-chat-text-attachment-read.ts
++++ b/src/renderer/src/components/native-chat/media/text/native-chat-text-attachment-read.ts
+@@ -167,7 +167,9 @@ function createStagedChatAttachmentReader(stagedScope: string): AttachmentTextRe
+ export function createChatAttachmentReader(
+   target: RuntimeClientTarget | null,
+   text?: string,
+-  stagedScope?: string
++  stagedScope?: string,
++  /** Not asked for by the user, such as a thumbnail: must not wake an idle WSL host. */
++  background = false
+ ): AttachmentTextRead {
+   if (text !== undefined) {
+     const blob = new Blob([text])
+@@ -209,6 +211,7 @@ export function createChatAttachmentReader(
+       }
+       status ??= callRuntimeRpc<RuntimeStatus>(owner, 'status.get', undefined, {
+         expectedEnvironmentPairingRevision,
++        background,
+         signal,
+         timeoutMs: 15_000
+       })
+@@ -225,6 +228,7 @@ export function createChatAttachmentReader(
+           callRuntimeRpc(owner, 'agentSessionAttachment.readTextChunk', request, {
+             expectedEnvironmentPairingRevision,
+             expectedEnvironmentRuntimeId: host.runtimeId,
++            background,
+             timeoutMs: 15_000,
+             signal
+           }),
+diff --git a/src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx b/src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx
+index 9a0a0a458bc4ca92673a6eac0df6f6ae88f480c1..95569d5000b6749c6ad2a2921f73093d3b3c3848 100644
+--- a/src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx
++++ b/src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx
+@@ -19,6 +19,8 @@ import {
+ import { NATIVE_CHAT_ROW_LANDING_RING } from './native-chat-row-landing-ring'
+ import { NativeChatAgentControls } from '../actions/NativeChatAgentControls'
+ import { NativeChatImageAttachments } from '../../media/images/NativeChatImageAttachments'
++import { NativeChatTextAttachments } from '../../media/text/NativeChatTextAttachments'
++import { nativeChatReplyAttachmentDisplay } from '../../../../../../shared/native-chat/attachments/native-chat-reply-attachment-display'
+ import { NativeChatForkAction } from '../actions/NativeChatForkAction'
+ import type { useNativeChatWorkRun } from '../../tools/runs/use-native-chat-work-run'
+ import { useTranslate } from '@/i18n/use-translate'
+@@ -106,19 +108,29 @@ export function NativeChatAssistantMessageRow({
+         enablePreview={runtimeContext !== undefined}
+       />
+       {shownWords ? (
+-        <NativeChatPacedMarkdown
+-          rowKey={message.id}
+-          data-native-chat-find-entry={isSystem ? undefined : message.id}
+-          savedRevision={message.journalRevision}
++        <NativeChatTextAttachments
+           content={shownWords}
+-          variant="document"
+-          className="text-sm"
+-          renderCodeBlock={isSystem ? NativeChatPlainCodeBlock : NativeChatCodeBlock}
+-          linkifyFilePaths
+-          {...(isSystem ? {} : NATIVE_CHAT_QUOTE_SOURCE_PROPS)}
+-          visualMessageId={message.role === 'assistant' ? message.id : undefined}
+-          // Only the live turn’s prose frontier can be mid-sentence; structured rows have no per-row streaming flag.
+-          streaming={streaming}
++          structured={!isSystem && !streaming}
++          display={nativeChatReplyAttachmentDisplay}
++          withPreviews
++          findEntry={isSystem ? undefined : message.id}
++          runtimeContext={runtimeContext}
++          renderText={(text) => (
++            <NativeChatPacedMarkdown
++              rowKey={message.id}
++              data-native-chat-find-entry={isSystem ? undefined : message.id}
++              savedRevision={message.journalRevision}
++              content={text}
++              variant="document"
++              className="text-sm"
++              renderCodeBlock={isSystem ? NativeChatPlainCodeBlock : NativeChatCodeBlock}
++              linkifyFilePaths
++              {...(isSystem ? {} : NATIVE_CHAT_QUOTE_SOURCE_PROPS)}
++              visualMessageId={message.role === 'assistant' ? message.id : undefined}
++              // Only the live turn’s prose frontier can be mid-sentence; structured rows have no per-row streaming flag.
++              streaming={streaming}
++            />
++          )}
+         />
+       ) : null}
+       {quiet.nothingToReport ? (
+diff --git a/src/renderer/src/components/native-chat/messages/rows/native-chat-reply-file-cards.test.tsx b/src/renderer/src/components/native-chat/messages/rows/native-chat-reply-file-cards.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5effa39928fbbe723e72cda0ed919c0e6383489f
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/messages/rows/native-chat-reply-file-cards.test.tsx
+@@ -0,0 +1,79 @@
++// @vitest-environment happy-dom
++import { cleanup, render, screen } from '@testing-library/react'
++import { createRef } from 'react'
++import { afterEach, expect, it } from 'vitest'
++import { TooltipProvider } from '@/components/ui/tooltip'
++import type { NativeChatMessage } from '../../../../../../shared/native-chat/native-chat-types'
++import { deriveNativeChatRowContent } from '../../../../../../shared/native-chat/transcript/row-content/native-chat-row-content'
++import { nativeChatFindMessageText } from '../../../../../../shared/native-chat/find/native-chat-find-text'
++import { nativeChatFindEntryOf } from '../../viewport/find/native-chat-host-find'
++import { findDomTextSearchRanges } from '@/lib/text-search/dom-text-search-highlights'
++import { NativeChatAssistantMessageRow } from './NativeChatAssistantMessageRow'
++
++afterEach(() => cleanup())
++
++const STORED =
++  '/home/bot/.config/orca/agent-session-attachments/f36a7726-a8ef-4a43-be04-dc00aed42659/report.pdf'
++
++function renderReply(text: string, working = false) {
++  const message: NativeChatMessage = {
++    id: 'assistant-1',
++    role: 'assistant',
++    blocks: [{ type: 'text', text }],
++    timestamp: 1_800_000_005_000,
++    source: 'transcript'
++  }
++  return render(
++    <NativeChatAssistantMessageRow
++      props={{
++        message,
++        expandSignal: false,
++        endsResponse: true,
++        activeTurnIsWorking: working,
++        trailingRun: working,
++        onScrollMessageToTop: () => {}
++      }}
++      content={deriveNativeChatRowContent(message.blocks)}
++      run={undefined}
++      rowRef={createRef()}
++      scrollToTop={() => {}}
++    />,
++    { wrapper: TooltipProvider }
++  )
++}
++
++it('shows a stored file an agent reply names as a file card instead of its path', () => {
++  const { container } = renderReply(`I made the report.\n\n@${STORED}\n\nOpen it from the card.`)
++  expect(screen.getByRole('button', { name: /report\.pdf/ })).toBeTruthy()
++  expect(container.textContent).not.toContain('agent-session-attachments')
++  expect(container.textContent).toContain('Open it from the card.')
++})
++
++it('leaves paths outside the chat attachment store and in code as text', () => {
++  const { container } = renderReply(
++    `Imports read @/components/ui/button.tsx, and \`@${STORED}\` stays code.`
++  )
++  expect(screen.queryByRole('button', { name: /report\.pdf|button\.tsx/ })).toBeNull()
++  expect(container.textContent).toContain('@/components/ui/button.tsx')
++})
++
++it('keeps sentence punctuation after a stored path as text, not in the file name', () => {
++  const { container } = renderReply(`I attached @${STORED}. Open it below.`)
++  expect(screen.getByRole('button', { name: /report\.pdf/ }).textContent).not.toContain('pdf.')
++  expect(container.textContent).toContain('I attached. Open it below.')
++})
++
++it("draws a card's file name as the same Find match the host counts for the reply", () => {
++  const text = `Here is report.pdf: @${STORED}`
++  const { container } = renderReply(text)
++  const drawn = findDomTextSearchRanges(container, 'report.pdf').map(nativeChatFindEntryOf)
++  expect(drawn).toEqual(['assistant-1', 'assistant-1'])
++  const hostText = nativeChatFindMessageText({
++    id: 'assistant-1',
++    role: 'assistant',
++    blocks: [{ type: 'text', text }],
++    timestamp: null,
++    source: 'transcript'
++  })
++  expect(hostText.split('report.pdf')).toHaveLength(3)
++})
+diff --git a/src/shared/native-chat/attachments/native-chat-reply-attachment-display.test.ts b/src/shared/native-chat/attachments/native-chat-reply-attachment-display.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d2d2b1eb8e6355e59cf405285a8fddcd1b6d4bdb
+--- /dev/null
++++ b/src/shared/native-chat/attachments/native-chat-reply-attachment-display.test.ts
+@@ -0,0 +1,104 @@
++import { describe, expect, it } from 'vitest'
++import { AGENT_SESSION_ATTACHMENTS_DIR_NAME } from '../../agent-session/agent-session-attachments'
++import { nativeChatReplyAttachmentDisplay } from './native-chat-reply-attachment-display'
++import { nativeChatAttachmentDisplay } from './native-chat-text-attachment-references'
++
++const STORED = `/tmp/${AGENT_SESSION_ATTACHMENTS_DIR_NAME}/0b0f1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d/report.pdf`
++
++describe('nativeChatReplyAttachmentDisplay', () => {
++  it.each([
++    ['indented code', `Run:\n\n    @${STORED}\n\nthen wait`],
++    ['tab-indented code', `Run:\n\n\t@${STORED}`],
++    ['indented code in a list', `- Run:\n\n      @${STORED}`],
++    ['a blockquoted tilde fence', `> ~~~\n> @${STORED}\n> ~~~`],
++    ['a blockquoted backtick fence', `> \`\`\`\n> @${STORED}\n> \`\`\``],
++    ['a fence in a list', `1. Run:\n\n   - Now:\n\n     ~~~\n     @${STORED}\n     ~~~`],
++    ['a top-level fence', `~~~\n@${STORED}\n~~~`],
++    ['an unclosed fence', `\`\`\`\n@${STORED}`],
++    ['a code span', `Read \`@${STORED}\` first`],
++    ['a pre HTML block', `<pre>\n@${STORED}\n</pre>`],
++    ['an inline HTML code span', `Saved <code>@${STORED}</code> here`],
++    ['an HTML code span with attributes', `Saved <CODE class="x">see @${STORED} now</CODE> here`],
++    ['an HTML code span with a quoted <', `<code title="a < b">see @${STORED} now</code> here`],
++    ['HTML code after a literal backslash', `See \\\\<code>see @${STORED} now</code>`],
++    [
++      'HTML code with a long attribute',
++      `<code title="${'x'.repeat(600)}">see @${STORED} now</code>`
++    ],
++    ['HTML code over several blocks', `<code>\n\n@${STORED}\n\n</code>\n\nBye`],
++    ['a hidden HTML comment', `Done.\n\n<!-- source: @${STORED} -->\n\nBye`],
++    ['code after a byte order mark', `\uFEFF> ~~~\n> @${STORED}\n> ~~~`]
++  ])('leaves a stored path in %s as text', (_name, text) => {
++    expect(nativeChatReplyAttachmentDisplay(text)).toEqual({ text, paths: [] })
++  })
++
++  it('cards a path beside code, and one on an indented line that only continues a paragraph', () => {
++    expect(
++      nativeChatReplyAttachmentDisplay(`See @${STORED}.\n\n> ~~~\n> @${STORED}\n> ~~~`)
++    ).toEqual({ text: `See.\n\n> ~~~\n> @${STORED}\n> ~~~`, paths: [STORED] })
++    expect(nativeChatReplyAttachmentDisplay(`The report:\n    @${STORED}`)).toEqual({
++      text: 'The report:',
++      paths: [STORED]
++    })
++  })
++
++  it.each([
++    [`**@${STORED}**`, ''],
++    [`Made **@${STORED}**.`, 'Made.'],
++    [`_@${STORED}_ and ~~@${STORED}~~`, 'and'],
++    [`***@${STORED}*** is **ready**`, 'is **ready**'],
++    [`**Report: @${STORED}** is ready`, 'Report: is ready'],
++    [`**@${STORED} is ready**`, 'is ready'],
++    [`**Read \`@${STORED}\`** then @${STORED}`, `**Read \`@${STORED}\`** then`]
++  ])('cards an emphasized path without its markers: %s', (text, shown) => {
++    expect(nativeChatReplyAttachmentDisplay(text)).toEqual({ text: shown, paths: [STORED] })
++  })
++
++  it.each([
++    ['an escaped HTML code opener', 'See \\<code> here.\n\n'],
++    ['an unterminated inline comment opener', 'Use <!-- as the opener.\n\n'],
++    ['a comment opener in an attribute', '<span title="<!--">Hi</span> '],
++    ['closed HTML code', '<code>x</code> and <pre>y</pre> ']
++  ])('cards a path after %s', (_name, before) => {
++    expect(nativeChatReplyAttachmentDisplay(`${before}@${STORED}`)).toEqual({
++      text: before.trimEnd(),
++      paths: [STORED]
++    })
++  })
++
++  it('ends an emphasized name where its emphasis ends, whatever follows', () => {
++    expect(nativeChatReplyAttachmentDisplay(`See **@${STORED}**.Next`)).toEqual({
++      text: 'See .Next',
++      paths: [STORED]
++    })
++  })
++
++  it('separates text that follows an emphasized path directly', () => {
++    expect(nativeChatReplyAttachmentDisplay(`See **@${STORED}**—next`)).toEqual({
++      text: 'See —next',
++      paths: [STORED]
++    })
++  })
++
++  it('keeps emphasis that holds no stored path', () => {
++    const bold = '**See @/components/button.tsx in agent-session-attachments**'
++    expect(nativeChatReplyAttachmentDisplay(`${bold} and @${STORED}`)).toEqual({
++      text: `${bold} and`,
++      paths: [STORED]
++    })
++  })
++
++  it('keeps emphasis characters that belong to the file name', () => {
++    for (const name of ['__q3__.pdf', 'a*b*.pdf', 'notes_.txt']) {
++      const path = STORED.replace('report.pdf', name)
++      expect(nativeChatReplyAttachmentDisplay(`See @${path}`).paths).toEqual([path])
++      expect(nativeChatReplyAttachmentDisplay(`**@"${path}"**`).paths).toEqual([path])
++    }
++  })
++
++  it('tidies punctuation left by a card in replies only', () => {
++    expect(nativeChatReplyAttachmentDisplay(`@"${STORED}"!`).text).toBe('')
++    expect(nativeChatAttachmentDisplay(`@"${STORED}"!`)).toEqual({ text: '!', paths: [STORED] })
++    expect(nativeChatAttachmentDisplay(`See @"${STORED}"!`).text).toBe('See !')
++  })
++})
+diff --git a/src/shared/native-chat/attachments/native-chat-reply-attachment-display.ts b/src/shared/native-chat/attachments/native-chat-reply-attachment-display.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..67233f394e805a7e6432b6a949b3532af91d7332
+--- /dev/null
++++ b/src/shared/native-chat/attachments/native-chat-reply-attachment-display.ts
+@@ -0,0 +1,131 @@
++import remarkParse from 'remark-parse'
++import { unified } from 'unified'
++import type { Nodes } from 'mdast'
++import { AGENT_SESSION_ATTACHMENTS_DIR_NAME } from '../../agent-session/agent-session-attachments'
++import { commentMarkdownParsePlugins } from '../../comment-markdown-parse-plugins'
++import { boundUnclosedHtmlComments } from '../../markdown/markdown-html-comment-guard'
++import {
++  blankTextRanges,
++  isChatAttachmentStorePath,
++  nativeChatAttachmentDisplay,
++  nativeChatTextAttachmentParts
++} from './native-chat-text-attachment-references'
++
++const STORE_DIR = AGENT_SESSION_ATTACHMENTS_DIR_NAME.toLowerCase()
++const REPLY_SCAN = { sentencePunctuation: true }
++
++let parser: ReturnType<typeof createParser> | null = null
++function createParser() {
++  return unified().use(remarkParse).use(commentMarkdownParsePlugins)
++}
++
++type Range = [number, number]
++const HTML_CODE_TAG = /<(\/?)(?:pre|code)(?=[\s>])/gi
++
++/** Text no file is read from: code, HTML blocks, tags and comments. Also each emphasis with its markers. */
++function scanMarkdown(markdown: string): {
++  code: Range[]
++  emphasis: { outer: Range; inner: Range }[]
++} {
++  const code: Range[] = []
++  const emphasis: { outer: Range; inner: Range }[] = []
++  // The parser drops a byte order mark without counting it.
++  const bom = Number(markdown.startsWith('\uFEFF'))
++  const rangeOf = (first: Nodes, last: Nodes = first): Range | null => {
++    const start = first.position?.start.offset
++    const end = last.position?.end.offset
++    return start === undefined || end === undefined ? null : [start + bom, end + bom]
++  }
++  // Inline HTML is one node per tag, so its code runs from an opening tag to the closing one.
++  let htmlCodeStart: number | null = null
++  function collect(node: Nodes): void {
++    const outer = rangeOf(node)
++    if (node.type === 'html' && outer) {
++      const tag = node.value.startsWith('<!--')
++        ? undefined
++        : [...node.value.matchAll(HTML_CODE_TAG)].at(-1)
++      if (tag && !tag[1]) {
++        htmlCodeStart ??= outer[0]
++      } else if (tag && htmlCodeStart !== null) {
++        code.push([htmlCodeStart, outer[1]])
++        htmlCodeStart = null
++      }
++      code.push(outer)
++      return
++    }
++    if (node.type === 'code' || node.type === 'inlineCode') {
++      if (outer) {
++        code.push(outer)
++      }
++      return
++    }
++    if (!('children' in node)) {
++      return
++    }
++    if (node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete') {
++      const first = node.children[0]
++      const last = node.children.at(-1)
++      const inner = first && last ? rangeOf(first, last) : null
++      if (outer && inner) {
++        emphasis.push({ outer, inner })
++      }
++    }
++    node.children.forEach(collect)
++  }
++  parser ??= createParser()
++  collect(parser.parse(markdown))
++  if (htmlCodeStart !== null) {
++    code.push([htmlCodeStart, markdown.length])
++  }
++  return { code: code.sort((a, b) => a[0] - b[0]), emphasis }
++}
++
++/** After a closing marker: nothing, a space, another marker, or punctuation that ends a sentence. */
++const NAME_ENDS_HERE = /^(?:$|[\s*_~]|[.,;:!?)\]]+(?:\s|$))/
++
++/** Drops the markers of emphasis around a stored path: they are neither its name nor whole without it. */
++function withoutPathEmphasis(text: string, { code, emphasis }: ReturnType<typeof scanMarkdown>) {
++  const prose = blankTextRanges(text, code)
++  const markers: { range: Range; gap?: string }[] = []
++  for (const { outer, inner } of emphasis) {
++    const parts = nativeChatTextAttachmentParts(
++      prose.slice(...inner),
++      true,
++      isChatAttachmentStorePath,
++      REPLY_SCAN
++    )
++    if (parts.some((part) => part.path)) {
++      // `**@path**-next`: without the marker, the text would join the name.
++      const gap = parts.at(-1)?.path && !NAME_ENDS_HERE.test(text.slice(outer[1])) ? ' ' : ''
++      markers.push({ range: [outer[0], inner[0]] }, { range: [inner[1], outer[1]], gap })
++    }
++  }
++  markers.sort((a, b) => a.range[0] - b.range[0])
++  let kept = ''
++  let cursor = 0
++  for (const { range, gap = '' } of markers) {
++    kept += text.slice(cursor, range[0]) + gap
++    cursor = range[1]
++  }
++  return kept + text.slice(cursor)
++}
++
++/** An agent reply's cards: files of a chat attachment store only (agents also write `@/alias` imports
++ *  in prose), with sentence punctuation after a path kept as text. The transcript and Find share it. */
++export function nativeChatReplyAttachmentDisplay(text: string): { text: string; paths: string[] } {
++  // Most replies name no stored file; parse only those that may.
++  if (!text.includes('@') || !text.toLowerCase().includes(STORE_DIR)) {
++    return { text, paths: [] }
++  }
++  // The transcript escapes comment openers past a limit, which would shift every range; show no cards then.
++  if (boundUnclosedHtmlComments(text) !== text) {
++    return { text, paths: [] }
++  }
++  const scan = scanMarkdown(text)
++  const plain = withoutPathEmphasis(text, scan)
++  const display = nativeChatAttachmentDisplay(plain, isChatAttachmentStorePath, {
++    ...REPLY_SCAN,
++    codeRanges: plain === text ? scan.code : scanMarkdown(plain).code
++  })
++  return display.paths.length > 0 ? display : { text, paths: [] }
++}
+diff --git a/src/shared/native-chat/attachments/native-chat-text-attachment-references.ts b/src/shared/native-chat/attachments/native-chat-text-attachment-references.ts
+index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa93e5ad2ee 100644
+--- a/src/shared/native-chat/attachments/native-chat-text-attachment-references.ts
++++ b/src/shared/native-chat/attachments/native-chat-text-attachment-references.ts
+@@ -1,6 +1,9 @@
+ import { hasBinaryFileExtension } from '../../file-preview/binary-file-extensions'
+ import { AGENT_SESSION_ATTACHMENTS_DIR_NAME } from '../../agent-session/agent-session-attachments'
+-import { getMarkdownFenceRanges } from '../../markdown/markdown-fence-scanner'
++import {
++  getMarkdownFenceRanges,
++  type MarkdownFenceRanges
++} from '../../markdown/markdown-fence-scanner'
+ import { indexBacktickRuns } from '../transcript/images/native-chat-sent-image-prompt-markers'
+ 
+ export function isCommittedChatAttachmentCandidate(path: string): boolean {
+@@ -25,11 +28,20 @@ export function isChatAttachmentStorePath(path: string): boolean {
+ }
+ 
+ export type ChatAttachmentPart = { text: string; path?: string }
++type AttachmentScanOptions = {
++  /** Prose writers end a sentence right after a path: an unquoted token leaves that punctuation as text. */
++  sentencePunctuation?: boolean
++  /** Code the caller's markdown parse found, sorted; the line scan below misses indented and quoted blocks. */
++  codeRanges?: MarkdownFenceRanges
++}
++const SENTENCE_PUNCTUATION = /[.,;:!?)\]]+$/
++
+ /** Discover exact source tokens independently of their presentation. */
+ export function nativeChatTextAttachmentParts(
+   text: string,
+   structured: boolean,
+-  acceptPath: (path: string) => boolean = isCommittedChatAttachmentCandidate
++  acceptPath: (path: string) => boolean = isCommittedChatAttachmentCandidate,
++  options: AttachmentScanOptions = {}
+ ): ChatAttachmentPart[] {
+   if (!structured) {
+     return [{ text }]
+@@ -38,17 +50,22 @@ export function nativeChatTextAttachmentParts(
+   const pattern = /@"(?:\\"|[^"])*"|@'[^']*'|@[^\s]+/g
+   let end = 0
+   for (const match of text.matchAll(pattern)) {
+-    const token = match[0]
++    let token = match[0]
+     if (token.length > 8192) {
+       continue
+     }
+     const quoted = token[1] === '"' || token[1] === "'"
+-    const path = quoted
++    let path = quoted
+       ? token[1] === '"'
+         ? token.slice(2, -1).replace(/\\"/g, '"')
+         : token.slice(2, -1)
+       : token.slice(1)
+-    if (!acceptPath(path)) {
++    const bare =
++      !quoted && options.sentencePunctuation ? path.replace(SENTENCE_PUNCTUATION, '') : path
++    if (bare !== path && acceptPath(bare)) {
++      path = bare
++      token = `@${bare}`
++    } else if (!acceptPath(path)) {
+       continue
+     }
+     if (match.index > end) {
+@@ -68,6 +85,11 @@ export function chatTextAttachmentName(path: string, pastedText = 'Pasted text')
+   return /^orca-paste-.*\.txt$/.test(name) ? pastedText : name
+ }
+ 
++/** A reply card's name as Find counts it; null for a pasted text, whose card shows a translated label. */
++export function nativeChatFindCardName(path: string): string | null {
++  return chatTextAttachmentName(path, '') || null
++}
++
+ const EDGE_BLANK_LINES = /^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g
+ 
+ export function isAttachmentCardPath(path: string): boolean {
+@@ -76,34 +98,40 @@ export function isAttachmentCardPath(path: string): boolean {
+   )
+ }
+ 
++/** The text with these ranges, sorted by start, turned to spaces, so offsets still match. */
++export function blankTextRanges(text: string, ranges: MarkdownFenceRanges): string {
++  if (ranges.length === 0) {
++    return text
++  }
++  const chunks: string[] = []
++  let cursor = 0
++  for (const [start, end] of ranges) {
++    const nextStart = Math.max(cursor, start)
++    if (end > nextStart) {
++      if (nextStart > cursor) {
++        chunks.push(text.slice(cursor, nextStart))
++      }
++      chunks.push(' '.repeat(end - nextStart))
++      cursor = end
++    }
++  }
++  if (cursor < text.length) {
++    chunks.push(text.slice(cursor))
++  }
++  return chunks.join('')
++}
++
+ function scanAttachmentParts(
+   text: string,
+-  acceptPath: (path: string) => boolean = isAttachmentCardPath
++  acceptPath: (path: string) => boolean = isAttachmentCardPath,
++  options: AttachmentScanOptions = {}
+ ): ChatAttachmentPart[] | null {
+   if (!text.includes('@')) {
+     return null
+   }
+   // Code quotes `@/alias` imports; blank fences then code spans so those aren't taken for files.
+-  const fenceRanges = getMarkdownFenceRanges(text)
+-  let prose = text
+-  if (fenceRanges.length > 0) {
+-    const chunks: string[] = []
+-    let cursor = 0
+-    for (const [start, end] of fenceRanges) {
+-      const nextStart = Math.max(cursor, start)
+-      if (end > nextStart) {
+-        if (nextStart > cursor) {
+-          chunks.push(text.slice(cursor, nextStart))
+-        }
+-        chunks.push(' '.repeat(end - nextStart))
+-        cursor = end
+-      }
+-    }
+-    if (cursor < text.length) {
+-      chunks.push(text.slice(cursor))
+-    }
+-    prose = chunks.join('')
+-  }
++  const known = options.codeRanges ? blankTextRanges(text, options.codeRanges) : text
++  let prose = blankTextRanges(known, getMarkdownFenceRanges(known))
+   if (prose.includes('`')) {
+     const runs = indexBacktickRuns(prose)
+     const chunks: string[] = []
+@@ -125,7 +153,7 @@ function scanAttachmentParts(
+       prose = chunks.join('')
+     }
+   }
+-  return nativeChatTextAttachmentParts(prose, true, acceptPath)
++  return nativeChatTextAttachmentParts(prose, true, acceptPath, options)
+ }
+ 
+ export type ChatAttachmentSpan = { start: number; end: number; token: string; path: string }
+@@ -154,9 +182,10 @@ export function nativeChatAttachmentSpans(
+ /** Carded attachment paths and the display text with their `@` tokens dropped (single scan). */
+ export function nativeChatAttachmentDisplay(
+   text: string,
+-  acceptPath: (path: string) => boolean = isAttachmentCardPath
++  acceptPath: (path: string) => boolean = isAttachmentCardPath,
++  options: AttachmentScanOptions = {}
+ ): { text: string; paths: string[] } {
+-  const parts = scanAttachmentParts(text, acceptPath)
++  const parts = scanAttachmentParts(text, acceptPath, options)
+   if (!parts) {
+     return { text, paths: [] }
+   }
+@@ -174,6 +203,10 @@ export function nativeChatAttachmentDisplay(
+       justDropped = true
+     } else {
+       const chunk = text.slice(offset, nextOffset)
++      if (options.sentencePunctuation && justDropped && /^[.,;:!?)\]]/.test(chunk)) {
++        // "See @path." reads "See." once the token is a card.
++        stripped = stripped.replace(/[ \t]+$/, '')
++      }
+       stripped +=
+         justDropped && (stripped === '' || /[ \t\n]$/.test(stripped))
+           ? chunk.replace(/^[ \t]+/, '')
+@@ -195,7 +228,8 @@ export function nativeChatAttachmentDisplay(
+         return [entry]
+       }
+       const tidied = entry.replace(/\r$/, '').trim()
+-      return tidied ? [tidied] : []
++      const leftover = options.sentencePunctuation && /^[.,;:!?)\]]+$/.test(tidied)
++      return tidied && !leftover ? [tidied] : []
+     })
+     .join('\n')
+     .replace(EDGE_BLANK_LINES, '')
+diff --git a/src/shared/native-chat/find/native-chat-find-text.ts b/src/shared/native-chat/find/native-chat-find-text.ts
+index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb39676aa30 100644
+--- a/src/shared/native-chat/find/native-chat-find-text.ts
++++ b/src/shared/native-chat/find/native-chat-find-text.ts
+@@ -20,7 +20,11 @@ import {
+   takeClaudeInsightHeading
+ } from '../../markdown/claude-insight-quotes'
+ import { agentMessageDisplayText } from '../../agent-session/view/messages/agent-message-display-text'
+-import { stripNativeChatAttachmentTokens } from '../attachments/native-chat-text-attachment-references'
++import { nativeChatReplyAttachmentDisplay } from '../attachments/native-chat-reply-attachment-display'
++import {
++  nativeChatFindCardName,
++  stripNativeChatAttachmentTokens
++} from '../attachments/native-chat-text-attachment-references'
+ 
+ const MATH_CLASS_NAMES = new Set(['language-math', 'math-inline', 'math-display'])
+ 
+@@ -47,8 +51,8 @@ function createProcessor() {
+     .use(commentMarkdownRehypePlugins)
+ }
+ 
+-/** The markdown a stored message draws in the transcript as prose, or null for rows drawn otherwise. */
+-export function nativeChatFindSource(message: NativeChatMessage): string | null {
++/** A drawn row's prose, and the paths of the files a reply shows as cards; null for rows drawn otherwise. */
++function drawnRow(message: NativeChatMessage): { text: string; paths: string[] } | null {
+   if (
+     (message.role !== 'user' && message.role !== 'assistant') ||
+     message.restartContinuation ||
+@@ -63,8 +67,30 @@ export function nativeChatFindSource(message: NativeChatMessage): string | null
+     message.drawnMarkdown ??
+     agentMessageDisplayText(message.blocks, message.from, message.shortened) ??
+     nativeChatMessageCopyText(message)
+-  const text = message.role === 'user' && !message.from ? stripNativeChatAttachmentTokens(raw) : raw
+-  return text.trim() ? text : null
++  // Rows draw their `@` files as cards, not as the raw path.
++  if (message.from) {
++    return { text: raw, paths: [] }
++  }
++  return message.role === 'user'
++    ? { text: stripNativeChatAttachmentTokens(raw), paths: [] }
++    : nativeChatReplyAttachmentDisplay(raw)
++}
++
++/** The markdown a stored message draws in the transcript as prose, or null for rows drawn otherwise. */
++export function nativeChatFindSource(message: NativeChatMessage): string | null {
++  const text = drawnRow(message)?.text
++  return text?.trim() ? text : null
++}
++
++/** Everything Find counts for a stored message, in drawn order: its prose, then its reply cards' names. */
++export function nativeChatFindMessageText(message: NativeChatMessage): string {
++  const row = drawnRow(message)
++  if (!row) {
++    return ''
++  }
++  const names = row.paths.flatMap((path) => nativeChatFindCardName(path) ?? [])
++  const prose = row.text.trim() ? [nativeChatFindText(row.text)] : []
++  return [...prose, ...names].join(NATIVE_CHAT_FIND_SEGMENT_BREAK)
+ }
+ 
+ function isMath(node: Nodes): boolean {
+-- 
+2.43.0
+
