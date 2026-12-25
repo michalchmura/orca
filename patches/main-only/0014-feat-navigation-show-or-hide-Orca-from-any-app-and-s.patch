@@ -1,4 +1,4 @@
-From 19a27ed6b382c88c7fe0840cefcac4774c0fc42e Mon Sep 17 00:00:00 2001
+From ef6b11403a9b9d2567d411520ec39c1bfdd5ba1f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -29,7 +29,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/preload/api/preferences/settings-api.ts   |   2 +
  .../src/app-shell/AppBackgroundServices.tsx   |  10 +
  .../titlebar-worktree-history-controls.ts     |  10 +-
- .../bots/items/use-bot-item-walk.ts           |  39 ++-
+ .../bots/items/use-bot-item-walk.ts           |  52 +++-
  .../shortcuts/keybinding-title-copy.ts        |   2 +
  .../shortcuts/shortcut-definition-catalog.ts  |  15 +-
  .../shortcuts/use-keybinding-action-editor.ts |   8 +-
@@ -47,7 +47,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../workspace-screen-recorder.ts              | 148 ++++++++++++
  .../slices/ui/app-rail-preview-history.ts     |  16 +-
  .../slices/ui/workspace-navigation-entry.ts   | 133 +++++++++++
- .../slices/ui/workspace-navigation-history.ts | 212 ++++++++---------
+ .../slices/ui/workspace-navigation-history.ts | 214 ++++++++---------
  .../ui/workspace-navigation-live-entry.ts     |   4 +-
  .../slices/ui/workspace-screen-entry.test.ts  | 223 ++++++++++++++++++
  .../store/slices/ui/workspace-screen-entry.ts | 135 +++++++++++
@@ -58,7 +58,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 40 files changed, 1573 insertions(+), 171 deletions(-)
+ 40 files changed, 1587 insertions(+), 172 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -186,7 +186,7 @@ index e67e7df8fcb8a9aab3d5da6beec4c3f3cc2a5e2b..343be28709cadcac8fe10d80f44cc430
      // Repair rewrites renderer DACLs; second-click activation during a blank launch must wait for the gated opener.
      // A window opened after committed quit teardown binds to dying services and hangs the exit (#37625).
 diff --git a/src/main/startup/main-window/main-window-controller.ts b/src/main/startup/main-window/main-window-controller.ts
-index c6059d1b10f826c1d810150f70cd0ad1d914b67e..1089ee464ef9c43b4c0e438ba9602aaf25a0842d 100644
+index cc320569c263252137efd1e884fda19e86da809a..e6f1d07f69e22077b07ab15e803b7a22a2a473d0 100644
 --- a/src/main/startup/main-window/main-window-controller.ts
 +++ b/src/main/startup/main-window/main-window-controller.ts
 @@ -23,6 +23,7 @@ import {
@@ -197,7 +197,7 @@ index c6059d1b10f826c1d810150f70cd0ad1d914b67e..1089ee464ef9c43b4c0e438ba9602aaf
  import { showRendererRecoveryPrompt } from './main-window-renderer-recovery-prompt'
  import { installMainWindowAgentStatusListeners } from './main-window-agent-status'
  import { mainProcessState as state } from '../main-process-state'
-@@ -210,6 +211,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
+@@ -211,6 +212,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
    if (!state.hasOpenedMainWindow && !state.isServeMode && !isWindowlessLaunch()) {
      watchMainWindowLaunch(window, { isQuitting: () => state.isQuitting })
    }
@@ -522,35 +522,37 @@ index 7fe26509fc17baa0113ca69d7cb81bb3cd133ff9..c98a55ae10b533146c3d306a3fdcbeef
 +  return state.activeModal !== 'bot-templates'
  }
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-walk.ts b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
-index 7a97c3436969d67ff1e39405c5786bc463fe2802..66af04fe572c72373ffb7da7ebb24f2fbbd35c42 100644
+index cfc4c5d35a51498080c9b933ecd153e49dea479a..b459787116f36fe040d76e141f1c66dfde7d72c0 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 +++ b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 @@ -1,7 +1,7 @@
  // The open item and the walk it steps through: the section it opened from. Stepping onto a Closed item not
  // paged in yet reads the next page first; the current item stays up meanwhile, and a failed read keeps the
  // place for Retry.
--import { useEffect, useRef, useState } from 'react'
-+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+-import { useCallback, useEffect, useRef, useState } from 'react'
++import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
  import {
    botItemWalkDrop,
    botItemWalkExtend,
 @@ -10,6 +10,7 @@ import {
    botItemWalkStep,
    type BotItemWalk
- } from '../../../../../shared/bots/bot-item-walk'
+ } from '../../../../../shared/bots/items/bot-item-walk'
 +import { useLatestHandler } from '@/lib/use-latest-handler'
- import type { GroupClosedPaging, GroupClosedWalk } from '../bot-group-closed-page-load'
- import type { BotItemsShownList } from './use-bot-items-shown-list'
- 
-@@ -27,6 +28,32 @@ type Open = {
- // Each bot's open item for the app session, like the panel's settings place: a workspace switch
- // unmounts the panel, and coming back reopens it.
- const openByBot = new Map<string, Open>()
+ import type { GroupClosedPaging, GroupClosedWalk } from '../groups/bot-group-closed-page-load'
+ import { track } from '@/diagnostics/telemetry/telemetry'
+ import type { BotItemRestoreResult } from './bot-item-cold-restore'
+@@ -45,6 +46,36 @@ type Open = {
+ // unmounts the panel, and coming back reopens it. Explicit null records a session clear so a
+ // refused localStorage remove cannot resurrect a stale entry on remount.
+ const openByBot = new Map<string, Open | null>()
 +const openItemListeners = new Set<() => void>()
 +const shownPanels = new Map<string, (uid: string | null) => void>()
 +
++/** The item the bot's panel shows; null for its list. */
 +export function readOpenBotItem(botKey: string): string | null {
-+  return openByBot.get(botKey)?.uid ?? null
++  const open = openByBot.get(botKey)
++  return open && open.phase !== 'cold_deferred' ? open.uid : null
 +}
 +
 +export function subscribeOpenBotItems(listener: () => void): () => void {
@@ -560,34 +562,45 @@ index 7a97c3436969d67ff1e39405c5786bc463fe2802..66af04fe572c72373ffb7da7ebb24f2f
 +
 +/** Opens `uid` in the bot's panel, or its list for null, now or when the panel next mounts. */
 +export function showBotItem(botKey: string, uid: string | null): void {
-+  if (readOpenBotItem(botKey) === uid) {
++  // A panel not shown since the start would still reopen the item saved on this computer.
++  if (openByBot.has(botKey) && readOpenBotItem(botKey) === uid) {
 +    return
 +  }
 +  const show = shownPanels.get(botKey)
 +  if (show) {
 +    show(uid)
 +  } else if (uid === null) {
-+    openByBot.delete(botKey)
++    writeStoredOpenItem(botKey, null)
++    openByBot.set(botKey, null)
 +  } else {
-+    openByBot.set(botKey, { uid, walk: null, gone: false })
++    openByBot.set(botKey, { uid, expected: select(botKey, uid), walk: null, gone: false })
 +  }
 +}
  
- export type BotItemWalkState = {
-   uid: string | null
-@@ -82,6 +109,7 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
-     } else {
-       openByBot.delete(botKey)
-     }
-+    openItemListeners.forEach((listener) => listener())
-   }, [botKey, current])
+ export type BotItemWalkOptions = { skipColdRestore?: boolean }
  
-   const settle = (next: Open | null): void => {
-@@ -99,6 +127,15 @@ export function useBotItemWalk(list: BotItemWalkList, botKey: string): BotItemWa
-     settle({ uid, walk, closedWalk, gone: false })
+@@ -148,6 +179,9 @@ export function useBotItemWalk(
+       openByBot.set(botKey, liveRef.current)
+     }
+   }, [botKey])
++  useEffect(() => {
++    openItemListeners.forEach((listener) => listener())
++  }, [botKey, current])
+   useEffect(() => cancelStep, [cancelStep])
+ 
+   const commit = useCallback(
+@@ -224,6 +258,22 @@ export function useBotItemWalk(
+     settle({ uid, ownerKey, expected, walk, closedWalk, gone: false })
    }
  
-+  const show = useLatestHandler((uid: string | null): void => (uid ? open(uid) : settle(null)))
++  const show = useLatestHandler((uid: string | null): void => {
++    if (uid) {
++      open(uid)
++    } else {
++      writeStoredOpenItem(botKey, null)
++      settle(null)
++    }
++  })
 +  // Layout: a restore from an effect of the commit that mounts this panel must find it.
 +  useLayoutEffect(() => {
 +    shownPanels.set(botKey, show)
@@ -598,7 +611,7 @@ index 7a97c3436969d67ff1e39405c5786bc463fe2802..66af04fe572c72373ffb7da7ebb24f2f
 +
    const moved = (from: Open, walk: BotItemWalk, to: string): Open => ({
      uid: to,
-     closedWalk: from.closedWalk,
+     expected: select(botKey, to),
 diff --git a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
 index 17fc923ad81e545b4c04c10fbdeb1b2d2b710bde..e12959af538e16545b0dc1977996f04741419983 100644
 --- a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
@@ -653,10 +666,10 @@ index fca1dc8d1e0d0fec416f719f60ed33b490b17901..a80bfd659f3b44acbfe2fdc0ccb8003b
      groups,
      definitions,
 diff --git a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
-index 931b3a1c16149c95a1aa2ec8d223dff56bf034ea..ad23a5afa3c30fe3c8dbee544ea364e4d4c342a1 100644
+index 169cefd7292d4d089ebab2c457c1afcf87ee63ce..d6564c7d0c5e02427088875ded702d0859209e04 100644
 --- a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
 +++ b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
-@@ -27,6 +27,7 @@ import { useTranslate } from '@/i18n/use-translate'
+@@ -28,6 +28,7 @@ import { useTranslate } from '@/i18n/use-translate'
  import { useEditableRunnablePluginCommands } from '@/lib/plugins/commands/plugin-command-board-alias'
  import { EMPTY_DISABLED_TUI_AGENTS } from './shortcut-groups'
  import { buildShortcutDefinitionCatalog } from './shortcut-definition-catalog'
@@ -664,7 +677,7 @@ index 931b3a1c16149c95a1aa2ec8d223dff56bf034ea..ad23a5afa3c30fe3c8dbee544ea364e4
  import { useMacCapturedDigitChords } from './use-mac-captured-digit-chords'
  import { keybindingValidationErrorText } from './keybinding-diagnostic-text'
  import {
-@@ -67,6 +68,7 @@ export function useKeybindingActionEditor() {
+@@ -68,6 +69,7 @@ export function useKeybindingActionEditor() {
    const mountedRef = useMountedRef()
    const [errors, setErrors] = useState<KeybindingActionErrors>({})
    const macCapturedDigitChords = useMacCapturedDigitChords({ enabled: isMac })
@@ -672,7 +685,7 @@ index 931b3a1c16149c95a1aa2ec8d223dff56bf034ea..ad23a5afa3c30fe3c8dbee544ea364e4
    const missionControlConflictMessage = t(
      'auto.components.settings.shortcutDefinitionCatalog.missionControlConflict',
      'Blocked by Mission Control. Remap here or change it in System Settings.'
-@@ -83,7 +85,8 @@ export function useKeybindingActionEditor() {
+@@ -84,7 +86,8 @@ export function useKeybindingActionEditor() {
            macCapturedDigitChords,
            missionControlConflictMessage,
            floatingWorkspaceShortcutsActive,
@@ -682,7 +695,7 @@ index 931b3a1c16149c95a1aa2ec8d223dff56bf034ea..ad23a5afa3c30fe3c8dbee544ea364e4
          },
          t
        ),
-@@ -96,7 +99,8 @@ export function useKeybindingActionEditor() {
+@@ -97,7 +100,8 @@ export function useKeybindingActionEditor() {
        missionControlConflictMessage,
        platform,
        pluginCommands,
@@ -792,7 +805,7 @@ index 0532ef7c75bb5cd79d9dcd93c7eca6ce82161444..ea6bffefc3ce0a6caad3a5cd9b42892c
          }
          return claim('worktree.history.forward', () => useAppStore.getState().goForwardWorktree())
 diff --git a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
-index 46c7329e5d6d25a383bce0cf5f31d8974f09bfd0..a3a26060c709e3f3185b60d8125bfec42d43b2bd 100644
+index 2ffa4bdf5347b8fec47d3d4fea06aae0936399dd..a37abf661a77cbc4316e164dbebb4aaaf3086b91 100644
 --- a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
 +++ b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
 @@ -74,7 +74,13 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string):
@@ -1071,7 +1084,7 @@ index 0000000000000000000000000000000000000000..554776595b9d9c889e9ebe2a1d3bffbe
 +}
 diff --git a/src/renderer/src/lib/workspace/screen-history/workspace-screen-layout.ts b/src/renderer/src/lib/workspace/screen-history/workspace-screen-layout.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7cb7181509223169e277aaa81e0f1f21b18bafed
+index 0000000000000000000000000000000000000000..d1a0f3098be97600134e7fc80c4f1160e790e210
 --- /dev/null
 +++ b/src/renderer/src/lib/workspace/screen-history/workspace-screen-layout.ts
 @@ -0,0 +1,122 @@
@@ -1080,9 +1093,9 @@ index 0000000000000000000000000000000000000000..7cb7181509223169e277aaa81e0f1f21
 +import { botRefKey } from '@/lib/bot-hosts'
 +import { activateWorkspaceTab } from '@/lib/keyboard/tab-number-shortcuts'
 +import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/worktree-creation-surface'
-+import { findBotByWorkspace } from '@/components/bots/bot-workspace'
++import { findBotByWorkspace } from '@/components/bots/workspaces/bot-workspace'
 +import { readOpenBotItem, showBotItem } from '@/components/bots/items/use-bot-item-walk'
-+import { useAppStore } from '@/store/index'
++import { useAppStore } from '@/store'
 +import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 +import { selectActiveTabForWorktree } from '@/store/slices/tabs/active-tab-selection'
 +import type { WorktreeNavHistoryPageEntry } from '@/store/slices/ui/workspace-navigation-history'
@@ -1092,7 +1105,7 @@ index 0000000000000000000000000000000000000000..7cb7181509223169e277aaa81e0f1f21
 +  type WorkspaceScreenEntry
 +} from '@/store/slices/ui/workspace-screen-entry'
 +import type { AppState } from '@/store/types'
-+import { botOfHomeWorkspace } from '../../../../../shared/bots/bot-homes'
++import { botOfHomeWorkspace } from '#shared/bots/workspaces/bot-homes'
 +import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 +
 +/** The right panel's item memory for the bot or group whose page `worktreeId` is. */
@@ -1542,7 +1555,7 @@ index 0000000000000000000000000000000000000000..28b08665a979c587fd0dca39ee5c6cf6
 +  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 +}
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index 098e078ae481656ab02045b1d506c076a27e1ff4..b90d48eee093d0a70436f3b2cbf82dc397021727 100644
+index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3c4511aa8 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 @@ -1,71 +1,43 @@
@@ -1736,10 +1749,10 @@ index 098e078ae481656ab02045b1d506c076a27e1ff4..b90d48eee093d0a70436f3b2cbf82dc3
 -  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 -}
 -
- type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
- 
- export function isLiveEntry(
-@@ -162,6 +101,20 @@ export function isLiveEntry(
+ function isSameHistoryEntry(
+   a: WorktreeNavHistoryEntry | undefined,
+   b: WorktreeNavHistoryEntry
+@@ -173,6 +112,19 @@ export function isLiveEntry(
    return isViewEntry(entry) || isLiveWorkspaceHistoryEntry(entry, state, snap)
  }
  
@@ -1749,18 +1762,17 @@ index 098e078ae481656ab02045b1d506c076a27e1ff4..b90d48eee093d0a70436f3b2cbf82dc3
 +  state: AppState,
 +  snap?: OwnershipSnap
 +): boolean {
-+  const current = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
 +  return (
 +    isLiveEntry(entry, state, snap) &&
 +    !(isScreenEntry(entry) && screenTabClosed(entry, state)) &&
-+    (current === undefined || getHistoryEntryKey(entry) !== getHistoryEntryKey(current))
++    !isSameHistoryEntry(state.worktreeNavHistory[state.worktreeNavHistoryIndex], entry)
 +  )
 +}
 +
  // A duplicate returns the whole state, which would overwrite the activation's other changes.
  export function appendWorkspaceVisit(state: AppState, id: string): Partial<AppState> | null {
    const next = appendHistoryEntry(state, id)
-@@ -174,7 +127,8 @@ export function appendHistoryEntry(
+@@ -185,11 +137,17 @@ export function appendHistoryEntry(
    s: { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number },
    entry: WorktreeNavHistoryEntry
  ): { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number } {
@@ -1770,18 +1782,17 @@ index 098e078ae481656ab02045b1d506c076a27e1ff4..b90d48eee093d0a70436f3b2cbf82dc3
      return s
    }
    // Why: de-dup only against the current entry so A -> B -> A stays a valid stack.
-@@ -182,6 +136,10 @@ export function appendHistoryEntry(
-   if (current !== undefined && getHistoryEntryKey(current) === getHistoryEntryKey(entry)) {
-     return s
-   }
-+  // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
-+  if (typeof entry === 'string' && historyEntryWorkspaceId(current) === entry) {
+-  if (isSameHistoryEntry(s.worktreeNavHistory[s.worktreeNavHistoryIndex], entry)) {
++  const current = s.worktreeNavHistory[s.worktreeNavHistoryIndex]
++  if (isSameHistoryEntry(current, entry)) {
 +    return s
 +  }
++  // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
++  if (typeof entry === 'string' && historyEntryWorkspaceId(current) === entry) {
+     return s
+   }
  
-   // Truncate forward entries so appending starts a new branch.
-   const end = s.worktreeNavHistoryIndex + 1
-@@ -200,9 +158,9 @@ export function findLastVisitedLiveWorkspaceId(
+@@ -210,19 +168,19 @@ export function findLastVisitedLiveWorkspaceId(
    catalog: WorkspaceCatalog
  ): string | null {
    for (let i = index; i >= 0; i--) {
@@ -1794,25 +1805,19 @@ index 098e078ae481656ab02045b1d506c076a27e1ff4..b90d48eee093d0a70436f3b2cbf82dc3
      }
    }
    return null
-@@ -213,7 +171,7 @@ export function findPrevLiveWorktreeHistoryIndex(
-   snap?: OwnershipSnap
- ): number | null {
-   for (let i = state.worktreeNavHistoryIndex - 1; i >= 0; i--) {
--    if (isLiveEntry(state.worktreeNavHistory[i], state, snap)) {
-+    if (isNavigableEntry(state.worktreeNavHistory[i], state, snap)) {
+ }
+ 
+-/** Nearest live entry in the `step` direction, skipping repeats of the current one left by a deleted entry between them. */
++/** Nearest entry to stop at in the `step` direction, skipping repeats of the current one left by a deleted entry between them. */
+ function findLiveHistoryIndex(state: AppState, step: -1 | 1, snap?: OwnershipSnap): number | null {
+   const { worktreeNavHistory: history, worktreeNavHistoryIndex: cursor } = state
+   for (let i = cursor + step; i >= 0 && i < history.length; i += step) {
+-    if (isLiveEntry(history[i], state, snap) && !isSameHistoryEntry(history[cursor], history[i])) {
++    if (isNavigableEntry(history[i], state, snap)) {
        return i
      }
    }
-@@ -238,7 +196,7 @@ export function findNextLiveWorktreeHistoryIndex(
-   snap?: OwnershipSnap
- ): number | null {
-   for (let i = state.worktreeNavHistoryIndex + 1; i < state.worktreeNavHistory.length; i++) {
--    if (isLiveEntry(state.worktreeNavHistory[i], state, snap)) {
-+    if (isNavigableEntry(state.worktreeNavHistory[i], state, snap)) {
-       return i
-     }
-   }
-@@ -285,10 +243,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
+@@ -282,10 +240,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
  
    recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
@@ -1842,7 +1847,7 @@ index 098e078ae481656ab02045b1d506c076a27e1ff4..b90d48eee093d0a70436f3b2cbf82dc3
  function navigateToIndex(
    get: () => AppState,
    set: (partial: Partial<AppState>) => void,
-@@ -334,10 +309,15 @@ function navigateToIndex(
+@@ -328,10 +303,15 @@ function navigateToIndex(
          )
          return
        }
@@ -1887,13 +1892,13 @@ index 1db0c62486d4810a4fe48df4c62e5bb4923728e6..f34bea7b994500d4320ce9b143e08341
      const folder = selectFolderWorkspaces(state).find(
 diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..17e3322a8f1c4b038f485b9115558ecdeb892a26
+index 0000000000000000000000000000000000000000..af20a9a345c952e4600f1039aadd069dee9ef931
 --- /dev/null
 +++ b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
 @@ -0,0 +1,223 @@
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 +import { createStore, type StoreApi } from 'zustand/vanilla'
-+import { makeWorktree } from '@/components/activity/threads/activity-thread-projection.test-fixture'
++import { makeWorktree } from '../worktrees/worktree.test-fixture'
 +import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 +import type { AppState } from '../../types'
 +import { makeStructuredChatTab } from '../tabs/tab-group.test-fixture'
@@ -1958,7 +1963,7 @@ index 0000000000000000000000000000000000000000..17e3322a8f1c4b038f485b9115558ecd
 +}
 +
 +const workspaces = (...ids: string[]): AppState['worktreesByRepo'] => ({
-+  r: ids.map((id) => makeWorktree(id, 'r', id))
++  r: ids.map((id) => makeWorktree({ id, repoId: 'r', displayName: id }))
 +})
 +
 +const show = (entry: WorkspaceScreenEntry, landed = false): void =>
@@ -2303,7 +2308,7 @@ index 8b85b8851b01ab27124b55882a8bd4f663a81c38..60cdec10712dfb2a24210b38e9e236dd
    {
      id: 'tab.newTerminal',
 diff --git a/src/shared/keybindings/definitions-core-3.ts b/src/shared/keybindings/definitions-core-3.ts
-index b57bf29accd91a4dec7eef319c7f70a95b0da525..e5a338ce0a27e312cc93de4cda752fae09727ba9 100644
+index 75e55cdfac95fadd6538c6a3e495bb78175980f1..bad08c85e57d1c20110b09290918d2dd35769937 100644
 --- a/src/shared/keybindings/definitions-core-3.ts
 +++ b/src/shared/keybindings/definitions-core-3.ts
 @@ -1,5 +1,5 @@
@@ -2313,7 +2318,7 @@ index b57bf29accd91a4dec7eef319c7f70a95b0da525..e5a338ce0a27e312cc93de4cda752fae
  
  export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
    {
-@@ -304,6 +304,6 @@ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
+@@ -305,6 +305,6 @@ export const KEYBINDING_DEFINITION_CORE_3: readonly KeybindingDefinition[] = [
      group: 'Terminal Panes',
      scope: 'terminal',
      searchKeywords: ['shortcut', 'pane', 'focus', 'next'],
@@ -2390,7 +2395,7 @@ index fb969cb49dad5469195ff53c69406c7c178454e0..e282e4f109504701d9c8060214619171
 +  win32: ['Mod+BracketRight']
 +}
 diff --git a/src/shared/keybindings/effective.ts b/src/shared/keybindings/effective.ts
-index 3fea3cce4ef8b89f7a50748c39ace69876318893..b26de1af5d25144ec13ff98981a82b4afce1b924 100644
+index 4cf0e29c70cb5f6352f65514cd9de5da78031f2a..9d1f1f9252bb2d976f1a7907132fa7762f7e0bab 100644
 --- a/src/shared/keybindings/effective.ts
 +++ b/src/shared/keybindings/effective.ts
 @@ -249,6 +249,8 @@ export function isKeybindingPotentialTerminalConflict(definition: KeybindingDefi
@@ -2466,7 +2471,7 @@ index 0000000000000000000000000000000000000000..4678a6e21fdaae203b2504bff99777f8
 +  })
 +})
 diff --git a/src/shared/keybindings/types.ts b/src/shared/keybindings/types.ts
-index e81d9039ec0b4436a5dcbe3158b5eae6d270369c..9caf7b3e36d94544d48b443f10b3c69132048195 100644
+index 70693dcc0631628d30b4bcef49623134feaa9c69..13c634ec4f5ae4ecd0624f6790b0cdf587110526 100644
 --- a/src/shared/keybindings/types.ts
 +++ b/src/shared/keybindings/types.ts
 @@ -34,6 +34,7 @@ export type KeybindingActionId =

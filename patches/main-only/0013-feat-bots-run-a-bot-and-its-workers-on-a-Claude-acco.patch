@@ -1,4 +1,4 @@
-From 9fceb1de99438b5da7578cc74dda5a27c236fd4f Mon Sep 17 00:00:00 2001
+From 7657f8f397cf0f162b61376f0a21a41d46db4bcc Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:00:57 +0000
 Subject: [PATCH] feat(bots): run a bot and its workers on a Claude account of
@@ -70,7 +70,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../structured-agent-session-create.ts        |   2 +
  .../claude-running-pane-account-move.ts       |   4 +-
  .../chat/structured-session-account-home.ts   |  15 +-
- .../chat/structured-session-create-support.ts |  17 +-
+ .../chat/structured-session-creates.ts        |   6 +-
  .../agent-session-failure-words-text.ts       |   1 +
  .../claude/claude-profile-routing.ts          |   3 +
  .../failures/agent-session-failure-copy.ts    |   2 +
@@ -84,7 +84,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/bots/bot-record-schemas.ts         |   3 +
  .../rpc-contract/bots-lifecycle-params.ts     |   2 +
  src/shared/rpc-contract/bots-params.ts        |   6 +
- 63 files changed, 950 insertions(+), 74 deletions(-)
+ 63 files changed, 948 insertions(+), 65 deletions(-)
  create mode 100644 src/main/bots/bot-claude-account.test.ts
  create mode 100644 src/main/bots/bot-claude-account.ts
  create mode 100644 src/main/claude-accounts/profiles/routing/claude-account-pins.ts
@@ -253,7 +253,7 @@ index cab262031577cf558d6ff8b7751ebdacd1afd496..624924dddae08b92a1689950f10a3085
 +    : `${updated.name} and its workers follow this computer's Claude account selection again.`
 +}
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 5d977cf2ad38d09a41001edf4ac0d0476fd1568f..c41fc6106e2a5b04d9ca7e74d786ab6478ab17e1 100644
+index f73b3aeb93a3dd6e26b214f8f20d7a05938c7752..2766d361a11217e1fc10f00ecdae5545f21b0f42 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -54,15 +54,16 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -538,13 +538,13 @@ index 0000000000000000000000000000000000000000..acf2e499473f7f2cc5682bee1197a112
 +})
 diff --git a/src/main/bots/bot-claude-account.ts b/src/main/bots/bot-claude-account.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..3326389ef8f38e03893f5b6bc2f3bb31072fac01
+index 0000000000000000000000000000000000000000..73a95ce0739189ee32bea4f7a1f57ed098385005
 --- /dev/null
 +++ b/src/main/bots/bot-claude-account.ts
 @@ -0,0 +1,209 @@
 +// Whose Claude account a chat or terminal runs on: the bot it belongs to, however deep below it.
 +import type { Bot } from '../../shared/bot-types'
-+import { botOfHomeWorkspace } from '../../shared/bots/bot-homes'
++import { botOfHomeWorkspace } from '../../shared/bots/workspaces/bot-homes'
 +import { isStructuredWorkerHandle } from '../../shared/orchestration/workers/structured-worker-handle'
 +import { physicalWorkspaceOf } from '../../shared/workspace/identity/person-workspace-key'
 +import {
@@ -558,8 +558,8 @@ index 0000000000000000000000000000000000000000..3326389ef8f38e03893f5b6bc2f3bb31
 +import { OrchestrationError } from '../runtime/orchestration/orchestration-error'
 +import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 +import { getActiveRpcAgentSessionId } from '../runtime/rpc/callers/active-call'
-+import { groupHomeMemberBot } from './bot-group-runtime-registry'
-+import { botOwnerOf, type BotWorkspacePlaceStore } from './bot-workspace-place'
++import { groupHomeMemberBot } from './groups/bot-group-runtime-registry'
++import { botOwnerOf, type BotWorkspacePlaceStore } from './workspaces/bot-workspace-place'
 +
 +const TERMINAL_REFUSAL =
 +  'This bot runs only on its own Claude account, so its Claude agents start as chats here, not in a terminal. Start it as a chat, or use another agent.'
@@ -1059,7 +1059,7 @@ index dec7fbccb5323128dc47d38b9762046e07788056..02eff933fca33a65e1118f023cb42dd1
      })
    }
 diff --git a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-index 888f6b14797d02fbd124a697f3574a1cabfe9a2a..53972334649347e5be838589a1532a214788d0d2 100644
+index 4a58f72504ed81ce44ebcc69d980d47bb7a85d8b..0a527fcc841362c60fe821102493113f3c3ff07f 100644
 --- a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 +++ b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 @@ -9,7 +9,7 @@ import {
@@ -1237,14 +1237,14 @@ index 470d8816c6d4f504fbea03459b2385c18f2eeeee..697eee0e81e1fa1d1cb9943f9bb4621f
    | 'agentCommandNotRunnable'
    | 'cliMissing'
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-index fecbe50c4cd7778e25bc43bf23897272777d3d07..31ee2ad3a6f80338916e38476f93b20bf0b30b88 100644
+index 531e8c738930887eee12b46e49c31954ab8dd74a..7efc53eb469defbacc80684825246a24f702cc53 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 @@ -1,3 +1,4 @@
 +import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
- import { isDeepStrictEqual } from 'node:util'
  import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
  import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
+ import {
 @@ -103,6 +104,7 @@ export function createAccountSwitchController(
          !verdicts.cancelling(id, cut) &&
          (acquireCommit?.provider !== record.provider || !acquireCommit.signal?.aborted) &&
@@ -1254,10 +1254,10 @@ index fecbe50c4cd7778e25bc43bf23897272777d3d07..31ee2ad3a6f80338916e38476f93b20b
          live.location.executionHostId === record.location.executionHostId &&
          live.location.workspaceId === record.location.workspaceId &&
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
-index a4dc861620cfd9f2f979c495fa82cb5fdba1ec64..1ac19954fb6ba60cb1708a8d7ea23fddf816c689 100644
+index 351f1356c0574b8ae0dd0df592dd991687dab206..cfbe048a1a9c2db8dc3ad01a3d461a234c17dc9a 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
-@@ -8,6 +8,7 @@ import {
+@@ -13,6 +13,7 @@ import {
    isUsageLimitChatOpen
  } from './structured-agent-session-usage-limit-disposition'
  import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-relaunch'
@@ -1265,7 +1265,7 @@ index a4dc861620cfd9f2f979c495fa82cb5fdba1ec64..1ac19954fb6ba60cb1708a8d7ea23fdd
  import { automaticSwitchCutIdentity } from '../../../providers/accounts/automatic-account-switch'
  import { buildOnwardSwitchCut } from '../../../providers/accounts/automatic-switch-onward-cuts'
  import type {
-@@ -37,7 +38,9 @@ export function eligibleAccountSwitchCut(
+@@ -84,7 +85,9 @@ export function eligibleAccountSwitchCut(
      !record ||
      (record.provider === 'antigravity' && cut.chain !== 0) ||
      record.location.executionHostId !== store.hostId ||
@@ -1539,7 +1539,7 @@ index ebac24ad083616f484d68044b028d593e27e1b43..592dce7eea33799a4f8cbc983b462b3e
        metadata.launchFollowsSelection?.()
      ) {
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-agent-launch.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-agent-launch.ts
-index a54d706a3657f6c90ad2d7633daae10ef9e25915..11f3b92774b9065ad482d0da470d21b71e236da5 100644
+index 1e047b257b91a30464c75b39f9eafa87643e2eea..e18908e5fdfd7811667942480669bf7aacf9c06a 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-agent-launch.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-agent-launch.ts
 @@ -3,7 +3,7 @@ import { requireLegacyAgentSessionAccountHome } from '../../../../shared/agent-s
@@ -1551,7 +1551,7 @@ index a54d706a3657f6c90ad2d7633daae10ef9e25915..11f3b92774b9065ad482d0da470d21b7
  import {
    claudeConfigDirEnvPatch,
    withoutInheritedClaudeConfigDir
-@@ -36,7 +36,7 @@ export async function chatNamingAgentTarget(
+@@ -37,7 +37,7 @@ export async function chatNamingAgentTarget(
        resolveTuiAgentLaunchEnv('claude', settings),
        process.platform
      )
@@ -1561,7 +1561,7 @@ index a54d706a3657f6c90ad2d7633daae10ef9e25915..11f3b92774b9065ad482d0da470d21b7
      return { kind: 'local', cwd, env: { CLAUDE_CONFIG_DIR: undefined, ...env, ...patch } }
    }
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-index c2c6b1d811ce6743f3e8dc9fc8810e8ff8bdcf6f..a5bd942fef1f26f84dca1d1cfdb17e73d0aefc22 100644
+index b7f300b0996ea2d90d979f6b9390b3fc457395ab..50c98313a0bcf003dcd7ecc682e9d7436237335b 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 @@ -15,6 +15,7 @@ import {
@@ -1572,7 +1572,7 @@ index c2c6b1d811ce6743f3e8dc9fc8810e8ff8bdcf6f..a5bd942fef1f26f84dca1d1cfdb17e73
  import { chatNamingAgentTarget } from './structured-chat-naming-agent-launch'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
  import type { AgentLaunchProfileSettings } from '../../../../shared/agent-launch/choices/tui-agent-launch-defaults'
-@@ -196,7 +197,8 @@ export function structuredChatNamingDeps(
+@@ -198,7 +199,8 @@ export function structuredChatNamingDeps(
              settings.params.agentId,
              // WSL sessions returned above; a host session names on the host, with the host account.
              {
@@ -1583,11 +1583,11 @@ index c2c6b1d811ce6743f3e8dc9fc8810e8ff8bdcf6f..a5bd942fef1f26f84dca1d1cfdb17e73
              }
            )
 diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
-index 73b7dbfe326e02f640517da82bb81116114832e0..5dc7e5ee69428379f9239ab694473de245185efc 100644
+index 7bd8d8c429741306a79b41010fa18e1c131f0584..9d47319815be321963e0bb6fc0f0b21c8e79beb3 100644
 --- a/src/main/runtime/orca-runtime-bot-session-host.ts
 +++ b/src/main/runtime/orca-runtime-bot-session-host.ts
 @@ -30,9 +30,17 @@ import {
- import type { BotWorkspacePlace } from '../../shared/bots/bot-spawned-agent-mute'
+ import type { BotWorkspacePlace } from '../../shared/bots/work/bot-spawned-agent-mute'
  import { listeningClients } from './orchestration/federation/client-asks/client-ask-listeners'
  import { OrcaRuntimeWithBots } from './orca-runtime-bots'
 +import { BotClaudeAccounts } from '../bots/bot-claude-account'
@@ -1632,10 +1632,10 @@ index bcc93c5b3255bae1eebb7ca783e2e93aeb5438a3..6a7a3d13df33ef831a76ffdfe3ab0e9f
    if (worktree === 'current') {
      throw new OrchestrationError(
 diff --git a/src/main/runtime/rpc/methods/bots-update.ts b/src/main/runtime/rpc/methods/bots-update.ts
-index 098dffd47e48e2583d076ebb1f6cbff83c1378ef..597f29038aa30cf9a79bbf715c920ef7f5e2a681 100644
+index c8bf4f8c39de3ad59a77f29e7c0a2c04d5fb6384..356c0fce0006b348bf95bfab7f6a39f4ca446e2c 100644
 --- a/src/main/runtime/rpc/methods/bots-update.ts
 +++ b/src/main/runtime/rpc/methods/bots-update.ts
-@@ -24,6 +24,26 @@ import { sameBotAgentSetup } from '../../../../shared/bots/bot-agent-setup'
+@@ -26,6 +26,26 @@ import { sameBotAgentSetup } from '../../../../shared/bots/settings/bot-agent-se
  import type { Bot } from '../../../../shared/bot-types'
  import { BOT_TELEGRAM_OFF } from '../../../../shared/connector-bot-telegram-contract'
  import { telegramConnectorOn } from '../../../telegram/telegram-switch'
@@ -1662,7 +1662,7 @@ index 098dffd47e48e2583d076ebb1f6cbff83c1378ef..597f29038aa30cf9a79bbf715c920ef7
  
  export async function updateBot(params: BotUpdateParams, context: RpcContext) {
    const u = params.updates
-@@ -69,6 +89,14 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+@@ -71,6 +91,14 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
        'Only the owner can change connector bindings through bots.update.'
      )
    }
@@ -1676,13 +1676,13 @@ index 098dffd47e48e2583d076ebb1f6cbff83c1378ef..597f29038aa30cf9a79bbf715c920ef7
 +  }
    const hasSetupMutation =
      u.setupEdit !== undefined || u.agent !== undefined || u.launch !== undefined
-   const preparedSetup = hasSetupMutation
+   const sw = createBotUpdateSwitchTracker(
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 43b3c3dfa4da77f52c35d02960b9af79a197218f..65cebaa7e9b8295f4b01f2ab007ff581e1e52c28 100644
+index c824062e2e667b5ba6c92f39844852e73449c98c..c2e8b7c212ee299d572e1236a5af05663114e23b 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -1,5 +1,6 @@
- import { SHARE_BY_BOT, SHARE_SCOPED } from '../../../../shared/bots/bot-share-rpc-methods'
+ import { SHARE_BY_BOT, SHARE_SCOPED } from '../../../../shared/bots/sharing/bot-share-rpc-methods'
  import type { BotRosterEntry } from '../../../../shared/bot-roster'
 +import { botClaudeAccountFields } from '../../../../shared/bots/bot-claude-account'
  import { yieldToEventLoop } from '../../../../shared/concurrency/event-loop-yield'
@@ -1856,37 +1856,12 @@ index ede337c0c006e7cb8b351a4fe274cf5c2a069210..62f41e5bcf36d93dedfa416427973919
    }
  
    /** This desktop selects the real System Default for Codex now: no managed account, and the
-diff --git a/src/main/runtime/session-tabs/chat/structured-session-create-support.ts b/src/main/runtime/session-tabs/chat/structured-session-create-support.ts
-index 425acc6c89b00b510717a86d9b540213e0bcd4af..5a5ef3ae32bb7f514c01dc8f78878230ecbd3010 100644
---- a/src/main/runtime/session-tabs/chat/structured-session-create-support.ts
-+++ b/src/main/runtime/session-tabs/chat/structured-session-create-support.ts
-@@ -21,6 +21,7 @@ import type { AgentSessionAttachParams } from '../../../native-chat/agent-sessio
- import { resolveHostStructuredAgentLaunchEnvironment } from '../../agent-session/launch/structured-agent-launch-support'
- import { structuredAgentCreateSupportAt } from '../../agent-session/launch/structured-agent-create-support-at'
- import type { StructuredAgentCreateSupportOptions } from '../../agent-session/launch/structured-agent-create-support-at'
-+import type { StructuredAgentAccountHomeRequest } from '../../agent-session/installation/structured-agent-runtime-registration-types'
- import {
-   requireRegisteredStructuredAgent,
-   structuredAgentRuntimeMetadata
-@@ -143,15 +144,7 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
-     input: StructuredAgentSessionCreateIntentInput,
-     resolveAccountHome:
-       | ((
--          context: {
--            launchEnv: NodeJS.ProcessEnv
--            location: {
--              executionHostId: string
--              wslDistro: string | null
--              workspaceId: string
--              workspaceKind: 'folder' | 'git-worktree'
--            }
--          },
-+          context: Pick<StructuredAgentAccountHomeRequest, 'launchEnv' | 'location' | 'sessionId'>,
-           permissionMode?: string
-         ) => AgentSessionAccountHome | Promise<AgentSessionAccountHome>)
-       | null
-@@ -196,7 +189,11 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
-       ? (await this.resolveRuntimeFileTarget(input.worktree)).worktree.path
+diff --git a/src/main/runtime/session-tabs/chat/structured-session-creates.ts b/src/main/runtime/session-tabs/chat/structured-session-creates.ts
+index d2cab0d27d1ce44bfa64d8981b3140facbe35b13..fb1a321c1f689b837f93f5ae3dafb8442196fb9c 100644
+--- a/src/main/runtime/session-tabs/chat/structured-session-creates.ts
++++ b/src/main/runtime/session-tabs/chat/structured-session-creates.ts
+@@ -202,7 +202,11 @@ export class StructuredSessionCreates {
+       ? (await this.host.workspaces.resolveFileTarget(input.worktree)).worktree.path
        : ''
      const permissionMode = options?.[AGENT_CHAT_PERMISSION_MODE_OPTION_ID]
 -    const selectedAccountHome = await resolveAccountHome({ launchEnv, location }, permissionMode)
@@ -2093,7 +2068,7 @@ index 0000000000000000000000000000000000000000..6bf6f9a744a9e32ecbbeb4e563687240
 +    : `removed account ${id}; its Claude chats do not start`
 +}
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 4db3b5abccff207fcbe0305520fb3cd081284df5..91fe53f28c35e305d6f2ab0b79495c72abc7e0a9 100644
+index 9aa2f188473c1e4513f08bd4a0bd98314025d07d..9550bc8bc3ddb16fb011572f5ce6fca6bbba8e31 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -188,6 +188,9 @@ export const BotSchema = lazyZodSchema(() =>
@@ -2107,10 +2082,10 @@ index 4db3b5abccff207fcbe0305520fb3cd081284df5..91fe53f28c35e305d6f2ab0b79495c72
      members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS),
      shares: BotSharesSchema.optional().catch(undefined), // Orca accounts and invites; members: Slack/GitHub/Linear-only
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
-index fa7728e1042e657321c6f4bcbec9672d8db72b28..4b11860f71a8cbe10ec5fe00a0385f92b976a97a 100644
+index 6513aa3ea146d3f138c5d79343d85de0ac015745..33e5543d9c4fbf6d26e1084bffc3284c6a7eb628 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
 +++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
-@@ -192,6 +192,8 @@ export const BotUpdate = lazyZodSchema(() =>
+@@ -198,6 +198,8 @@ export const BotUpdate = lazyZodSchema(() =>
          permissionMode: z.enum(AGENT_CHAT_PERMISSION_MODES).nullable().optional(),
          /** null clears it; a new agent without one clears it too, since it belongs to the old agent. */
          launch: BotLaunchSchema.nullable().optional(),
@@ -2120,10 +2095,10 @@ index fa7728e1042e657321c6f4bcbec9672d8db72b28..4b11860f71a8cbe10ec5fe00a0385f92
          members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS).optional(),
          /** Takes one person off Who can ask, on the host, so a concurrent edit is kept. */
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 16776267e9716be00fec268f64b1d425c9ed841d..ab52a28c5b708c0d15ea41f216de538475937d66 100644
+index c2c9b4853110effb4c9fc714d24af1d20f074b90..91c8c0fec28d7585597971004d9d4b378e40f578 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
-@@ -230,6 +230,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -233,6 +233,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    const {
      permissionMode,
      launch,
@@ -2131,7 +2106,7 @@ index 16776267e9716be00fec268f64b1d425c9ed841d..ab52a28c5b708c0d15ea41f216de5384
      projectId,
      removeMember,
      removeMembers,
-@@ -243,6 +244,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -246,6 +247,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      ...rest
    } = updates
    const next: Bot = { ...bot, ...rest }
