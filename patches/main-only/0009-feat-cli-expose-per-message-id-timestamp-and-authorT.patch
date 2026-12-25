@@ -1,0 +1,298 @@
+From 2281c9290e198c77a86a55b9b11c775a4d774fc8 Mon Sep 17 00:00:00 2001
+From: ShuYaoNing <yhdhaidong063@gmail.com>
+Date: Wed, 16 Dec 2026 09:08:31 +0800
+Subject: [PATCH] feat(cli): expose per-message id, timestamp, and authorType
+ in agent read --json
+
+Signed-off-by: ShuYaoNing <yhdhaidong063@gmail.com>
+---
+ .../history/agent-read-journal-page.ts        | 14 ++-
+ .../agent-conversation-read.ts                |  8 +-
+ .../agent-chat-entries.test.ts                | 89 +++++++++++++++++++
+ .../agent-conversations/agent-chat-entries.ts | 59 ++++++++++--
+ .../agent-conversation-contracts.ts           | 12 ++-
+ 5 files changed, 172 insertions(+), 10 deletions(-)
+ create mode 100644 src/shared/agent-conversations/agent-chat-entries.test.ts
+
+diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
+index f2e196bba1344d87cced0619494b5c551b057861..a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b 100644
+--- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
++++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
+@@ -1,5 +1,8 @@
+ import type { AgentReadEntry } from '../../../../../shared/agent-conversations/agent-conversation-contracts'
+-import { agentChatEntryOf } from '../../../../../shared/agent-conversations/agent-chat-entries'
++import {
++  agentChatEntryOf,
++  agentReadEntryMeta
++} from '../../../../../shared/agent-conversations/agent-chat-entries'
+ import {
+   AGENT_SESSION_HISTORY_MAX_LIMIT,
+   type AgentSessionLatestTurn
+@@ -138,7 +141,13 @@ function entryOf(
+ ): AgentReadEntry | null {
+   const entry: AgentReadEntry | null =
+     item.body.kind === 'status' && item.body.presentation === 'history-item-too-large'
+-      ? { kind: 'message', role: 'system', text: String(item.body.text), shortened: true }
++      ? {
++          kind: 'message',
++          role: 'system',
++          text: String(item.body.text),
++          ...agentReadEntryMeta(item, 'system'),
++          shortened: true
++        }
+       : agentChatEntryOf(item, waiting)
+   if (!entry) {
+     return null
+@@ -152,6 +161,7 @@ function entryOf(
+     kind: 'message',
+     role: 'system',
+     text: marker.kind === 'status' ? String(marker.text) : '',
++    ...agentReadEntryMeta(item, 'system'),
+     shortened: true
+   }
+ }
+diff --git a/src/main/runtime/agent-conversations/agent-conversation-read.ts b/src/main/runtime/agent-conversations/agent-conversation-read.ts
+index 4df475fa3c7cf80f64e58233bf4b77dd9771935b..c4c1d309db89bf2a2bd141bed04eeb8d5f940bf7 100644
+--- a/src/main/runtime/agent-conversations/agent-conversation-read.ts
++++ b/src/main/runtime/agent-conversations/agent-conversation-read.ts
+@@ -194,7 +194,7 @@ function transcriptTurnState(
+ 
+ /** One entry per transcript message, its tool calls folded in, so `limit` messages are at most
+  *  `limit` entries. */
+-function transcriptEntries(messages: readonly NativeChatMessage[]): AgentReadEntry[] {
++export function transcriptEntries(messages: readonly NativeChatMessage[]): AgentReadEntry[] {
+   const entries: AgentReadEntry[] = []
+   for (const message of messages) {
+     if (message.role === 'reasoning' || message.role === 'tool') {
+@@ -215,6 +215,12 @@ function transcriptEntries(messages: readonly NativeChatMessage[]): AgentReadEnt
+         kind: 'message',
+         role: message.role,
+         text,
++        ...(message.id.length > 0 ? { id: message.id } : {}),
++        ...(typeof message.timestamp === 'number' && Number.isFinite(message.timestamp)
++          ? { createdAt: message.timestamp }
++          : {}),
++        authorType:
++          message.role === 'assistant' ? 'bot' : message.role === 'system' ? 'system' : 'human',
+         ...(tools.length > 0 ? { tools } : {})
+       })
+     }
+diff --git a/src/shared/agent-conversations/agent-chat-entries.test.ts b/src/shared/agent-conversations/agent-chat-entries.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f8111d04b1bc4858d8b1b6c5ae58d7c872bd3d7
+--- /dev/null
++++ b/src/shared/agent-conversations/agent-chat-entries.test.ts
+@@ -0,0 +1,89 @@
++import { expect, it } from 'vitest'
++import { transcriptEntries } from '../../main/runtime/agent-conversations/agent-conversation-read'
++import type {
++  AgentJournalItemBody,
++  AgentJournalMessageItem,
++  AgentJournalResolution
++} from '../agent-session/journal/agent-session-journal-types'
++import type { AgentMessageSource } from '../agent-session/journal/agent-session-message-source'
++import { agentChatEntryOf } from './agent-chat-entries'
++import type { AgentReadAuthorType } from './agent-conversation-contracts'
++
++const user: AgentJournalMessageItem = {
++  kind: 'message',
++  role: 'user',
++  blocks: [{ type: 'text', text: 'You have 1 orchestration message' }]
++}
++
++function expectAuthor(body: AgentJournalItemBody, authorType: AgentReadAuthorType): void {
++  const entry = agentChatEntryOf(
++    { itemId: 'row-7', observedAt: 1700000000123, revision: 1, sequence: 7, body },
++    () => true
++  )
++  expect(entry).toMatchObject({ id: 'row-7', createdAt: 1700000000123, authorType })
++}
++
++it('uses the journal role and sender even when the same words look like a relay', () => {
++  const from: AgentMessageSource = { kind: 'agent', senders: [], orchestration: null }
++  expectAuthor(user, 'human')
++  expectAuthor({ ...user, role: 'assistant' }, 'bot')
++  expectAuthor({ ...user, role: 'system' }, 'system')
++  expectAuthor({ ...user, from }, 'relay')
++  expectAuthor({ ...user, from, origin: 'connector' }, 'relay')
++  expectAuthor({ ...user, from, origin: 'automation-run' }, 'relay')
++})
++
++it('distinguishes owner input from host-initiated messages and idle compaction', () => {
++  expectAuthor({ ...user, origin: 'card-answer' }, 'human')
++  expectAuthor({ ...user, origin: 'connector' }, 'human')
++  expectAuthor({ ...user, origin: 'automation-run' }, 'system')
++  expectAuthor({ ...user, origin: 'bot-created' }, 'system')
++  expectAuthor({ ...user, origin: 'took-over' }, 'system')
++  expectAuthor({ ...user, command: { name: 'compact' } }, 'human')
++  expectAuthor({ ...user, command: { name: 'compact', idle: true } }, 'system')
++})
++
++it('attributes clear dividers and errors to Orca and tool calls and prompts to the bot', () => {
++  const resolution: AgentJournalResolution = {
++    state: 'pending',
++    selectedOptionId: null,
++    resolvedBy: null,
++    resolvedAt: null
++  }
++  const contextClear = { operationId: 'clear', afterFence: 1, clearedAt: 100 }
++  expectAuthor({ kind: 'status', text: '/clear', contextClear }, 'system')
++  expectAuthor({ kind: 'status', text: 'Failed', tone: 'error' }, 'system')
++  expectAuthor({ kind: 'tool-call', name: 'Read', input: {}, state: 'completed' }, 'bot')
++  expectAuthor({ kind: 'approval', title: 'Allow?', detail: null, options: [], resolution }, 'bot')
++  expectAuthor({ kind: 'question', question: 'Which?', options: [], resolution }, 'bot')
++})
++
++it('omits an empty journal ID and a non-finite observation time', () => {
++  const entry = agentChatEntryOf(
++    { itemId: '', observedAt: Number.NaN, revision: 1, sequence: 1, body: user },
++    () => false
++  )
++  expect(entry).toMatchObject({ authorType: 'human' })
++  expect(entry).not.toHaveProperty('id')
++  expect(entry).not.toHaveProperty('createdAt')
++})
++
++it('keeps transcript IDs and known timestamps and attributes entries by role', () => {
++  const entries = transcriptEntries([
++    { id: 'u1', timestamp: 0, role: 'user', source: 'transcript', blocks: user.blocks },
++    {
++      id: 'a2',
++      timestamp: 1700000000456,
++      role: 'assistant',
++      source: 'transcript',
++      blocks: [{ type: 'tool-call', name: 'Read', input: {} }]
++    },
++    { id: 's3', timestamp: null, role: 'system', source: 'transcript', blocks: user.blocks }
++  ])
++  expect(entries).toMatchObject([
++    { id: 'u1', createdAt: 0, authorType: 'human' },
++    { id: 'a2', createdAt: 1700000000456, authorType: 'bot', tools: [{ name: 'Read' }] },
++    { id: 's3', authorType: 'system' }
++  ])
++  expect(entries[2]).not.toHaveProperty('createdAt')
++})
+diff --git a/src/shared/agent-conversations/agent-chat-entries.ts b/src/shared/agent-conversations/agent-chat-entries.ts
+index cb83eda1160e32bf6f992ef06b064e7e571b298b..4f1353045e399029731375bad381a3af73ba4a86 100644
+--- a/src/shared/agent-conversations/agent-chat-entries.ts
++++ b/src/shared/agent-conversations/agent-chat-entries.ts
+@@ -1,10 +1,47 @@
+-import type { AgentJournalRenderItem } from '../agent-session/journal/agent-session-journal-types'
++import type {
++  AgentJournalMessageItem,
++  AgentJournalRenderItem
++} from '../agent-session/journal/agent-session-journal-types'
+ import { isRootAgentJournalItem } from '../agent-session/journal/agent-session-journal-producer'
+ import { journalRowReplyText } from '../agent-session/view/messages/antigravity-invented-user-turn'
+ import { agentSessionPromptQuestions } from '../agent-session/requests/prompts/agent-session-question-answer'
+-import type { AgentReadEntry } from './agent-conversation-contracts'
++import type { AgentReadAuthorType, AgentReadEntry } from './agent-conversation-contracts'
+ import { isAgentSessionContextClear } from '../agent-session/conversation-context/agent-session-context-clear'
+ 
++export function agentReadAuthorTypeOfMessage(
++  message: Pick<AgentJournalMessageItem, 'role' | 'from' | 'origin' | 'command'>
++): AgentReadAuthorType {
++  if (message.role === 'assistant') {
++    return 'bot'
++  }
++  if (message.role === 'system') {
++    return 'system'
++  }
++  if (message.from?.kind === 'agent') {
++    return 'relay'
++  }
++  if (
++    message.origin === 'automation-run' ||
++    message.origin === 'bot-created' ||
++    message.origin === 'took-over' ||
++    message.command?.idle === true
++  ) {
++    return 'system'
++  }
++  return 'human'
++}
++
++export function agentReadEntryMeta(
++  item: Pick<AgentJournalRenderItem, 'itemId' | 'observedAt'>,
++  authorType: AgentReadAuthorType
++): Pick<AgentReadEntry, 'id' | 'createdAt' | 'authorType'> {
++  return {
++    ...(item.itemId.length > 0 ? { id: item.itemId } : {}),
++    ...(Number.isFinite(item.observedAt) ? { createdAt: item.observedAt } : {}),
++    authorType
++  }
++}
++
+ /** Whether a chat item can become an `orca agent read` entry by its kind alone: its own
+  *  messages, failures, tool calls, approvals and questions, and the `/clear` divider the chat
+  *  shows. Other status frames, turn markers and subagent rows never do. */
+@@ -45,21 +82,30 @@ export function agentChatEntryOf(
+       .filter((part) => part.length > 0)
+       .join('\n')
+       .trim()
+-    return text.length > 0 ? { kind: 'message', role: body.role, text } : null
++    return text.length > 0
++      ? {
++          kind: 'message',
++          role: body.role,
++          text,
++          ...agentReadEntryMeta(item, agentReadAuthorTypeOfMessage(body))
++        }
++      : null
+   }
+   if (body.kind === 'status') {
++    const meta = agentReadEntryMeta(item, 'system')
+     // The divider is Orca's own line, like the history's other host notices.
+     return isAgentSessionContextClear(body)
+-      ? { kind: 'message', role: 'system', text: String(body.text) }
+-      : { kind: 'error', text: String(body.text) }
++      ? { kind: 'message', role: 'system', text: String(body.text), ...meta }
++      : { kind: 'error', text: String(body.text), ...meta }
+   }
+   if (body.kind === 'tool-call') {
+-    return { kind: 'tool', name: body.name, state: body.state }
++    return { kind: 'tool', name: body.name, state: body.state, ...agentReadEntryMeta(item, 'bot') }
+   }
+   if (body.kind === 'approval') {
+     return {
+       kind: 'approval',
+       text: body.title,
++      ...agentReadEntryMeta(item, 'bot'),
+       pending: body.resolution.state === 'pending' && waiting(item.itemId)
+     }
+   }
+@@ -70,6 +116,7 @@ export function agentChatEntryOf(
+       text: agentSessionPromptQuestions(body)
+         .map((question) => question.question)
+         .join('\n'),
++      ...agentReadEntryMeta(item, 'bot'),
+       pending: body.resolution.state === 'pending' && waiting(item.itemId)
+     }
+   }
+diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
+index 3a519da3d6a8ac46d54bd5926cb13b468457cd53..95e29b2f5c8a4b0666d17ad995b3d01413236e66 100644
+--- a/src/shared/agent-conversations/agent-conversation-contracts.ts
++++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
+@@ -45,8 +45,18 @@ export type AgentShowResult = {
+ 
+ export type AgentReadTool = { name: string; state?: string }
+ 
++export type AgentReadAuthorType = 'human' | 'bot' | 'relay' | 'system'
++
+ /** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole. */
+-export type AgentReadEntry = AgentReadEntryBody & { shortened?: true }
++export type AgentReadEntry = AgentReadEntryBody & {
++  /** Stable native entry identifier (journal `itemId` or transcript `message.id`). */
++  id?: string
++  /** Epoch ms when Orca observed or recorded the entry; absent when unknown. */
++  createdAt?: number
++  /** Provenance derived strictly from host-written metadata, never by parsing message text. */
++  authorType?: AgentReadAuthorType
++  shortened?: true
++}
+ 
+ type AgentReadEntryBody =
+   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
+-- 
+2.43.0
+

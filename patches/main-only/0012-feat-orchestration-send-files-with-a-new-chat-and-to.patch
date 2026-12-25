@@ -1,4 +1,4 @@
-From 65bbcd05a7df7454ff3d58f4d0571d485fa440c5 Mon Sep 17 00:00:00 2001
+From 8adfe3141eed556661729e01fa00262d0d7be88b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 13:47:44 +0000
 Subject: [PATCH] feat(orchestration): send files with a new chat, and to a
@@ -25,15 +25,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/cli/specs/orchestration-send-flags.ts     |   1 +
  src/cli/specs/orchestration-send-spec.ts      |   6 +-
  src/main/bots/bot-item-comment-attachments.ts |  14 +-
- src/main/bots/bot-request-payload.ts          |  17 +
- src/main/bots/bot-request-view.ts             |  20 +-
+ src/main/bots/requests/bot-request-payload.ts |  17 +
+ src/main/bots/requests/bot-request-view.ts    |  20 +-
  .../team-share/mail-files-new-chat.test.ts    | 308 ++++++++++++++++++
  ...agent-session-attachment-store-registry.ts |  18 +-
  .../journal-writer-effects.ts                 |  11 +
  ...uctured-agent-session-attachment-wiring.ts |  21 +-
  .../peer-mail/peer-mail-delivery.ts           |  17 +-
  .../mailbox/formatting/message-formatting.ts  |   7 +-
- .../passed-on-question-reconcile.test.ts      |   3 +-
+ .../passed-on-question-reconcile.test.ts      |   6 +-
  .../federation/peer-mail-bot-delivery.ts      |   3 +-
  .../messaging/bot-chat-address.ts             |  54 ++-
  .../messaging/bot-item-mail-files.ts          |  75 ++++-
@@ -41,7 +41,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../messaging/bot-request-conversation.ts     |   2 +
  .../messaging/bot-request-record.ts           |   5 +-
  .../messaging/bot-request-send-args.ts        |  16 +-
- .../messaging/bot-request-send.ts             |  11 +-
+ .../messaging/bot-request-send.ts             |  10 +-
  .../messaging/bot-request-sender-notice.ts    |  11 +-
  .../messaging/peer-mail-files.ts              |  75 +++--
  .../messaging/peer-mail-local-caller.ts       |   7 +
@@ -57,8 +57,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../orchestration-runtime-capabilities.ts     |   5 +
  .../orchestration-peer-mail-params.ts         |  10 +-
  .../agent-session-attachment-params.ts        |   9 +-
- 38 files changed, 757 insertions(+), 113 deletions(-)
- create mode 100644 src/main/bots/bot-request-payload.ts
+ 38 files changed, 756 insertions(+), 116 deletions(-)
+ create mode 100644 src/main/bots/requests/bot-request-payload.ts
  create mode 100644 src/main/bots/team-share/mail-files-new-chat.test.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts
  create mode 100644 src/shared/orchestration/mailbox/declined-reply.ts
@@ -92,10 +92,10 @@ index bb4b8f4b190d1cf440f794652001e28ab6cdcf95..845201338db4ffd8a0133a031f879bf1
        subject: getRequiredStringFlag(flags, 'subject'),
        body,
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 652db4acbca0b352b23ebd726736dd3d8d139f49..fb095605fd3044fde128c9e2e9b3de7c3a5b570d 100644
+index f509274f080c3675312c9b52062e18f2dad5ca67..056f34120aa5453d73497645b0d6e90b48b2e097 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -5144,6 +5144,11 @@ const ORCHESTRATION_MESSAGING_AND_GATES_REFERENCE_MARKDOWN = [
+@@ -5222,6 +5222,11 @@ const ORCHESTRATION_MESSAGING_AND_GATES_REFERENCE_MARKDOWN = [
    "from another server needs no flag. See",
    "[Placement and remote execution](placement-and-remote.md).",
    "",
@@ -202,11 +202,11 @@ index 1393cd6cc9be35b750e88dbf6e3e88d0ca1c9c6c..73351b13bfbeaf69ce8bac545642ce51
    const chat = await deps.chat()
    if (!chat) {
      throw refused(botFailure('commentChatDeleted'))
-diff --git a/src/main/bots/bot-request-payload.ts b/src/main/bots/bot-request-payload.ts
+diff --git a/src/main/bots/requests/bot-request-payload.ts b/src/main/bots/requests/bot-request-payload.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..e2df294aa76fa8ffca4e8151e402069e2673aa2c
 --- /dev/null
-+++ b/src/main/bots/bot-request-payload.ts
++++ b/src/main/bots/requests/bot-request-payload.ts
 @@ -0,0 +1,17 @@
 +import { botRequestView, type BotRequestRecord } from './bot-request-view'
 +
@@ -225,10 +225,10 @@ index 0000000000000000000000000000000000000000..e2df294aa76fa8ffca4e8151e402069e
 +    ...(record.noReply ? { noReply: true } : {})
 +  })
 +}
-diff --git a/src/main/bots/bot-request-view.ts b/src/main/bots/bot-request-view.ts
-index cb9c9eef38b04663ed5460b3b76ec3833c9f726d..e3a870b37acb172755ee6917dc354e3c890334c3 100644
---- a/src/main/bots/bot-request-view.ts
-+++ b/src/main/bots/bot-request-view.ts
+diff --git a/src/main/bots/requests/bot-request-view.ts b/src/main/bots/requests/bot-request-view.ts
+index d4ea4d8912b860f5a55c0d19e74ea3f8f2545314..9785b251f55bc352d4867d63b11f894c68f53f35 100644
+--- a/src/main/bots/requests/bot-request-view.ts
++++ b/src/main/bots/requests/bot-request-view.ts
 @@ -41,6 +41,8 @@ export type BotRequestRecord = BotRequestCommandOrigin & {
    /** The asking chat has no card for it (a paired computer's `send --on` leaves none), so its
     *  sender passes the answer on. */
@@ -631,7 +631,7 @@ index 423a209efafa8dd38cde199009d3547c62668030..a4f97c4526881716f6513297450201bf
  
  /** Notify removal attempts, including failures, so drafts recheck earlier preview availability. */
 diff --git a/src/main/native-chat/agent-session-journal/journal-writer-effects.ts b/src/main/native-chat/agent-session-journal/journal-writer-effects.ts
-index 7d3c50c4570ae87f3cb7a4dfaa8c733198f42a00..f22095fe53c5d7030e539ad16edaf077a4b4316e 100644
+index a35567051e39239188e5bee97336c75159ed6823..f62341bbc1d5ee596ecda105ef25cd59cb59657e 100644
 --- a/src/main/native-chat/agent-session-journal/journal-writer-effects.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-writer-effects.ts
 @@ -64,6 +64,8 @@ export type JournalWriterEffect =
@@ -776,19 +776,22 @@ index 0314928c915a662e204ec645b9b50c7ce8c90aea..9a0fc114bfbf67de83bad28ee59bccb0
        msg.to_handle.startsWith('run:') || msg.to_handle.startsWith('dispatch:')
          ? ''
 diff --git a/src/main/runtime/orchestration/mailbox/questions/passed-on-question-reconcile.test.ts b/src/main/runtime/orchestration/mailbox/questions/passed-on-question-reconcile.test.ts
-index a824562bf6e11c00f7c9a515947cbdff5ab86e65..2bd036911f08f03e63a96d5e62632ca426e9ad19 100644
+index ea778fef45d80a61011b23dc5cef6581edbca6a3..691060061d8f6522233f9484f837ca3d4f64d851 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/passed-on-question-reconcile.test.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/passed-on-question-reconcile.test.ts
-@@ -14,7 +14,8 @@ import type { QuestionPartyReads } from './question-party-facts'
+@@ -14,10 +14,8 @@ import type { QuestionPartyReads } from './question-party-facts'
  import { botQuestionNotices } from '../../../rpc/methods/orchestration/messaging/bot-question-notices'
  import { answersRequest } from '../../../rpc/methods/orchestration/messaging/bot-request-record'
  import { botAnswerPayload } from '../../../rpc/methods/orchestration/messaging/bot-request-outcome'
--import { botRequestPayload, type BotRequestRecord } from '../../../../bots/bot-request-view'
-+import type { BotRequestRecord } from '../../../../bots/bot-request-view'
-+import { botRequestPayload } from '../../../../bots/bot-request-payload'
- import { formatMessageBanner } from '../formatting/message-formatting'
+-import {
+-  botRequestPayload,
+-  type BotRequestRecord
+-} from '../../../../bots/requests/bot-request-view'
++import type { BotRequestRecord } from '../../../../bots/requests/bot-request-view'
++import { botRequestPayload } from '../../../../bots/requests/bot-request-payload'
  
  const ASKER_SESSION = testOrcaSessionId('00000000-0000-4000-8000-000000000201')
+ const HOME_SESSION = testOrcaSessionId('00000000-0000-4000-8000-000000000202')
 diff --git a/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts b/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts
 index 9ba9c728c5dc96795d3ce6f7ea5cb3e4c7f35af0..66f750e58587b7f82383ccb03a53691491bd9ae1 100644
 --- a/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts
@@ -804,7 +807,7 @@ index 9ba9c728c5dc96795d3ce6f7ea5cb3e4c7f35af0..66f750e58587b7f82383ccb03a536914
          // Its reply and any notice go back over this conversation, linked before the bot is woken.
          onAdmitted: link
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
-index 22b6b809ea6f1312a545eeafbf2ac6148013bf77..3664cf66f59d6836eb590f1bc1721f20bb29482c 100644
+index c3abce47679d91f05bf3175b275dd0f01af51401..6840d6e34a7d870b805b1f251d48255fd294242c 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 @@ -61,25 +61,49 @@ export async function routeBotMail(
@@ -1005,10 +1008,10 @@ index c9abd1abcdc8ec90c8a298df9a13f0bb878363ee..ba1358281b557224b682d5f5fe907909
  }
  
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
-index 16b95dacd9abf09f7853ae87580781c65270cc72..7aad4a5cd7de964393aca09317b6f0964a207661 100644
+index 651be40e6e58b6d4ffee8bd8fa1d528bbd60fa5e..0ba2ee361bf07dfcb60f6fbdfded9cc847191bad 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
-@@ -171,8 +171,9 @@ export type ActingMail = {
+@@ -174,8 +174,9 @@ export type ActingMail = {
    /** The declared sender; a background-wake name here marks a job's exit wake. */
    from?: string
    /** Set when the mail came from an agent on a paired computer, or over a paired device's connection;
@@ -1021,10 +1024,10 @@ index 16b95dacd9abf09f7853ae87580781c65270cc72..7aad4a5cd7de964393aca09317b6f096
    params?: { type?: string }
    /** Whom a paired computer's sending turn acts for, beside this sender's own. */
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
-index 433d1f852f69d4e6564b387291b983f37538ee7d..afdf306dfa6eff19512b378610448653fadf4341 100644
+index fdaf137a601ac76a01126436bb5c012be9b0e2ed..e394be68e18773b53570834ce11f7f4349eb028a 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
-@@ -56,6 +56,7 @@ export async function admitInNewChat(
+@@ -59,6 +59,7 @@ export async function admitInNewChat(
    subject: string,
    teammate: { accountId: string } | undefined,
    reservation: {
@@ -1032,7 +1035,7 @@ index 433d1f852f69d4e6564b387291b983f37538ee7d..afdf306dfa6eff19512b378610448653
      admit: (address: string) => { sent: boolean; receipt: unknown }
      release: () => void
    }
-@@ -73,6 +74,7 @@ export async function admitInNewChat(
+@@ -76,6 +77,7 @@ export async function admitInNewChat(
      )
    let admitted: { sent: boolean; receipt: unknown }
    try {
@@ -1041,10 +1044,10 @@ index 433d1f852f69d4e6564b387291b983f37538ee7d..afdf306dfa6eff19512b378610448653
    } catch (error) {
      reservation.release()
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
-index 25654529f8bca571d6b0dc6c3f8c02853d2f8aeb..cae678cd597c7e40b5f0b8d89eddb288bb987558 100644
+index 3e5cdc63061c1f66d4c6230cf132e173c9db606b..f672febf8094aee941287eeed6ad120262bc0073 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
-@@ -87,14 +87,15 @@ export function botRequestSender(
+@@ -117,14 +117,15 @@ export function botRequestSender(
    }: Pick<SendBotRequestArgs, 'from' | 'pairedSender' | 'pairedDevice'>
  ): Pick<
    BotRequestRecord,
@@ -1095,20 +1098,20 @@ index a72d13e45e55f375ac42069a37fd611b969b2126..8fe1b93d88f8c093da96f2f8621a4bd0
 +  | 'homeOnceClosed'
 +>
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
-index 15ba117e1553e0bbddc5b8fc2adef66c4dab3284..0ea35e582ba03a984648094313b0d42ee289c328 100644
+index 498c44d33c00951fec6e564db12f00fad06266fe..cb49c644a9d8a748151361cd916a1c7ac2db249b 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
-@@ -11,7 +11,8 @@ import {
+@@ -11,8 +11,8 @@ import {
  } from '../../../../../bots/bot-held-chat-request'
  import { admitInNewChat, sessionAddress } from './bot-request-conversation'
  import { ownerChatCard } from './bot-request-owner-card'
--import { botRequestPayload, type BotRequestRecord } from '../../../../../bots/bot-request-view'
-+import type { BotRequestRecord } from '../../../../../bots/bot-request-view'
-+import { botRequestPayload } from '../../../../../bots/bot-request-payload'
- import { requestAskersOf } from '../../../../../bots/bot-request-askers-of'
+-import { botRequestPayload } from '../../../../../bots/requests/bot-request-view'
+ import type { BotRequestRecord } from '../../../../../bots/requests/bot-request-view'
++import { botRequestPayload } from '../../../../../bots/requests/bot-request-payload'
+ import { requestAskersOf } from '../../../../../bots/access/bot-request-askers-of'
  import type { BotRequestAdmission } from '../../../../orchestration/db/bot-requests/bot-request-store'
  import {
-@@ -43,7 +44,7 @@ import { sessionCallerOf } from '../../../../orchestration/addressing/orchestrat
+@@ -44,7 +44,7 @@ import { sessionCallerOf } from '../../../../orchestration/addressing/orchestrat
  import { handoffMailbox } from '../../../../orchestration/dock/worker-dock-delegations'
  import { statusNoteInstead } from './bot-status-note'
  import { assertOwnGroupSeat, groupRequestChat } from './bot-group-request-chat'
@@ -1117,7 +1120,7 @@ index 15ba117e1553e0bbddc5b8fc2adef66c4dab3284..0ea35e582ba03a984648094313b0d42e
  
  /** Mail that reaches a bot, by any address, is held to who the sending turn is for; null for other mail. */
  export async function sendToBot(
-@@ -59,10 +60,7 @@ export async function sendToBot(
+@@ -60,10 +60,7 @@ export async function sendToBot(
      messageId?: string
      /** The recipient isn't woken until the caller runs `nudge`: an item it names is made first. */
      holdNudge?: boolean
@@ -1129,7 +1132,7 @@ index 15ba117e1553e0bbddc5b8fc2adef66c4dab3284..0ea35e582ba03a984648094313b0d42e
  ): Promise<{ receipt: unknown; nudge: () => void } | null> {
    const { runtime } = context
    const db = runtime.getOrchestrationDb()
-@@ -295,6 +293,7 @@ async function admitBotRequestMail(
+@@ -296,6 +293,7 @@ async function admitBotRequestMail(
        return Promise.resolve(blockedReceipt(reservation).receipt)
      }
      return admitInNewChat(runtime, target, record, args.from, params.subject, teammate, {
@@ -1138,7 +1141,7 @@ index 15ba117e1553e0bbddc5b8fc2adef66c4dab3284..0ea35e582ba03a984648094313b0d42e
        release: () => db.releaseBotRequest(messageId)
      })
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice.ts
-index 4929a60732b018049a64dbc01f6e894fdd6799d6..a703ebab57efb5bb3ad72cd337294263192735da 100644
+index 62104ed8cf27e864d8da946790a0fc61eef06060..4c5ccf88fd74ba7ffa2374a31617b0a23e560d7d 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-sender-notice.ts
 @@ -83,6 +83,7 @@ export function tellSender(
@@ -1430,12 +1433,12 @@ index 6db1c93568479b7206819d4a087f372d78baf906..ee25f32f03671ed9da7f35ab038ec3b6
    const id = peerMailMessageId(args.orchestrationMutation)
    const subject = replySubject(original.subject)
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
-index 5bc3a9f0cfd19eaa4015dc85751037574f7c737e..ccc94041aef43b4844af071fb618dab8c8e61b9b 100644
+index e74ea090487d086ddfda52ef0910d3286671123f..668bc24fefa5f50a89d052ddce3ac0114314c4c5 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
 @@ -24,7 +24,8 @@ import {
    sentRequestAwaitsWord
- } from '../../../../../bots/bot-request-pending-view'
+ } from '../../../../../bots/requests/bot-request-pending-view'
  import type { SendRecipientWarning } from './recipient-routing'
 -import { uploadPeerMailFiles } from './peer-mail-files'
 +import { requirePeerMailFilesTaken, uploadPeerMailFiles } from './peer-mail-files'
@@ -1502,7 +1505,7 @@ index 7304130e0a2b5dabd848f6bd13b61fd2201088eb..1264814148fa6b5efbf643958ea6c24c
        // Supplied but empty is refused, never read as a local send.
        onClient: z.string().trim().min(1, 'Missing --on-client computer').optional(),
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts b/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
-index 9381a3e90254e03eb9f5bf80a55e987e1b83d78f..5b6a1e1ca6a0c2c1789b7d02ba5ff0583a7962d7 100644
+index 9381a3e90254e03eb9f5bf80a55e987e1b83d78f..13889a4e5914f8e8f1b97fc1f341e6a0172c2cd6 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
 +++ b/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
 @@ -25,6 +25,9 @@ import { receiveAttachmentUploadStream } from '../../../../../native-chat/agent-
@@ -1510,7 +1513,7 @@ index 9381a3e90254e03eb9f5bf80a55e987e1b83d78f..5b6a1e1ca6a0c2c1789b7d02ba5ff058
  import { ownerActor } from '../../bots-items-owner-person'
  import { resolveItem } from '../../bots-items-write-support'
 +import { botOfAddress } from '../../../../../../shared/bot-roster'
-+import { botNotFound } from '../../../../../bots/bot-request-policy'
++import { botNotFound } from '../../../../../bots/requests/bot-request-policy'
 +import { refuse } from '../../orchestration/messaging/bot-recipient'
  
  async function requireStore(
@@ -1555,10 +1558,10 @@ index 94d4b9fb089d0fdc6c77aa4b16a5bdfa97e574bf..0deb4e1ed1f239a06ee1c3ec36926494
  }
  
 diff --git a/src/shared/cli/cli-argument-boundary.ts b/src/shared/cli/cli-argument-boundary.ts
-index c3ee09991a737ca834fe92db3f7ebca5991263c7..bb52cc1540ba58c3fe7ed232171d8ecd89479650 100644
+index 67653bdddb53678eb277d0557d5630ef93616e3e..c9fa79bce0f6e15e02233d8e337656fe7d370037 100644
 --- a/src/shared/cli/cli-argument-boundary.ts
 +++ b/src/shared/cli/cli-argument-boundary.ts
-@@ -50,6 +50,7 @@ export const CLI_BOOLEAN_FLAGS = new Set([
+@@ -51,6 +51,7 @@ export const CLI_BOOLEAN_FLAGS = new Set([
    'mobile-pairing',
    'new-window',
    'no-pairing',
