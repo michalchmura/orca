@@ -1,4 +1,4 @@
-From d6ab06890d7032b068e7505089a2efd8fb333e3e Mon Sep 17 00:00:00 2001
+From 161111cd6ea298e71471f6257d9692b930cbe368 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 21:35:52 +0000
 Subject: [PATCH] feat(plugins): open a plugin panel with the keyboard in it
@@ -10,18 +10,21 @@ keys with the window.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../plugins/view/plugin-open-focus-flag.ts    | 23 +++++++
- src/cli/plugins/view/plugin-view.ts           |  3 +
- src/cli/specs/plugin-view.ts                  |  7 +-
- src/main/plugins/view/plugin-view-desktop.ts  |  5 +-
- .../plugins/view/plugin-view-panel-settle.ts  | 65 +++++++++++++++++++
- .../view/plugin-view-request-handler.ts       | 49 +++++++++++++-
+ .../plugins/view/plugin-open-focus-flag.ts    | 23 ++++++++++
+ src/cli/plugins/view/plugin-view.ts           |  3 ++
+ src/cli/specs/plugin-view.ts                  |  7 +--
+ src/main/plugins/view/plugin-view-desktop.ts  |  5 ++-
+ .../plugins/view/plugin-view-focus-ticket.ts  | 43 +++++++++++++++++++
+ .../plugins/view/plugin-view-ipc-bridge.ts    |  5 ++-
+ .../plugins/view/plugin-view-panel-settle.ts  | 38 ++++++++++++++++
+ .../view/plugin-view-request-handler.ts       | 34 +++++++++++++--
  .../view/plugin-open-focus-capability.ts      |  2 +
- .../plugins/view/plugin-view-protocol.ts      | 12 +++-
+ .../plugins/view/plugin-view-protocol.ts      | 12 +++++-
  .../protocol/protocol-version.ts              |  4 +-
- .../rpc-contract/plugins/plugins-params.ts    |  7 +-
- 10 files changed, 166 insertions(+), 11 deletions(-)
+ .../rpc-contract/plugins/plugins-params.ts    |  7 ++-
+ 12 files changed, 170 insertions(+), 13 deletions(-)
  create mode 100644 src/cli/plugins/view/plugin-open-focus-flag.ts
+ create mode 100644 src/renderer/src/components/plugins/view/plugin-view-focus-ticket.ts
  create mode 100644 src/shared/plugins/view/plugin-open-focus-capability.ts
 
 diff --git a/src/cli/plugins/view/plugin-open-focus-flag.ts b/src/cli/plugins/view/plugin-open-focus-flag.ts
@@ -135,42 +138,94 @@ index 244c86763ed91a89a9d7b5815ca2f7a7658c7d89..ac6e3ab48d61f5910730dff4f5860998
          OPEN_TIMEOUT_MS
        )
        const error = failed(reply)
-diff --git a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
-index e04ac5c3bdfb9d824dac38a62c4ec015dc813a4d..f510357b076d55d0009fbdf2075838a32ea017e9 100644
---- a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
-+++ b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
-@@ -64,6 +64,71 @@ export function measurePluginPanelSurface(
-   return width > 0 && height > 0 ? { x, y, width, height } : null
- }
- 
-+let focusTurn = 0
+diff --git a/src/renderer/src/components/plugins/view/plugin-view-focus-ticket.ts b/src/renderer/src/components/plugins/view/plugin-view-focus-ticket.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..760a0d0c47650ba2a773a1a9a0ac54197f9ebb57
+--- /dev/null
++++ b/src/renderer/src/components/plugins/view/plugin-view-focus-ticket.ts
+@@ -0,0 +1,43 @@
++import type { PluginViewRequest } from '#shared/plugins/view/plugin-view-protocol'
 +
-+/** A later open of any panel ends a focus that still waits for its guest. */
-+export function supersedePluginPanelFocus(): void {
-+  focusTurn++
-+}
++const FOCUS_TIMEOUT_MS = 5_000
++
++let focusTurn = 0
 +
 +/** One `open --focus`, from its arrival: a later open, the person's own input or the deadline ends it. */
 +export type PluginPanelFocusTicket = { current(): boolean; end(): void }
 +
-+export function takePluginPanelFocusTicket(timeoutMs = 5_000): PluginPanelFocusTicket {
++/** Taken as the request arrives, before anything loads: input from then on must win. Any other open of
++ *  a panel ends a focus that still waits; null when `request` asks for none. */
++export function takePluginPanelFocusTicket(
++  request: PluginViewRequest
++): PluginPanelFocusTicket | null {
++  if (request.kind !== 'open-panel' || (!request.focus && request.capture?.ifShown)) {
++    return null
++  }
 +  const turn = ++focusTurn
-+  const giveUpAt = performance.now() + timeoutMs
++  if (!request.focus) {
++    return null
++  }
++  const giveUpAt = performance.now() + FOCUS_TIMEOUT_MS
++  const focusedAtArrival = document.activeElement
 +  let moved = false
 +  const onInput = (): void => {
 +    moved = true
 +  }
++  // Input inside a guest never reaches this window; it only shows as that guest taking the focus.
++  const inAnotherGuest = (): boolean => {
++    const active = document.activeElement
++    return active?.tagName === 'WEBVIEW' && active !== focusedAtArrival
++  }
 +  window.addEventListener('pointerdown', onInput, true)
 +  window.addEventListener('keydown', onInput, true)
 +  return {
-+    current: () => turn === focusTurn && !moved && performance.now() < giveUpAt,
++    current: () =>
++      turn === focusTurn && !moved && !inAnotherGuest() && performance.now() < giveUpAt,
 +    end: () => {
 +      window.removeEventListener('pointerdown', onInput, true)
 +      window.removeEventListener('keydown', onInput, true)
 +    }
 +  }
 +}
-+
+diff --git a/src/renderer/src/components/plugins/view/plugin-view-ipc-bridge.ts b/src/renderer/src/components/plugins/view/plugin-view-ipc-bridge.ts
+index fb3cd265a3880e6b2094b302020fcf5261430281..d43e86e7ca67f6cbb783b33b8c8f88d7b0f5742b 100644
+--- a/src/renderer/src/components/plugins/view/plugin-view-ipc-bridge.ts
++++ b/src/renderer/src/components/plugins/view/plugin-view-ipc-bridge.ts
+@@ -1,4 +1,5 @@
+ import { errorMessage } from '../../../../../shared/errors/error-message'
++import { takePluginPanelFocusTicket } from './plugin-view-focus-ticket'
+ 
+ /** `orca plugin open` / `shot`: main asks this window to show a plugin view and answers it. */
+ export function registerPluginViewIpcBridge(unsubs: (() => void)[]): void {
+@@ -9,9 +10,11 @@ export function registerPluginViewIpcBridge(unsubs: (() => void)[]): void {
+   const answer = plugins.answerViewRequest
+   unsubs.push(
+     plugins.onViewRequest((request) => {
++      const ticket = takePluginPanelFocusTicket(request)
+       // Lazy: the handler pulls in plugin stores most sessions never need.
+       void import('@/components/plugins/view/plugin-view-request-handler')
+-        .then(({ handlePluginViewRequest }) => handlePluginViewRequest(request))
++        .then(({ handlePluginViewRequest }) => handlePluginViewRequest(request, ticket))
++        .finally(() => ticket?.end())
+         .then(answer, (error: unknown) =>
+           answer({
+             requestId: request.requestId,
+diff --git a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
+index e04ac5c3bdfb9d824dac38a62c4ec015dc813a4d..df61bd2bb8730efaae41418a94dad9fd7948c6da 100644
+--- a/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
++++ b/src/renderer/src/components/plugins/view/plugin-view-panel-settle.ts
+@@ -4,6 +4,7 @@ import {
+   subscribePluginPanelDraw,
+   type PluginPanelDrawStatus
+ } from '../../right-sidebar/plugin-panels/health/plugin-panel-draw-status'
++import type { PluginPanelFocusTicket } from './plugin-view-focus-ticket'
+ import type { PluginPanelActDriver } from '../../right-sidebar/plugin-panels/health/plugin-panel-act-driver'
+ 
+ // Why a fallback: a hidden window may not tick animation frames, and a capture must not hang.
+@@ -64,6 +65,43 @@ export function measurePluginPanelSurface(
+   return width > 0 && height > 0 ? { x, y, width, height } : null
+ }
+ 
 +function guestAttached(guest: Electron.WebviewTag): boolean {
 +  try {
 +    // Throws until the guest is attached. A focus from then on holds while its document still loads.
@@ -212,7 +267,7 @@ index e04ac5c3bdfb9d824dac38a62c4ec015dc813a4d..f510357b076d55d0009fbdf2075838a3
  export function measurePluginPanelGuest(
    tabKey: string
 diff --git a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
-index 2a2036af7d40d4dc230e18106807bad03d3319bd..4aaf5b95f18dff5c26bc18426b27ad82857f9a71 100644
+index 2a2036af7d40d4dc230e18106807bad03d3319bd..a66a889e6734abd4bde6b7e92145a5a7a1e2397c 100644
 --- a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
 +++ b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
 @@ -1,6 +1,7 @@
@@ -223,49 +278,35 @@ index 2a2036af7d40d4dc230e18106807bad03d3319bd..4aaf5b95f18dff5c26bc18426b27ad82
    PLUGIN_VIEW_NOT_SHOWN_CODE,
    type PluginViewCapture,
    type PluginViewReply,
-@@ -25,7 +26,11 @@ import {
+@@ -25,12 +26,14 @@ import {
  } from '@/store/plugins/file-editors/plugin-custom-editors'
  import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
  import {
 +  focusPluginPanelGuest,
    measurePluginPanelGuest,
-+  supersedePluginPanelFocus,
-+  takePluginPanelFocusTicket,
-+  type PluginPanelFocusTicket,
    measurePluginPanelSurface,
    nextPaintedFrames,
    waitForColorScheme,
-@@ -90,8 +95,27 @@ function showWorkspace(requestId: string, leaveSettings: boolean): Failure | nul
+   waitForPluginPanelDraw
+ } from './plugin-view-panel-settle'
++import type { PluginPanelFocusTicket } from './plugin-view-focus-ticket'
+ import { restoreActedPanel, settleAndActOnPanel } from './plugin-view-capture-acts'
+ import { pluginPanelNotShownReason } from './plugin-view-shown'
+ import { openPluginPageView } from '../rail-pages/plugin-page-view-request'
+@@ -90,8 +93,11 @@ function showWorkspace(requestId: string, leaveSettings: boolean): Failure | nul
    return null
  }
  
--async function openPanel(
--  request: Extract<PluginViewRequest, { kind: 'open-panel' }>
 +type OpenPanelRequest = Extract<PluginViewRequest, { kind: 'open-panel' }>
 +
-+async function openPanel(request: OpenPanelRequest): Promise<PluginViewReply> {
-+  // Why on arrival: a later open, or the person's own input during the catalog wait, must win.
-+  if (!request.focus) {
-+    if (!request.capture?.ifShown) {
-+      supersedePluginPanelFocus()
-+    }
-+    return showPanel(request, null)
-+  }
-+  const ticket = takePluginPanelFocusTicket()
-+  try {
-+    return await showPanel(request, ticket)
-+  } finally {
-+    ticket.end()
-+  }
-+}
-+
-+async function showPanel(
+ async function openPanel(
+-  request: Extract<PluginViewRequest, { kind: 'open-panel' }>
 +  request: OpenPanelRequest,
 +  ticket: PluginPanelFocusTicket | null
  ): Promise<PluginViewReply> {
    const { requestId, pluginKey, panelId, capture } = request
    // Why fetch first: a folder `dev load` just added is not in this window's list yet.
-@@ -108,7 +132,9 @@ async function openPanel(
+@@ -108,7 +114,9 @@ async function openPanel(
    }
    const page = openPluginPageView(request, tabKey, capturePanel)
    if (page) {
@@ -276,7 +317,7 @@ index 2a2036af7d40d4dc230e18106807bad03d3319bd..4aaf5b95f18dff5c26bc18426b27ad82
    }
    if (capture?.ifShown) {
      // Never open or switch: the person may have moved on to another tab.
-@@ -124,12 +150,29 @@ async function openPanel(
+@@ -124,12 +132,29 @@ async function openPanel(
    const state = useAppStore.getState()
    state.setRightSidebarTab(tabKey)
    state.setRightSidebarOpen(true)
@@ -306,6 +347,22 @@ index 2a2036af7d40d4dc230e18106807bad03d3319bd..4aaf5b95f18dff5c26bc18426b27ad82
  async function capturePanel(
    requestId: string,
    tabKey: string,
+@@ -238,12 +263,13 @@ async function openEditor(
+ }
+ 
+ export async function handlePluginViewRequest(
+-  request: PluginViewRequest
++  request: PluginViewRequest,
++  ticket: PluginPanelFocusTicket | null
+ ): Promise<PluginViewReply> {
+   try {
+     switch (request.kind) {
+       case 'open-panel':
+-        return await openPanel(request)
++        return await openPanel(request, ticket)
+       case 'open-editor':
+         return await openEditor(request)
+       case 'replay-panel':
 diff --git a/src/shared/plugins/view/plugin-open-focus-capability.ts b/src/shared/plugins/view/plugin-open-focus-capability.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..e40a5a15c0754355cfba6102cb5f6ffac92d0f24
