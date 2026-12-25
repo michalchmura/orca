@@ -14,7 +14,7 @@ Upstream states are as of 2026-12-20.
 | Plugins run on a headless `orca serve`: their workers, hooks, events and the `orca plugin` commands work there without the desktop app. | Server | [0001](patches/0001-feat-orcad-host-plugins-on-headless-orca-serve.patch) | [`05aa634`](https://github.com/michalchmura/orca/commit/05aa634536fc40a5b16551e63793e359e301a8e3) | PR [#54680](https://github.com/stablyai/orca/pull/54680), open (this is a port of it) |
 | When a plugin hook set to deny on error fails, the refusal you see is one short line instead of a stack trace with the host's file paths. | Both | [0002](patches/0002-fix-plugins-keep-a-fail-closed-hook-s-reason-short-a.patch) | [`05aa634`](https://github.com/michalchmura/orca/commit/05aa634536fc40a5b16551e63793e359e301a8e3) | None |
 | `orca plugin open` on a server prints a single-use link that opens the plugin's panel in a browser tab on your paired desktop ([details](#server-plugin-panels-on-the-desktop)). | Server | [0003](patches/0003-feat-orcad-open-a-server-plugin-s-panel-in-a-paired-.patch) | [#8](https://github.com/michalchmura/orca/pull/8) | Issues [#52269](https://github.com/stablyai/orca/issues/52269) and [#30852](https://github.com/stablyai/orca/issues/30852), both open |
-| You can answer a bot's Needs you ask with buttons in its chat row, when it has one decision and a single pick. | Mac app | [0004](patches/0004-feat-bots-answer-a-Needs-you-ask-from-its-chat-row.patch) | [#10](https://github.com/michalchmura/orca/pull/10) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open; PR [#74338](https://github.com/stablyai/orca/pull/74338), open |
+| You can answer a bot's Needs you ask with buttons in its chat row, when it has one decision and a single pick. | Mac app | [0004](patches/0004-feat-bots-answer-a-Needs-you-ask-from-its-chat-row.patch) | [#10](https://github.com/michalchmura/orca/pull/10) | Issues [#70416](https://github.com/stablyai/orca/issues/70416) and [#82756](https://github.com/stablyai/orca/issues/82756), open; PR [#74338](https://github.com/stablyai/orca/pull/74338), open |
 | `orca bot avatar --bot <id> --environment <server> --json` prints a bot's avatar: its kind, reference, revision and uploaded image. It only reads, and works with paired servers that run official Orca. It checks the image against its reference, and fails with `bot_avatar_unavailable` when the server cannot read an uploaded picture. | Both | [0005](patches/0005-feat-cli-read-a-bot-s-avatar-with-orca-bot-avatar.patch) | [#20](https://github.com/michalchmura/orca/pull/20) | Issue [#53278](https://github.com/stablyai/orca/issues/53278), open; PR [#75000](https://github.com/stablyai/orca/pull/75000), open |
 | While a workspace or bot of a paired server has the focus, a plugin's sidebar panel shows that server's own copy of the plugin, in Orca's window. Its file editors open in the main area. Plugins opt in; `michalchmura.ensemble` does ([details](#server-plugin-panels-in-the-window)). | Both | [0006](patches/0006-feat-plugins-show-a-paired-server-s-plugin-panel-in-.patch) | [#23](https://github.com/michalchmura/orca/pull/23) | Issue [#52269](https://github.com/stablyai/orca/issues/52269), open |
 | The Needs you row takes your own answer next to the options: typed text, plus images by paste, drop or the file picker. They go to the bot's server as files it can open. Questions without options get the same field. The draft stays with its question, also after a failed send or a restart. | Mac app | [0007](patches/0007-feat-bots-take-typed-text-and-images-as-a-Needs-you-.patch) | [#25](https://github.com/michalchmura/orca/pull/25) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open |
@@ -1118,6 +1118,20 @@ authorship stays on the ported commit.
 
 A PR that adds, changes or drops a patch also updates the table in
 [Changes on top of upstream](#changes-on-top-of-upstream).
+
+## Naming upstream issues
+
+GitHub closes an issue when a commit or PR text puts one of its closing words in front of it, and that
+works across repositories: a text here closed upstream issue
+[75419](https://github.com/stablyai/orca/issues/75419) by accident. So in every PR title, PR text and
+commit message of this fork, patches included:
+
+- never write "fix", "close" or "resolve", in any form, in front of an upstream issue. That goes for
+  `stablyai/orca#1`, `#1` and the full link. A PR's text becomes the commit message when it is squashed.
+- write "upstream issue" and the link instead.
+
+Issues of this fork may still be closed that way (`Closes #88`). PRs to stablyai/orca are different: they
+need "Fixes #" with an open upstream issue in their description.
 
 ## Pick up a release
 

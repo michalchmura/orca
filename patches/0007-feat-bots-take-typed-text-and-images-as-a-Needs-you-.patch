@@ -1,4 +1,4 @@
-From abc4537f9bd0f39c22c1200a69f7d7e25545b59f Mon Sep 17 00:00:00 2001
+From f149ca7d2bb5dacf26615106939c43ec81570d22 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:24:20 +0000
 Subject: [PATCH] feat(bots): take typed text and images as a Needs you answer
@@ -17,19 +17,19 @@ Refs #70416
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../bots/items/BotItemCommentBox.tsx          |  28 ++--
- .../bots/items/bot-item-comment-draft.ts      |  46 +++++++
+ .../bots/items/BotItemCommentBox.tsx          |  28 ++-
+ .../bots/items/bot-item-comment-draft.ts      |  46 +++++
  .../components/bots/items/bot-item-gutter.ts  |   3 +
- .../items/use-bot-item-pending-comments.ts    |  17 ++-
- .../bot-items/NativeChatBotAskAnswer.tsx      |  94 ++++++++-----
- .../bot-items/NativeChatBotAskBox.tsx         | 130 ++++++++++++++++++
- .../NativeChatBotNeedsYouCard.fixture.tsx     |  31 ++++-
- .../bot-items/NativeChatBotNeedsYouCard.tsx   |  74 ++++++++--
- .../bot-items/bot-item-inline-ask.ts          |  35 ++++-
+ .../items/use-bot-item-pending-comments.ts    |  19 +-
+ .../bot-items/NativeChatBotAskAnswer.tsx      | 178 +++++++++++-------
+ .../bot-items/NativeChatBotAskBox.tsx         | 138 ++++++++++++++
+ .../NativeChatBotNeedsYouCard.fixture.tsx     |  30 ++-
+ .../bot-items/NativeChatBotNeedsYouCard.tsx   |  57 +++++-
+ .../bot-items/bot-item-inline-ask.ts          |  35 +++-
  .../bot-items/bot-item-live-cache.ts          |   7 +-
- .../bot-items/bot-item-live-read.ts           |  17 ++-
+ .../bot-items/bot-item-live-read.ts           |  17 +-
  .../native-chat-row-height-estimate.ts        |   4 +-
- 12 files changed, 407 insertions(+), 79 deletions(-)
+ 12 files changed, 456 insertions(+), 106 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
 
 diff --git a/src/renderer/src/components/bots/items/BotItemCommentBox.tsx b/src/renderer/src/components/bots/items/BotItemCommentBox.tsx
@@ -204,7 +204,7 @@ index e5466e74dbeec4f12edbf99a47acabf8bc5dc6ac..5fb80302204054f5cd39b516125dafcc
  export const BOT_ITEM_BOX_PLAIN_PADDING =
    'px-[13px] pb-[13px] @max-[288px]/item-pane:px-[9px] @max-[288px]/item-pane:pb-[9px]'
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
-index d1b90ec9bcbee290e4563d8a0780cbe87fad5c14..d87e88060baf79fb28e2b1cf00b2dd8c88126f3a 100644
+index 42324de9a95ccff7e1ba3840e9603bd63c250b3b..ac463a1adb4684635bb8b6266b2749c2aa250508 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
 +++ b/src/renderer/src/components/bots/items/use-bot-item-pending-comments.ts
 @@ -24,7 +24,12 @@ import { useTranslate } from '@/i18n/use-translate'
@@ -246,7 +246,7 @@ index d1b90ec9bcbee290e4563d8a0780cbe87fad5c14..d87e88060baf79fb28e2b1cf00b2dd8c
        const held = intent
          ? readNativeChatDraftCache(botItemHeldAnswersScope(bot, uid, intent.askId))
          : ''
-@@ -177,6 +187,7 @@ export function useBotItemPendingComments(
+@@ -177,11 +187,12 @@ export function useBotItemPendingComments(
      // Its answers leave the ask's held picks, skipped lines and drafts: the host has them.
      delivered: (entry) => {
        const { intent, skipped } = entry
@@ -254,15 +254,22 @@ index d1b90ec9bcbee290e4563d8a0780cbe87fad5c14..d87e88060baf79fb28e2b1cf00b2dd8c
        if (!intent) {
          return
        }
+       // Rows of an ask with several questions name no single answer.
+-      if (!entry.mayHaveArrived && intent.shape.decisions.length === 1) {
++      if (!entry.mayHaveArrived && intent.shape.decisions.length <= 1) {
+         rememberTakenAnswer(bot, uid, intent.askId, botItemPendingCommentText(entry))
+       }
+       if (intent.shape.decisions.length > 1) {
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
-index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd90c5f25d4 100644
+index f127ed3896ba4724bec5b7bc8c13be330fc70d87..b2791683e6f69e6897c2cf795e40e68cbcc47a1e 100644
 --- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
-@@ -1,9 +1,14 @@
+@@ -1,17 +1,26 @@
 -// A waiting ask answered from its chat row: its context and one button per option. Presses go through
 +// A waiting ask answered from its chat row: its context, one button per option and a box for the owner's
 +// own words and images. Answers go through
  // the item's own pending comments, so the sidebar and every row of the ask share one send.
+ import { useLayoutEffect, useRef, type ReactNode } from 'react'
  import { CircleAlert, Star } from 'lucide-react'
  import type { BotRef } from '@/lib/bot-hosts'
  import { Button } from '@/components/ui/button'
@@ -273,25 +280,29 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
 +} from '@/components/bots/items/bot-item-comment-draft'
  import { BotItemClampedText } from '@/components/bots/items/BotItemClampedText'
  import { useBotItemPendingComments } from '@/components/bots/items/use-bot-item-pending-comments'
+-import { botItemQuickReplyText, type BotItemQuickReply } from '#shared/bots/bot-item-ask'
++import {
++  botItemQuickReplyText,
++  type BotItemQuickReply
++} from '../../../../../shared/bots/bot-item-ask'
  import {
-@@ -14,6 +19,7 @@ import {
    canRetryBotItemPendingComment,
    type BotItemPendingComment
  } from '../../../../../shared/bots/bot-item-pending-comments'
 +import { NativeChatPaneFileDropSurface } from '../attachments/intake/NativeChatPaneFileDropSurface'
  import type { BotItemInlineAsk } from './bot-item-inline-ask'
- import { useBotAskTakenAnswer, useIsBotItemLiveReadFresh } from './bot-item-live-read'
- 
-@@ -21,6 +27,8 @@ export type BotAskSend = {
+ import { rereadLiveItem } from './bot-item-live-cache'
+ import { useHasBotItemLiveReadFailed, useIsBotItemLiveReadFresh } from './bot-item-live-read'
+@@ -20,6 +29,8 @@ type BotAskSend = {
    entry: BotItemPendingComment | null
    /** The shown ask may have been replaced: no answer until the item is read again. */
    held: boolean
 +  /** `entry` is the box's draft, which a failed send leaves there. */
 +  own: boolean
-   /** The answer the host took, shown until the live read says so too. */
-   answered: string | null
-   pick: (reply: BotItemQuickReply) => void
-@@ -32,20 +40,27 @@ export function useBotAskSend(
+   /** Held because that read failed. */
+   unread: boolean
+   readAgain: () => void
+@@ -32,21 +43,28 @@ function useBotAskSend(
    bot: BotRef,
    uid: string,
    ask: BotItemInlineAsk,
@@ -309,7 +320,8 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
      entry,
      held,
 +    own,
-     answered: useBotAskTakenAnswer(bot, uid, ask.askId),
+     unread: useHasBotItemLiveReadFailed(bot, uid) && held,
+     readAgain: () => rereadLiveItem(bot, uid),
      pick: (reply) => {
 -      if (entry || held) {
 +      if (held || (entry && !(entry.failed && own))) {
@@ -322,34 +334,63 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
        const text = botItemQuickReplyText(ask.shape, ask.shape.decisions[0]!, reply)
        pending.send(text, [], lastEventId, ask.askId, undefined, undefined, undefined, {
          askId: ask.askId,
-@@ -60,16 +75,20 @@ export function useBotAskSend(
+@@ -59,14 +77,21 @@ function useBotAskSend(
+   }
+ }
  
- export function NativeChatBotAskAnswer({
++/** The button of the row `inside` is in, which stays through every state. */
++export function askRowButton(inside: Element | null): HTMLElement | null {
++  return (
++    inside
++      ?.closest('[data-bot-needs-you-row]')
++      ?.querySelector<HTMLElement>('button[data-bot-needs-you]') ?? null
++  )
++}
++
+ /** Hands the keyboard to the row's own button when the control it is on goes away. */
+ function useFocusHandoff() {
+   const ref = useRef<HTMLDivElement>(null)
+   useLayoutEffect(() => {
+     const controls = ref.current
+-    const line = controls
+-      ?.closest('[data-bot-needs-you-row]')
+-      ?.querySelector<HTMLElement>('button[data-bot-needs-you]')
++    const line = askRowButton(controls)
+     return () => {
+       if (controls?.contains(document.activeElement)) {
+         line?.focus({ preventScroll: true })
+@@ -101,78 +126,95 @@ export function NativeChatBotAskAnswer({
+   bot,
+   uid,
    ask,
--  send
-+  send,
+-  lastEventId
++  lastEventId,
++  draftScope,
 +  box
  }: {
+   bot: BotRef
+   uid: string
    ask: BotItemInlineAsk
-   send: BotAskSend
+   lastEventId: string | null
++  draftScope: string
 +  /** The field for an answer of the owner's own. */
-+  box: React.ReactNode
++  box: ReactNode
  }): React.JSX.Element {
    const t = useTranslate()
+-  const send = useBotAskSend(bot, uid, ask, lastEventId)
 -  const { entry } = send
++  const send = useBotAskSend(bot, uid, ask, lastEventId, draftScope)
 +  const { entry, own } = send
    const suggested = t('bots.items.ask.suggested', 'Suggested')
    return (
--    <div className="flex flex-col gap-1.5 ps-6">
-+    // Files dropped on the row are this answer's, not the chat composer's.
-+    <NativeChatPaneFileDropSurface className="relative flex flex-col gap-1.5 ps-6">
-       {ask.context ? (
-         <BotItemClampedText
-           text={ask.context}
-@@ -77,29 +96,36 @@ export function NativeChatBotAskAnswer({
-           className="text-sm text-chat-foreground"
-         />
-       ) : null}
+-    <div ref={useFocusHandoff()} className="flex flex-col gap-1.5 ps-6">
+-      {ask.context ? (
+-        <BotItemClampedText
+-          text={ask.context}
+-          clampClassName="max-h-15"
+-          className="text-sm text-chat-foreground"
+-        />
+-      ) : null}
 -      <div role="group" aria-label={ask.question} className="flex flex-wrap gap-1.5">
 -        {ask.replies.map((reply) => (
 -          <Button
@@ -357,85 +398,132 @@ index 96ecab2fa83ec6b34bda088756bf5beb051520ff..53164c7ac624a9c5923d860bc9e5bdd9
 -            type="button"
 -            variant="outline"
 -            size="xs"
--            disabled={entry !== null || send.held}
--            className="h-auto min-h-6 max-w-full shrink whitespace-normal text-start"
+-            // Not `disabled`, which would drop the keyboard from the option just pressed.
+-            aria-disabled={entry !== null || send.held}
+-            className="h-auto min-h-6 max-w-full shrink whitespace-normal text-start aria-disabled:pointer-events-none"
 -            onClick={() => send.pick(reply)}
 -          >
 -            <span className="min-w-0 py-1 [overflow-wrap:anywhere]">
 -              <span className="block">{reply.label}</span>
 -              {reply.detail ? (
 -                <span className="block font-normal text-muted-foreground">{reply.detail}</span>
-+      {ask.replies.length > 0 ? (
-+        <div role="group" aria-label={ask.question} className="flex flex-wrap gap-1.5">
-+          {ask.replies.map((reply) => (
-+            <Button
-+              key={reply.label}
-+              type="button"
-+              variant="outline"
-+              size="xs"
-+              disabled={send.held || (entry !== null && !(entry.failed && own))}
-+              className="h-auto min-h-6 max-w-full shrink whitespace-normal text-start"
-+              onClick={() => send.pick(reply)}
-+            >
-+              <span className="min-w-0 py-1 [overflow-wrap:anywhere]">
-+                <span className="block">{reply.label}</span>
-+                {reply.detail ? (
-+                  <span className="block font-normal text-muted-foreground">{reply.detail}</span>
-+                ) : null}
-+              </span>
-+              {reply.recommended ? (
-+                <Star
-+                  role="img"
-+                  aria-label={suggested}
-+                  className="fill-current text-theme-accent"
-+                />
-               ) : null}
+-              ) : null}
 -            </span>
 -            {reply.recommended ? (
 -              <Star role="img" aria-label={suggested} className="fill-current text-theme-accent" />
--            ) : null}
++    <div ref={useFocusHandoff()}>
++      {/* Files dropped on the row are this answer's, not the chat composer's. */}
++      <NativeChatPaneFileDropSurface className="relative flex flex-col gap-1.5 ps-6">
++        {ask.context ? (
++          <BotItemClampedText
++            text={ask.context}
++            clampClassName="max-h-15"
++            className="text-sm text-chat-foreground"
++          />
++        ) : null}
++        {ask.replies.length > 0 ? (
++          <div role="group" aria-label={ask.question} className="flex flex-wrap gap-1.5">
++            {ask.replies.map((reply) => (
++              <Button
++                key={reply.label}
++                type="button"
++                variant="outline"
++                size="xs"
++                // Not `disabled`, which would drop the keyboard from the option just pressed.
++                aria-disabled={send.held || (entry !== null && !(entry.failed && own))}
++                className="h-auto min-h-6 max-w-full shrink whitespace-normal text-start aria-disabled:pointer-events-none"
++                onClick={() => send.pick(reply)}
++              >
++                <span className="min-w-0 py-1 [overflow-wrap:anywhere]">
++                  <span className="block">{reply.label}</span>
++                  {reply.detail ? (
++                    <span className="block font-normal text-muted-foreground">{reply.detail}</span>
++                  ) : null}
++                </span>
++                {reply.recommended ? (
++                  <Star
++                    role="img"
++                    aria-label={suggested}
++                    className="fill-current text-theme-accent"
++                  />
++                ) : null}
++              </Button>
++            ))}
++          </div>
++        ) : null}
++        {box}
++        {entry?.failed ? (
++          <AskProblem key="not-sent" message={t('bots.items.activity.notSent', 'Not sent.')}>
++            {canRetryBotItemPendingComment(entry) ? (
++              <Button type="button" variant="outline" size="xs" onClick={send.retry}>
++                {t('bots.items.activity.retry', 'Retry')}
++              </Button>
+             ) : null}
 -          </Button>
 -        ))}
 -      </div>
-+            </Button>
-+          ))}
-+        </div>
-+      ) : null}
-+      {box}
-       {entry?.failed ? (
-         <div className="flex flex-wrap items-center gap-1.5 text-xs text-chat-foreground-faint">
-           <span role="alert" className="flex items-center gap-1.5">
-@@ -111,15 +137,17 @@ export function NativeChatBotAskAnswer({
+-      {entry?.failed ? (
+-        <AskProblem key="not-sent" message={t('bots.items.activity.notSent', 'Not sent.')}>
+-          {canRetryBotItemPendingComment(entry) ? (
+-            <Button type="button" variant="outline" size="xs" onClick={send.retry}>
++            {own ? null : (
++              <Button type="button" variant="ghost-muted" size="xs" onClick={send.discard}>
++                {t('bots.items.activity.discard', 'Discard')}
++              </Button>
++            )}
++          </AskProblem>
++        ) : entry ? (
++          <p role="status" className="text-xs text-chat-foreground-faint">
++            {t('bots.items.ask.sending', 'Sending…')}
++          </p>
++        ) : send.unread ? (
++          <AskProblem
++            key="unread"
++            message={t(
++              'components.native-chat.needsYou.unread',
++              'Could not check if this question still waits.'
++            )}
++          >
++            <Button type="button" variant="outline" size="xs" onClick={send.readAgain}>
                {t('bots.items.activity.retry', 'Retry')}
              </Button>
-           ) : null}
+-          ) : null}
 -          <Button type="button" variant="ghost-muted" size="xs" onClick={send.discard}>
 -            {t('bots.items.activity.discard', 'Discard')}
 -          </Button>
-+          {own ? null : (
-+            <Button type="button" variant="ghost-muted" size="xs" onClick={send.discard}>
-+              {t('bots.items.activity.discard', 'Discard')}
-+            </Button>
-+          )}
-         </div>
-       ) : entry ? (
-         <p role="status" className="text-xs text-chat-foreground-faint">
-           {t('bots.items.ask.sending', 'Sending…')}
-         </p>
-       ) : null}
--    </div>
-+    </NativeChatPaneFileDropSurface>
+-        </AskProblem>
+-      ) : entry ? (
+-        <p role="status" className="text-xs text-chat-foreground-faint">
+-          {t('bots.items.ask.sending', 'Sending…')}
+-        </p>
+-      ) : send.unread ? (
+-        <AskProblem
+-          key="unread"
+-          message={t(
+-            'components.native-chat.needsYou.unread',
+-            'Could not check if this question still waits.'
+-          )}
+-        >
+-          <Button type="button" variant="outline" size="xs" onClick={send.readAgain}>
+-            {t('bots.items.activity.retry', 'Retry')}
+-          </Button>
+-        </AskProblem>
+-      ) : null}
++          </AskProblem>
++        ) : null}
++      </NativeChatPaneFileDropSurface>
+     </div>
    )
  }
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..30aaf31a980f539cd84a3b827239259f4813cb98
+index 0000000000000000000000000000000000000000..86532d1c2b1d7e89b1d54c7c25e4fa50930dfe2b
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotAskBox.tsx
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,138 @@
 +// The owner's own answer to an ask, typed on its chat row: the item's comment box, with its editor,
 +// attachments and uploads, over a draft that belongs to this ask alone.
-+import { useMemo } from 'react'
++import { useLayoutEffect, useMemo, useRef } from 'react'
 +import { Button } from '@/components/ui/button'
 +import { useTranslate } from '@/i18n/use-translate'
 +import { cn } from '@/lib/class-names'
@@ -456,6 +544,7 @@ index 0000000000000000000000000000000000000000..30aaf31a980f539cd84a3b827239259f
 +import { canRetryBotItemPendingComment } from '../../../../../shared/bots/bot-item-pending-comments'
 +import type { BotItem } from '../../../../../shared/bots/bot-items'
 +import type { BotItemInlineAsk } from './bot-item-inline-ask'
++import { askRowButton } from './NativeChatBotAskAnswer'
 +import { useIsBotItemLiveReadFresh } from './bot-item-live-read'
 +
 +export function NativeChatBotAskBox({
@@ -494,6 +583,13 @@ index 0000000000000000000000000000000000000000..30aaf31a980f539cd84a3b827239259f
 +  const entry = (ask && pending.shown.find((sent) => sent.origin === ask.askId)) ?? null
 +  const sending = entry !== null && !entry.failed
 +  const held = !useIsBotItemLiveReadFresh(bot, item.uid)
++  const field = useRef<HTMLDivElement>(null)
++  useLayoutEffect(() => {
++    // `inert` drops the keyboard from the box.
++    if (sending && field.current?.contains(document.activeElement)) {
++      askRowButton(field.current)?.focus({ preventScroll: true })
++    }
++  }, [sending])
 +  const onSend: Parameters<typeof BotItemCommentBox>[0]['onSend'] = (text, paths, _, skills) => {
 +    const over = botItemLoneCommentOverLimit(text, paths, skills)
 +    if (over || !ask || held) {
@@ -539,7 +635,7 @@ index 0000000000000000000000000000000000000000..30aaf31a980f539cd84a3b827239259f
 +          </Button>
 +        </div>
 +      )}
-+      <div inert={sending} className={cn(sending && 'opacity-60')}>
++      <div ref={field} inert={sending} className={cn(sending && 'opacity-60')}>
 +        {/* A chat pane shares one editor; this box needs its own, or it takes the composer's. */}
 +        <NativeChatComposerEditorOwner>
 +          <BotItemCommentBox
@@ -564,10 +660,10 @@ index 0000000000000000000000000000000000000000..30aaf31a980f539cd84a3b827239259f
 +  )
 +}
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
-index afb9974891854471ecf05d5dcc3cd0276b3514c8..c5e3ebb3d5c388c0677404a3ae7618d989161a12 100644
+index 72f5f5b32565bbe6ebff21d441e2fc10694027e8..909f383bd6d5e841bb7d99285c2e4df6462ce1c1 100644
 --- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
-@@ -10,6 +10,8 @@ import {
+@@ -11,6 +11,8 @@ import {
    nativeChatAppearanceStyle
  } from '../appearance/native-chat-appearance-style'
  import { NativeChatVisualOwnerContext } from '../media/visuals/native-chat-visual-owner'
@@ -576,14 +672,15 @@ index afb9974891854471ecf05d5dcc3cd0276b3514c8..c5e3ebb3d5c388c0677404a3ae7618d9
  import { NativeChatBotNeedsYouCards } from './NativeChatBotNeedsYouCard'
  
  const owner = {
-@@ -18,27 +20,33 @@ const owner = {
-   worktreeId: folderWorkspaceKey(fixtureCos.folderWorkspaceId)
+@@ -22,6 +24,7 @@ const owner = {
+ type Host = {
+   reply?: 'holds' | 'refuses' | 'fails'
+   waitingAsk?: string
++  draft?: string
+   /** Reads after the first fail, as when the host goes away, or show the answer. */
+   rereads?: 'fail' | 'answered'
  }
- 
--type Host = { reply?: 'holds' | 'refuses' | 'fails'; waitingAsk?: string }
-+type Host = { reply?: 'holds' | 'refuses' | 'fails'; waitingAsk?: string; draft?: string }
- 
- // Live reads are kept for the session, so each fixture asks about its own item.
+@@ -30,24 +33,30 @@ type Host = {
  let asked = 0
  
  /** One asked item on a host that answers its reads and takes, holds or refuses its answer. */
@@ -592,6 +689,10 @@ index afb9974891854471ecf05d5dcc3cd0276b3514c8..c5e3ebb3d5c388c0677404a3ae7618d9
 +function askFixture(ask: BotItemAsk | string, host: Host = {}, press?: string) {
 +  const prose = typeof ask === 'string'
 +  const text = prose ? ask : botItemAskText(ask)
+   // As the host's note carries it: the prompts, without the context.
+-  const question = ask.questions.map(({ prompt }) => prompt).join('\n')
++  const question = prose ? ask : ask.questions.map(({ prompt }) => prompt).join('\n')
+   let reads = 0
    asked += 1
    const item = makeTestBotItem(asked, {
      owner: { botId: fixtureCos.id, name: fixtureCos.name },
@@ -601,7 +702,7 @@ index afb9974891854471ecf05d5dcc3cd0276b3514c8..c5e3ebb3d5c388c0677404a3ae7618d9
 +    question: botItemQuestionView('e4', prose ? { text } : { text, ask }),
      waitingAsk: host.waitingAsk ?? 'e4'
    })
-+  const row = { uid: item.uid, question: text, ...(prose ? {} : { questionId: 'e4' }) }
++  const row = { uid: item.uid, question, ...(prose ? {} : { questionId: 'e4' }) }
    return defineFixture({
      width: 520,
      store: { workspaceSessionReady: true },
@@ -614,18 +715,16 @@ index afb9974891854471ecf05d5dcc3cd0276b3514c8..c5e3ebb3d5c388c0677404a3ae7618d9
        const { runtime } = window.api
        const { call } = runtime
        Reflect.set(runtime, 'call', async (request: Parameters<typeof call>[0]) => {
-@@ -70,9 +78,7 @@ function askFixture(ask: BotItemAsk, host: Host = {}, press?: string) {
+@@ -87,7 +96,7 @@ function askFixture(ask: BotItemAsk, host: Host = {}, press?: string) {
              theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light'
            })}
          >
--          <NativeChatBotNeedsYouCards
--            items={[{ uid: item.uid, questionId: 'e4', question: text }]}
--          />
+-          <NativeChatBotNeedsYouCards items={[{ uid: item.uid, questionId: 'e4', question }]} />
 +          <NativeChatBotNeedsYouCards items={[row]} />
          </div>
        </NativeChatVisualOwnerContext.Provider>
      ),
-@@ -130,3 +136,14 @@ export const severalPicks = askFixture({
+@@ -156,3 +165,14 @@ export const severalPicks = askFixture({
    questions: [{ ...EXPORT.questions[0]!, multi: true }]
  })
  export const replaced = askFixture(EXPORT, { waitingAsk: 'e9' })
@@ -641,11 +740,11 @@ index afb9974891854471ecf05d5dcc3cd0276b3514c8..c5e3ebb3d5c388c0677404a3ae7618d9
 +  draft: 'Neither, use Parquet for the big exports.'
 +})
 diff --git a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
-index 2d7512d9b9f790cac1298ca82b2d721498455be1..af90e76a7f568229cd20beaba8b1e36207213ded 100644
+index 9a3dfc144ce888f92951ce5e63515fb7eb0b8177..2b10fd8310d7017c305331b938219c8ca06437c6 100644
 --- a/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
 +++ b/src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.tsx
-@@ -1,8 +1,18 @@
-+import { useCallback, useEffect, useSyncExternalStore } from 'react'
+@@ -1,8 +1,16 @@
++import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
  import { Check } from 'lucide-react'
  import { useTranslate } from '@/i18n/use-translate'
  import type { BotRef } from '@/lib/bot-hosts'
@@ -657,126 +756,96 @@ index 2d7512d9b9f790cac1298ca82b2d721498455be1..af90e76a7f568229cd20beaba8b1e362
 +  hasBotItemAskDraft
 +} from '@/components/bots/items/bot-item-comment-draft'
 +import { subscribeToNativeChatComposerDraft } from '../drafts/native-chat-composer-draft-store'
-+import type { Bot } from '#shared/bot-types'
-+import type { BotItem } from '#shared/bots/bot-items'
 +import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
  import { botItemQuestionLine } from '#shared/bots/bot-item-ask'
  import type { NativeChatBotAskedItem } from '#shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
  import { useNativeChatVisualOwner } from '../media/visuals/native-chat-visual-owner'
-@@ -15,11 +25,14 @@ import {
- import {
-   botHostPairsAnswers,
-   botItemInlineAsk,
+@@ -12,13 +20,20 @@ import {
+   NATIVE_CHAT_TIMELINE_ROW_INTERACTIVE_CLASS,
+   NativeChatTimelineRightSlot
+ } from '../messages/events/native-chat-timeline-row'
+-import { botHostPairsAnswers, botItemInlineAsk, useBotAskOwners } from './bot-item-inline-ask'
++import {
++  botHostPairsAnswers,
++  botItemInlineAsk,
 +  isBotItemRowAskOpen,
-   useBotAskOwners,
-   type BotItemInlineAsk
- } from './bot-item-inline-ask'
- import { isBotAskedItemWaiting, useBotItemLiveRead } from './bot-item-live-read'
++  useBotAskOwners
++} from './bot-item-inline-ask'
+ import {
+   isBotAskedItemWaiting,
+   useBotAskTakenAnswer,
+   useBotItemLiveRead
+ } from './bot-item-live-read'
 +import { notifyLiveReadCache } from './bot-item-live-cache'
- import { NativeChatBotAskAnswer, useBotAskSend } from './NativeChatBotAskAnswer'
+ import { NativeChatBotAskAnswer } from './NativeChatBotAskAnswer'
 +import { NativeChatBotAskBox } from './NativeChatBotAskBox'
  
  /** An asked item's line: plain row with orange dot + Needs you + always-visible ↗ while waiting; once
   *  resolved (answered, superseded, closed), muted check + Answered + hover-revealed ↗. Full row opens. */
-@@ -121,41 +134,70 @@ function NeedsYouRow({ item, home, itemBot, ownerBotId }: NeedsYouRowProps): Rea
+@@ -120,8 +135,18 @@ function NeedsYouRow({ item, home, itemBot, ownerBotId }: NeedsYouRowProps): Rea
    const live = useBotItemLiveRead(itemBot, item.uid)
    const openItem = home ? () => openBotItem(home, item.uid, ownerBotId) : null
    const ask = itemBot && botHostPairsAnswers(itemBot) ? botItemInlineAsk(item, live) : null
--  if (ask && itemBot) {
+-  const taken = useBotAskTakenAnswer(itemBot, item.uid, item.questionId)
+-  const waiting = ask ? taken === null : isBotAskedItemWaiting(item, live)
 +  const owner = useHostBots(itemBot?.hostId ?? LOCAL_EXECUTION_HOST_ID, itemBot !== null).find(
 +    (bot) => bot.id === itemBot?.id
 +  )
 +  const draftScope = itemBot ? botItemAskDraftScope(itemBot, item) : ''
 +  const kept = useKeptDraft(draftScope, live !== null && !isBotItemRowAskOpen(item, live))
-+  if (ask && itemBot && live) {
-     return (
-       <AnswerableRow
-         item={item}
-         bot={itemBot}
-         ask={ask}
--        lastEventId={live?.lastEventId ?? null}
-+        live={live}
-+        owner={owner}
-+        draftScope={draftScope}
++  // A question in prose has no id in its note: its answer goes by the one last read for it.
++  const [askId, setAskId] = useState(item.questionId)
++  if (ask && ask.askId !== askId) {
++    setAskId(ask.askId)
++  }
++  const taken = useBotAskTakenAnswer(itemBot, item.uid, askId)
++  const waiting = ask ? taken === null : !kept && isBotAskedItemWaiting(item, live)
+   const answerable = waiting ? ask : null
+   // One line through every state, so the keyboard can rest on it.
+   return (
+@@ -134,18 +159,40 @@ function NeedsYouRow({ item, home, itemBot, ownerBotId }: NeedsYouRowProps): Rea
+         wraps={answerable !== null}
          openItem={openItem}
        />
-     )
-   }
-   return (
--    <NeedsYouLine
--      title={item.question}
--      questionLine={botItemQuestionLine(item.question) || item.question}
--      waiting={isBotAskedItemWaiting(item, live)}
--      openItem={openItem}
--    />
-+    <div className="flex flex-col">
-+      <NeedsYouLine
-+        title={item.question}
-+        questionLine={botItemQuestionLine(item.question) || item.question}
-+        waiting={!kept && isBotAskedItemWaiting(item, live)}
-+        openItem={openItem}
-+      />
+-      {answerable && itemBot ? (
++      {answerable && itemBot && live ? (
+         <NativeChatBotAskAnswer
+           bot={itemBot}
+           uid={item.uid}
+           ask={answerable}
+-          lastEventId={live?.lastEventId ?? null}
++          lastEventId={live.lastEventId}
++          draftScope={draftScope}
++          box={
++            owner && (
++              <NativeChatBotAskBox bot={owner} item={live} scopeKey={draftScope} ask={answerable} />
++            )
++          }
+         />
+       ) : null}
 +      {kept && owner && live ? (
 +        <div className="ps-6">
 +          <NativeChatBotAskBox bot={owner} item={live} scopeKey={draftScope} ask={null} />
 +        </div>
 +      ) : null}
-+    </div>
-+  )
-+}
-+
+     </div>
+   )
+ }
+ 
 +/** Whether the row holds an answer typed for an ask that ended before it was sent. */
 +function useKeptDraft(scope: string, ended: boolean): boolean {
 +  const subscribe = useCallback(
 +    (listener: () => void) => subscribeToNativeChatComposerDraft(scope, listener),
 +    [scope]
-   )
++  )
 +  const kept = useSyncExternalStore(subscribe, () => ended && hasBotItemAskDraft(scope))
 +  useEffect(() => (kept ? notifyLiveReadCache : undefined), [kept])
 +  return kept
- }
- 
- function AnswerableRow({
-   item,
-   bot,
-   ask,
--  lastEventId,
-+  live,
-+  owner,
-+  draftScope,
-   openItem
- }: {
-   item: NativeChatBotAskedItem
-   bot: BotRef
-   ask: BotItemInlineAsk
--  lastEventId: string | null
-+  live: BotItem
-+  owner: Bot | undefined
-+  draftScope: string
-   openItem: (() => void) | null
- }): React.JSX.Element {
--  const send = useBotAskSend(bot, item.uid, ask, lastEventId)
-+  const send = useBotAskSend(bot, item.uid, ask, live.lastEventId, draftScope)
-   const waiting = send.answered === null
-   return (
-     <div className="flex flex-col">
-@@ -167,7 +209,15 @@ function AnswerableRow({
-         wraps={waiting}
-         openItem={openItem}
-       />
--      {waiting ? <NativeChatBotAskAnswer ask={ask} send={send} /> : null}
-+      {waiting ? (
-+        <NativeChatBotAskAnswer
-+          ask={ask}
-+          send={send}
-+          box={
-+            owner && <NativeChatBotAskBox bot={owner} item={live} scopeKey={draftScope} ask={ask} />
-+          }
-+        />
-+      ) : null}
-     </div>
-   )
- }
++}
++
+ export function NativeChatBotNeedsYouCards({
+   items,
+   ownerBotId
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
 index be3c7d60b07fee2d608c7f6eb4ed71cb337f177c..afeeab5b7e9b4c8874ad73f1807ae8f90fdec348 100644
 --- a/src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
@@ -842,10 +911,10 @@ index be3c7d60b07fee2d608c7f6eb4ed71cb337f177c..afeeab5b7e9b4c8874ad73f1807ae8f9
    }
    return {
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
-index c46298a52a09aac4c4d2703d894937c0030bca2a..f36b8ac01bbddd2ddc3a566753b06a9f8270acb3 100644
+index 072834c34e8e74fd1cbe829ccf9dfb6bf64985ce..dfd0156d00b987f7a2741e3daaf5136ccf2a4eef 100644
 --- a/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
 +++ b/src/renderer/src/components/native-chat/bot-items/bot-item-live-cache.ts
-@@ -79,6 +79,11 @@ export function getTakenAnswer(key: string, askId: string): string | null {
+@@ -84,6 +84,11 @@ export function getTakenAnswer(key: string, askId: string): string | null {
  
  export const subscribeLiveReadCache = cacheListeners.subscribe
  
@@ -857,7 +926,7 @@ index c46298a52a09aac4c4d2703d894937c0030bca2a..f36b8ac01bbddd2ddc3a566753b06a9f
  function ensureLiveItem(key: string): LiveItem {
    const entry = liveItems.get(key) ?? {
      item: null,
-@@ -182,7 +187,7 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
+@@ -185,7 +190,7 @@ async function readLiveItem(entry: LiveItem, bot: BotRef, uid: string): Promise<
        notifyRows(entry)
      }
      if (changed) {
@@ -865,9 +934,9 @@ index c46298a52a09aac4c4d2703d894937c0030bca2a..f36b8ac01bbddd2ddc3a566753b06a9f
 +      notifyLiveReadCache()
      }
    } catch (error) {
-     markEntryStale(entry)
+     // A failed read keeps the last good one.
 diff --git a/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts b/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
-index 3d07f4eaa4febffbd83b82eeb04714ba14fff3b6..03ab63f851e26a9e712dc84eb877aca4b3193d7c 100644
+index 7cd3b4dbe35d96b91a4d4c8bea42255c3cbc2f42..7f07c2b5f40d66d7146bf474d8612559ed92527a 100644
 --- a/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
 +++ b/src/renderer/src/components/native-chat/bot-items/bot-item-live-read.ts
 @@ -2,9 +2,13 @@
@@ -885,7 +954,7 @@ index 3d07f4eaa4febffbd83b82eeb04714ba14fff3b6..03ab63f851e26a9e712dc84eb877aca4
  import type { NativeChatMessage } from '#shared/native-chat/native-chat-types'
  import {
    nativeChatBotNoteAskedItems,
-@@ -74,7 +78,7 @@ export function isBotAskedItemWaiting(
+@@ -84,7 +88,7 @@ export function isBotAskedItemWaiting(
  
  type WatchedAsk = {
    messageId: string
@@ -894,7 +963,7 @@ index 3d07f4eaa4febffbd83b82eeb04714ba14fff3b6..03ab63f851e26a9e712dc84eb877aca4
  }
  
  const NO_WATCHED_ASKS: readonly WatchedAsk[] = []
-@@ -123,7 +127,8 @@ export function useResolvedAskMessageIds(
+@@ -133,7 +137,8 @@ export function useResolvedAskMessageIds(
        const checks = items.map((item) => ({
          key: liveItemKey(itemBot, item.uid),
          botId: itemBot.id,
@@ -904,7 +973,7 @@ index 3d07f4eaa4febffbd83b82eeb04714ba14fff3b6..03ab63f851e26a9e712dc84eb877aca4
        }))
        askList.push({ messageId: message.id, checks })
      }
-@@ -175,15 +180,15 @@ export function useResolvedAskMessageIds(
+@@ -185,15 +190,15 @@ export function useResolvedAskMessageIds(
      }
      let next: Set<string> | undefined
      for (const ask of asks) {
