@@ -377,8 +377,8 @@ test('a break on upstream main opens one issue with every failed patch, updates 
   const report = 'patch failed: 0002-x.patch: conflict in b\npatch failed: 0007-y.patch: conflict in `$(c)`\n2 of 4 patches apply\n'
   const opened = issues('issue-none', [])('broken', report)
   assert.equal(opened.status, 0, opened.stderr)
-  assert.match(opened.log, /^issue create .*next upstream release will break/m)
-  assert.match(opened.body, /next upstream release will break/)
+  assert.match(opened.log, /^issue create .*For information/m)
+  assert.match(opened.body, /^\*\*For information\. Nothing to do now\.\*\*/)
   for (const line of report.trim().split('\n')) { assert.ok(opened.body.includes(line), line) }
 
   const again = issues('issue-open', ['7'])
@@ -393,4 +393,54 @@ test('an issue that cannot be written fails the job', () => {
   assert.notEqual(issues('issue-fail', [])('broken', 'patch failed: x\n', { FAIL_GH: '1' }).status, 0)
   assert.notEqual(issues('issue-empty', [])('broken', '').status, 0)
   assert.notEqual(issues('issue-state', [])('').status, 0)
+})
+
+/** pr-check's look at upstream main, on a clone of it. */
+function checkMain(source, name, extra = {}, mac = []) {
+  const dir = path.dirname(source.patches[0])
+  fs.mkdirSync(path.join(dir, 'mac'), { recursive: true })
+  for (const file of mac) { fs.copyFileSync(file, path.join(dir, 'mac', path.basename(file))) }
+  const summary = path.join(work, name, 'summary')
+  const result = run('nq-check-main.sh', [dir], { cwd: partialClone(source, name), env: { GITHUB_STEP_SUMMARY: summary, ...extra } })
+  return { ...result, summary: fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '' }
+}
+
+test('patches that do not fit upstream main warn in pr-check with their names, and do not fail it', () => {
+  const { status, stdout, summary } = checkMain(upstream('main-warns'), 'main-warns')
+  assert.equal(status, 0)
+  const [warning, ...more] = stdout.split('\n').filter((line) => line.startsWith('::'))
+  assert.match(warning, /^::warning title=.*::2 of 4 patches do not apply .*0002-conflicts\.patch 0003-follows\.patch/)
+  assert.deepEqual(more, [])
+  assert.match(summary, /Not urgent[\s\S]*0002-conflicts\.patch: conflict in b[\s\S]*0003-follows\.patch/)
+})
+
+test('one setting makes that a failure again', () => {
+  const { status, stdout } = checkMain(upstream('main-fails'), 'main-fails', { MAIN_MUST_FIT: 'true' })
+  assert.equal(status, 1)
+  assert.match(stdout, /^::error title=.*0002-conflicts\.patch/m)
+})
+
+test('a broken call in the check of upstream main fails it, whatever the setting', () => {
+  const source = upstream('main-broken')
+  const clone = partialClone(source, 'main-broken')
+  const bin = path.join(work, 'main-broken', 'bin')
+  fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, 'mktemp'), '#!/bin/bash\nexit 1\n', { mode: 0o755 })
+  const { status, stdout } = run('nq-check-main.sh', [path.dirname(source.patches[0])], { cwd: clone, env: { PATH: `${bin}:${process.env.PATH}` } })
+  assert.notEqual(status, 0)
+  assert.doesNotMatch(stdout, /::warning/)
+})
+
+test('Mac patches that do not fit upstream main only warn, also with the setting', () => {
+  const source = upstream('main-mac')
+  const [fits, conflicts] = source.patches
+  for (const file of source.patches.slice(1)) { fs.renameSync(file, `${file}.off`) }
+  const { status, stdout } = checkMain({ ...source, patches: [fits] }, 'main-mac', { MAIN_MUST_FIT: 'true' }, [])
+  assert.equal(status, 0)
+  assert.doesNotMatch(stdout, /::/)
+  fs.renameSync(`${conflicts}.off`, path.join(path.dirname(fits), 'mac', path.basename(conflicts)))
+  fs.rmSync(path.join(work, 'main-mac', 'clone'), { recursive: true })
+  const withMac = checkMain({ ...source, patches: [fits] }, 'main-mac', { MAIN_MUST_FIT: 'true' }, [])
+  assert.equal(withMac.status, 0)
+  assert.match(withMac.stdout, /^::warning title=patches\/mac .*0002-conflicts\.patch/m)
 })
