@@ -1,10 +1,10 @@
 name: nq pr-check
 
 # Fast gate for nq/automation: lint the workflows and scripts, run scripts/*.test.mjs (about 30
-# seconds), prove patches/ still applies (git am --3way, as the sync does) on upstream main and on
-# the latest upstream release, and run upstream's census of what a shared bot's teammates may call on
-# the patched release. No build. patches/mac/ must apply on the release; on main it only warns, since
-# it never blocks the server.
+# seconds), prove patches/ still applies (git am --3way, as the sync does) on the latest upstream
+# release, and run upstream's census of what a shared bot's teammates may call on the patched release.
+# No build. patches/mac/ must apply on the release too. On upstream main both only warn, because
+# patches are refitted when upstream releases.
 on:
   pull_request:
     branches: [nq/automation]
@@ -54,14 +54,13 @@ jobs:
           if [ "${#sh_files[@]}" -gt 0 ]; then shellcheck "${sh_files[@]}"; fi
           tests=(scripts/*.test.mjs scripts/*.test.js)
           if [ "${#tests[@]}" -gt 0 ]; then node --test "${tests[@]}"; fi
-      - name: Apply patches on upstream main and the latest upstream release
+      - name: Apply patches on the latest upstream release, and try upstream main
         env:
           GH_TOKEN: ${{ github.token }}
+          # true: patches that do not fit upstream main fail this check again.
+          MAIN_MUST_FIT: 'false'
         run: |
           set -euo pipefail
-          # Upstream main already carries the patches in patches/upstream-merged; the release still needs them.
-          mapfile -t main_patches < <(.nq/scripts/nq-main-patches.sh "$PWD/.nq/patches")
-          mapfile -t main_mac_patches < <(.nq/scripts/nq-main-patches.sh "$PWD/.nq/patches/mac")
           tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
           failed=0
           for ref in main "refs/tags/$tag"; do
@@ -75,37 +74,25 @@ jobs:
             git config user.email nq-check@users.noreply.github.com
             if [ "$ref" = main ]; then
               git fetch -q --filter=blob:none --depth=50 upstream "$ref"
+              git checkout -q --detach FETCH_HEAD
+              ../.nq/scripts/nq-check-main.sh "$PWD/../.nq/patches" || failed=1
             else
               git fetch -q --depth=1 upstream "$ref"
-            fi
-            git checkout -q --detach FETCH_HEAD
-            rc=0
-            if [ "$ref" = main ]; then
-              ../.nq/scripts/nq-apply-patches.sh "${main_patches[@]}" > ../report.txt || rc=$?
-            else
-              ../.nq/scripts/nq-apply-series.sh ../.nq/patches > ../report.txt || rc=$?
-            fi
-            cat ../report.txt
-            if [ "$rc" = 0 ]; then
-              echo "All patches apply on upstream ${ref#refs/tags/} ($(git rev-parse --short FETCH_HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
+              git checkout -q --detach FETCH_HEAD
               rc=0
-              if [ "$ref" = main ]; then
-                ../.nq/scripts/nq-apply-patches.sh "${main_mac_patches[@]}" || rc=$?
-              else
-                ../.nq/scripts/nq-apply-series.sh ../.nq/patches/mac || rc=$?
-              fi
-              if [ "$rc" != 0 ]; then
-                if [ "$ref" = main ]; then
-                  echo "::warning::patches/mac/ does not apply on upstream main; the next Mac app will need a rebase"
-                else
+              ../.nq/scripts/nq-apply-series.sh ../.nq/patches > ../report.txt || rc=$?
+              cat ../report.txt
+              if [ "$rc" = 0 ]; then
+                echo "All patches apply on upstream ${ref#refs/tags/} ($(git rev-parse --short FETCH_HEAD))" | tee -a "$GITHUB_STEP_SUMMARY"
+                if ! ../.nq/scripts/nq-apply-series.sh ../.nq/patches/mac; then
                   echo "::error::patches/mac/ does not apply on upstream ${ref#refs/tags/}"
                   failed=1
                 fi
+              else
+                echo "::error::patches/ does not apply on upstream ${ref#refs/tags/}; see README.md#updating-the-patches"
+                { echo "### Patches fail on upstream ${ref#refs/tags/}"; echo '```'; cat ../report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+                failed=1
               fi
-            else
-              echo "::error::patches/ does not apply on upstream ${ref#refs/tags/}; see README.md#updating-the-patches"
-              { echo "### Patches fail on upstream ${ref#refs/tags/}"; echo '```'; cat ../report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-              failed=1
             fi
             cd ..
           done
