@@ -33,12 +33,12 @@ Upstream states are as of 2026-12-20.
 | `orca agent read --json` shows what an open prompt in a chat asks: its message, the command or plan, the questions and the choices ([details](#what-an-open-prompt-asks)). It cannot answer. | Both | [0020](patches/0020-feat-agent-show-an-open-prompt-s-text-and-choices-in.patch) | [#42](https://github.com/michalchmura/orca/pull/42) | None |
 | `orca plugin open <key> --panel <id> --focus` gives the panel or page the keyboard, so a plugin's shortcut can open it ready to type. The window stays where it is ([details](#a-plugins-own-keys)). | Mac app | [0022](patches/0022-feat-plugins-open-a-plugin-panel-with-the-keyboard-i.patch) | [#45](https://github.com/michalchmura/orca/pull/45) | PR [#75422](https://github.com/stablyai/orca/pull/75422), open |
 | When a plugin updates, its new version starts at once and takes everything new, while the old worker finishes in the background the requests, hooks and events it already took, for at most five minutes. Before, an update cut them off. A plugin that is turned off, removed or loses its approval stops at once, old and new worker alike. | Both | [0023](patches/0023-fix-plugins-let-a-replaced-worker-finish-its-accepte.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | Issue [#75403](https://github.com/stablyai/orca/issues/75403); PR [#75404](https://github.com/stablyai/orca/pull/75404), open |
-| Only a person's window gives agents more access: a chat's permission mode, a new chat's mode, the new-chat and terminal defaults, terminal arguments, command and environment, and a bot's mode. Programs, plugins and the CLI can still lower it. With **Let coordinators approve worker permissions** on, an agent's approval counts only from that worker's coordinator, proven by its own launch secret ([details](#who-gives-agents-more-access)). | Both | [0024](patches/0024-feat-permissions-only-a-person-widens-agent-permissi.patch), [0029](patches/0029-feat-permissions-let-programs-lower-a-chat-s-permiss.patch) (a running chat's mode) | [#50](https://github.com/michalchmura/orca/pull/50) | In part: PR [#76673](https://github.com/stablyai/orca/pull/76673) refuses every change of a running chat's mode from a program, also a lower one |
+| Only a person's window gives agents more access: a chat's permission mode, a new chat's mode, the new-chat and terminal defaults, terminal arguments, command and environment, and a bot's mode. Programs, plugins and the CLI can still lower it. An agent or automation that a program starts, saves or edits gets at most what a person set. With **Let coordinators approve worker permissions** on, an agent's approval counts only from that worker's coordinator, proven by its own launch secret ([details](#who-gives-agents-more-access)). | Both | [0024](patches/0024-feat-permissions-only-a-person-widens-agent-permissi.patch), [0029](patches/0029-feat-permissions-let-programs-lower-a-chat-s-permiss.patch) (a running chat's mode) | [#50](https://github.com/michalchmura/orca/pull/50), [#130](https://github.com/michalchmura/orca/pull/130) | In part: PR [#76673](https://github.com/stablyai/orca/pull/76673) refuses every change of a running chat's mode from a program, also a lower one |
 | A plugin's panel or page can open a file an agent attached in a chat, also one on a paired server, in the computer's default app: pictures, PDF, HTML, Markdown, text, CSV and office documents of up to 50 MB, from the chat attachment store only. Orca asks you before a plugin's first file, naming the file and its computer, and can remember your yes for that plugin. Bot Fleet opens a file named in an item this way ([details](#opening-a-chats-files-from-a-plugin)). | Mac app | [0025](patches/0025-feat-plugins-open-a-chat-attachment-from-a-panel-wit.patch) | [#58](https://github.com/michalchmura/orca/pull/58) | Issue [#75519](https://github.com/stablyai/orca/issues/75519), open; PR [#75520](https://github.com/stablyai/orca/pull/75520), open |
 | In a chat that runs in a folder, such as a bot's, `owner/repo#123` (and `group/project!12`) becomes a pill when it names a project your `gh` or `glab` account owns, collaborates on or reaches through an organization or group: on github.com or gitlab.com, whichever has it. Any other reference, and a bare `#123`, stays text, since its host or project would be a guess ([details](#links-in-a-chat)). | Mac app | [0026](patches/0026-feat-native-chat-link-owner-repo-n-in-folder-chats-s.patch) | [#67](https://github.com/michalchmura/orca/pull/67), [#76](https://github.com/michalchmura/orca/pull/76) | Issue [#76096](https://github.com/stablyai/orca/issues/76096), open; PR [#76106](https://github.com/stablyai/orca/pull/76106), closed: it linked every `owner/repo#123` to github.com; the account list was offered there |
 | A file an agent names in its chat reply as `@<path>` of the chat's attachment store, such as one it attached to an item with `orca bot item comment --file`, shows as a file card under the reply instead of the path. Pictures and PDFs show on the card (a PDF's first page), also for a chat on a paired server; a click opens the file as other chat files open ([details](#files-in-an-agents-reply)). | Mac app | [0027](patches/0027-feat-native-chat-show-files-an-agent-reply-names-as-.patch) | [#70](https://github.com/michalchmura/orca/pull/70) | Issue [#76122](https://github.com/stablyai/orca/issues/76122), open; PR [#76126](https://github.com/stablyai/orca/pull/76126), open; part of issue [#74868](https://github.com/stablyai/orca/issues/74868), open |
 | In a bot's chat, a bare `!72` becomes a merge request pill when every live workspace the bot made is a checkout of one gitlab.com project that your `glab` account can reach. A bare `#12` there still stays text, since it names the bot's own items, and a bot that works on several projects links none ([details](#links-in-a-chat)). | Mac app | [0028](patches/0028-feat-native-chat-link-n-in-a-bot-s-chat-to-the-GitLa.patch) | [#82](https://github.com/michalchmura/orca/pull/82) | Not offered: it builds on 0026's account list, which upstream did not take ([#76106](https://github.com/stablyai/orca/pull/76106)) |
-| Settings → Updates orders servers by their fork build too: one on `1.4.316+nq.21` reads "Older than this app" next to an app on `1.4.316+nq.24`, not "Up to date". An SSH host the app manages is offered the app's newer build, and one on a newer build keeps it instead of being replaced on connect ([details](#hosts-the-mac-manages-over-ssh-settings--ssh-hosts)). | Mac app | [0030](patches/0030-fix-updates-order-servers-by-their-nq-build-in-the-v.patch) | [#87](https://github.com/michalchmura/orca/pull/87), [#92](https://github.com/michalchmura/orca/pull/92) | None, fork only |
+| Settings → Updates orders servers by their fork build too: one on `1.4.316+nq.21` reads "Older than this app" next to an app on `1.4.316+nq.24`, not "Up to date". An SSH host the app manages is offered the app's newer build, and one on a newer build keeps it instead of being replaced on connect ([details](#hosts-the-mac-manages-over-ssh-settings--ssh-hosts)). A server on a fork build refuses the official self-update, so **Update** cannot replace it ([details](#servers-follow-new-releases-by-themselves)). | Both | [0030](patches/0030-fix-updates-order-servers-by-their-nq-build-in-the-v.patch) | [#87](https://github.com/michalchmura/orca/pull/87), [#92](https://github.com/michalchmura/orca/pull/92), [#130](https://github.com/michalchmura/orca/pull/130) | None, fork only |
 | The official updater is off, so it cannot replace the fork's app; **Check for Updates** shows the fork's update command instead ([details](#updates)). | Mac app | [mac/0001](patches/mac/0001-nq-keep-upstream-s-updater-off-in-fork-builds-of-the.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | When the [updater](#install-update-go-back) has downloaded a new version, Orca offers to restart for it: **Restart when safe** (chosen by itself after a 10-second countdown), **Restart now** or **Dismiss**. It also asks about plugin updates that want more access ([details](#updates-reach-every-computer)). | Mac app | [mac/0003](patches/mac/0003-nq-offer-to-restart-for-a-downloaded-nq-build-and-as.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | None, fork only |
@@ -582,12 +582,17 @@ A Mac needs that version only for chats that run on the Mac itself. For a server
 Patches 0024 and 0029. The computer that runs the chat decides, by how the call reached it, as for [answers to a
 prompt](#who-answers-a-prompt). Orca's window, a paired desktop app of any version, a paired phone
 and the browser page may do everything below. The `orca` command line, scripts, agents and plugins
-may only lower access: to Ask, or below what is set now.
+may only lower access: to Ask, or below what is set now. The agent's own settings may ask for
+everything, so from there only Ask counts as lower.
 
 | Change | From a program |
 | --- | --- |
 | A chat's permission mode (Ask, Accept edits, Approve for me, Full access, the agent's own settings) | lower only |
-| The mode a new chat is created with | not above the default |
+| The mode a new chat, terminal agent or fork starts with | not above what is set for that agent |
+| Launch arguments for a new agent | refused: they can carry a permission flag |
+| The mode of a new automation | not above what is set for that agent |
+| The mode of a saved automation | lower only, also through another agent or cleared settings |
+| An automation's own launch arguments | refused; `--extra-agent-args` takes only model, effort and a few safe options |
 | The permission for new chats and terminals, for all agents or one | Ask only |
 | Terminal arguments, command and environment of an agent | refused: they can carry a permission flag |
 | A bot's mode | refused, as before for agents; plugins too now |
@@ -596,8 +601,10 @@ Message: `Only a person can give agents more access ... Nothing was changed. Low
 from anywhere.` (code `invalid_argument`).
 
 Not changed, on purpose: a worker starts in its coordinator's mode and never above it; a queued agent
-switch never widens a chat; `orca terminal create --command` and automations with
-`--extra-agent-args` run what they are given, as a terminal does.
+switch never widens a chat; a launch that names no mode, and every scheduled or manual run of a saved
+automation, starts as set; `orca terminal create --command` and the
+other calls that take a whole command run what they are given, as a terminal does.
+An agent may still change the prompt or schedule of an automation that a person gave more access.
 
 ### Coordinators that approve
 
@@ -1238,11 +1245,10 @@ and `~/.config/systemd/user/orca-nq-update.*`.
   The updater above turns it off; keep it off while a fork release is live. `nq orca install` turns
   it on again, and `status` then says so.
 
-On an **x64** host the self-updater is on, and **Update all** would replace the fork with the
-stock release the desktop pins, once the desktop is newer than the server. Do not press it for
-that row, or run the unit without `serve --supervise` (the updater needs a supervisor-owned launch);
-systemd's `Restart=on-failure` still restarts it. Each new upstream tag can lift the arm64 gate, so
-check `remoteUpdateSupport` in `orca-ide status --json` after switching to a new release.
+On an **x64** host the self-updater runs, but from v1.4.324-nq.2 on a fork build refuses it (patch
+0030): `remoteUpdateSupport` reports `disabled-by-host-policy`, the row has no **Update**, and a check,
+download or install answers that this is an nq build and changes nothing. The same holds once upstream
+lifts the arm64 gate. Before that release, do not press **Update all** for such a row.
 
 The desktop app on the Mac can stay the official build. Plugin RPC, hooks, events and MCP sync run
 on the server. Manage the server's plugins from the Mac with `orca plugin … --environment <server>`,
