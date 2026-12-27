@@ -1,4 +1,4 @@
-From ce132f664538933042ff5f7ee2d4cfde2d7100cc Mon Sep 17 00:00:00 2001
+From 8ef1d2993e28c2866716f1d7eebc7df284090666 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Wed, 23 Dec 2026 11:25:59 +0000
 Subject: [PATCH] feat(bots): let the next saved Claude account stand in for a
@@ -35,11 +35,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../automatic-switch-host-adapters.ts         |  19 +-
  .../claude-account-lane-adapters.ts           |  63 +++++
  .../structured-agent-runtime-metadata.ts      |   4 +-
- .../runtime/orca-runtime-bot-session-host.ts  |   8 +-
+ .../agent-session/runtime-bots-part.ts        |   7 +-
  src/main/runtime/rpc/methods/bots.ts          |   6 +-
  .../claude/claude-profile-routing.ts          |   2 +-
  src/shared/bots/bot-claude-account.ts         |  14 +-
- 23 files changed, 667 insertions(+), 53 deletions(-)
+ 23 files changed, 666 insertions(+), 53 deletions(-)
  create mode 100644 src/main/bots/bot-claude-account-note.ts
  create mode 100644 src/main/bots/bot-claude-stand-in-host.ts
  create mode 100644 src/main/bots/bot-claude-stand-in.ts
@@ -58,7 +58,7 @@ index 624924dddae08b92a1689950f10a30850d2705e5..87ee12074154b95c6a3a5cb722d34998
      : `${updated.name} and its workers follow this computer's Claude account selection again.`
  }
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index c41fc6106e2a5b04d9ca7e74d786ab6478ab17e1..fe0b8092d945645d3124db30efbaa56b82a78e19 100644
+index 2766d361a11217e1fc10f00ecdae5545f21b0f42..6524511e61a12bd67b6b7341ab78079ff792b1f4 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -63,7 +63,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -119,7 +119,7 @@ index 0000000000000000000000000000000000000000..9399dafac4ffcf2b8c62d7624ad61555
 +  write(0)
 +}
 diff --git a/src/main/bots/bot-claude-account.test.ts b/src/main/bots/bot-claude-account.test.ts
-index acf2e499473f7f2cc5682bee1197a11299febc0a..68442fd4dde3982a363ab269490e779b4addd2c2 100644
+index 9a60bf441e831515a84835458f1836cd024a3cdd..e4d146382ef846a35b0a98b8ebdf136a08eba457 100644
 --- a/src/main/bots/bot-claude-account.test.ts
 +++ b/src/main/bots/bot-claude-account.test.ts
 @@ -250,3 +250,106 @@ describe('the account itself', () => {
@@ -230,7 +230,7 @@ index acf2e499473f7f2cc5682bee1197a11299febc0a..68442fd4dde3982a363ab269490e779b
 +  })
 +})
 diff --git a/src/main/bots/bot-claude-account.ts b/src/main/bots/bot-claude-account.ts
-index 3326389ef8f38e03893f5b6bc2f3bb31072fac01..c73f50d6361f65fb6fc118836f6109bec75dc1fe 100644
+index 115f64a21bc866284f2efca9f1a2769d7b0060e7..b3505ba3c1c20ac1d7c8c2b5db6c122f124217ef 100644
 --- a/src/main/bots/bot-claude-account.ts
 +++ b/src/main/bots/bot-claude-account.ts
 @@ -1,10 +1,13 @@
@@ -238,7 +238,7 @@ index 3326389ef8f38e03893f5b6bc2f3bb31072fac01..c73f50d6361f65fb6fc118836f6109be
  import type { Bot } from '../../shared/bot-types'
 +import { CLAUDE_SYSTEM_SIGN_IN } from '../../shared/bots/bot-claude-account'
 +import { BoundedMap } from '../../shared/collections/bounded-map'
- import { botOfHomeWorkspace } from '../../shared/bots/bot-homes'
+ import { botOfHomeWorkspace } from '../../shared/bots/workspaces/bot-homes'
  import { isStructuredWorkerHandle } from '../../shared/orchestration/workers/structured-worker-handle'
  import { physicalWorkspaceOf } from '../../shared/workspace/identity/person-workspace-key'
  import {
@@ -250,10 +250,10 @@ index 3326389ef8f38e03893f5b6bc2f3bb31072fac01..c73f50d6361f65fb6fc118836f6109be
 @@ -15,12 +18,14 @@ import { OrchestrationError } from '../runtime/orchestration/orchestration-error
  import type { OrcaRuntimeService } from '../runtime/orca-runtime'
  import { getActiveRpcAgentSessionId } from '../runtime/rpc/callers/active-call'
- import { groupHomeMemberBot } from './bot-group-runtime-registry'
+ import { groupHomeMemberBot } from './groups/bot-group-runtime-registry'
 +import { BotClaudeStandIns, type BotClaudeStandInHost } from './bot-claude-stand-in'
 +import { noteBotAccountMove } from './bot-claude-account-note'
- import { botOwnerOf, type BotWorkspacePlaceStore } from './bot-workspace-place'
+ import { botOwnerOf, type BotWorkspacePlaceStore } from './workspaces/bot-workspace-place'
  
  const TERMINAL_REFUSAL =
 -  'This bot runs only on its own Claude account, so its Claude agents start as chats here, not in a terminal. Start it as a chat, or use another agent.'
@@ -359,7 +359,7 @@ index 3326389ef8f38e03893f5b6bc2f3bb31072fac01..c73f50d6361f65fb6fc118836f6109be
      this.started.set(db, known)
 diff --git a/src/main/bots/bot-claude-stand-in-host.ts b/src/main/bots/bot-claude-stand-in-host.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b0b234ea4336c5c3a4b0017d6ed8084e77d74318
+index 0000000000000000000000000000000000000000..c2ac0a78bd5302e4d0ee9eb1e9f573e5a3c0cbe1
 --- /dev/null
 +++ b/src/main/bots/bot-claude-stand-in-host.ts
 @@ -0,0 +1,22 @@
@@ -380,7 +380,7 @@ index 0000000000000000000000000000000000000000..b0b234ea4336c5c3a4b0017d6ed8084e
 +    usage: () => rateLimits()?.cachedAccountUsage('claude', true),
 +    spentUntil: (account, demand, now) =>
 +      runtime()
-+        .getAutomaticSwitchRuntime()
++        .parts.usageLimits.getAutomaticSwitchRuntime()
 +        .adapters.get('claude')
 +        ?.targetHold?.(account, demand, now)
 +  }
@@ -739,7 +739,7 @@ index 40d70f37066c202dff53ddb1a51858605deb17a2..b167db6f36a2dac86e4c3d620126665a
      }
    })
 diff --git a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-index 53972334649347e5be838589a1532a214788d0d2..b6559a0bda866f9a472e71986239c289cabbb71f 100644
+index fa16479cd072418e3aedddfa4d76b9d15e5a0dbf..ba0b3a7be971fcff5b994b444174164ab494bc43 100644
 --- a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 +++ b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 @@ -9,7 +9,7 @@ import {
@@ -751,7 +751,7 @@ index 53972334649347e5be838589a1532a214788d0d2..b6559a0bda866f9a472e71986239c289
  import { requireLegacyAgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
  import { keptClaudeAgentAccountHome } from '../../relay/claude-kept-agent-account'
  import { claudeStructuredPermissionOptions } from './claude-structured-permission-options'
-@@ -125,7 +125,7 @@ export function claudeStructuredLaunchPart(
+@@ -123,7 +123,7 @@ export function claudeStructuredLaunchPart(
      const { record } = basis
      const keptAccountHome = keptClaudeAgentAccountHome(record)
      const accountHome = keptAccountHome ?? requireLegacyAgentSessionAccountHome(record.accountHome)
@@ -761,15 +761,15 @@ index 53972334649347e5be838589a1532a214788d0d2..b6559a0bda866f9a472e71986239c289
      const head = active.head?.handle ?? null
      if (
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-index 31ee2ad3a6f80338916e38476f93b20bf0b30b88..9679590a93ac97d793093a896b16d4baaaf9c49a 100644
+index badbba95d1a48dfac212297845d2e68ebf152def..d7ee1a777322b20103a40bb7ae8539303eb1240e 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 @@ -1,4 +1,3 @@
 -import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
- import { isDeepStrictEqual } from 'node:util'
  import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
  import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
-@@ -12,11 +11,12 @@ import {
+ import {
+@@ -11,11 +10,12 @@ import {
    isUsageLimitChatOpen
  } from './structured-agent-session-usage-limit-disposition'
  import { sameAccountHome } from './structured-agent-session-usage-limit-relaunch'
@@ -833,16 +833,16 @@ index 31ee2ad3a6f80338916e38476f93b20bf0b30b88..9679590a93ac97d793093a896b16d4ba
          live.provider === record.provider &&
          live.location.executionHostId === record.location.executionHostId &&
          live.location.workspaceId === record.location.workspaceId &&
-@@ -167,7 +179,7 @@ export function createAccountSwitchController(
-             (candidate) => candidate.cut.turnEndedAt > currentAfter && isCurrent(candidate)
-           )
+@@ -171,7 +183,7 @@ export function createAccountSwitchController(
+             return current === true
+           })
            if (!candidates.length || !active()) {
 -            skipped.delete(provider)
 +            skipped.delete(adapter)
              continue
            }
            const candidateKeys = candidates.map((c) => switchVerdictCutKey(c.id, c.cut))
-@@ -196,7 +208,7 @@ export function createAccountSwitchController(
+@@ -205,7 +217,7 @@ export function createAccountSwitchController(
              )
              movedAny ||= changed
            }
@@ -851,7 +851,7 @@ index 31ee2ad3a6f80338916e38476f93b20bf0b30b88..9679590a93ac97d793093a896b16d4ba
            if (prior && prior.stamp === stamp && now < prior.until) {
              record(candidates, prior.report)
              continue
-@@ -268,14 +280,14 @@ export function createAccountSwitchController(
+@@ -278,14 +290,14 @@ export function createAccountSwitchController(
                ? await notes.writeResult(result, adapter.label, canNote)
                : true
            if (moved) {
@@ -869,10 +869,10 @@ index 31ee2ad3a6f80338916e38476f93b20bf0b30b88..9679590a93ac97d793093a896b16d4ba
                  stamp,
                  until: now + (failed ? FAILURE_SKIP_MS : UNCHANGED_SKIP_MS)
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
-index 1ac19954fb6ba60cb1708a8d7ea23fddf816c689..0221f3997f5ba43ee14fa77453d8e4c6e4ecb0f1 100644
+index a7cdcbe67ca16fd3c99b1eb47f852c67f2944114..84096868f3d27df6b108a17c7bf237951e95463a 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-switch-eligibility.ts
-@@ -11,10 +11,11 @@ import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-rela
+@@ -16,10 +16,11 @@ import { usageLimitCutLaunch } from './structured-agent-session-usage-limit-rela
  import { claudeChatPin } from '../../../claude-accounts/profiles/routing/claude-account-pins'
  import { automaticSwitchCutIdentity } from '../../../providers/accounts/automatic-account-switch'
  import { buildOnwardSwitchCut } from '../../../providers/accounts/automatic-switch-onward-cuts'
@@ -887,8 +887,8 @@ index 1ac19954fb6ba60cb1708a8d7ea23fddf816c689..0221f3997f5ba43ee14fa77453d8e4c6
 +  type AutomaticSwitchProvider
  } from '../../../providers/accounts/automatic-switch-adapter'
  
- export function eligibleAccountSwitchCut(
-@@ -38,13 +39,15 @@ export function eligibleAccountSwitchCut(
+ // Selection changes the account only. The next launch reads the latest resume point from the store.
+@@ -85,13 +86,15 @@ export function eligibleAccountSwitchCut(
      !record ||
      (record.provider === 'antigravity' && cut.chain !== 0) ||
      record.location.executionHostId !== store.hostId ||
@@ -909,25 +909,25 @@ index 1ac19954fb6ba60cb1708a8d7ea23fddf816c689..0221f3997f5ba43ee14fa77453d8e4c6
    if (floor === undefined || !Number.isFinite(floor) || turnEndedAt <= floor) {
      return null
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
-index 45104dc63f2b12dd5fb569f3e4d02be557c34977..cd37763f1eb07ef34314110226858d245a58206a 100644
+index 8d0bc2a6025924ab5780770372cc955756ecb742..a498a2cdf68c4534da79ef5906ad2987cc475152 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
 @@ -1,3 +1,4 @@
 +import { automaticSwitchAdapterFor } from '../../../providers/accounts/automatic-switch-adapter'
- import { isUnnamedAgyLogin } from '../../../antigravity/agy-login-key'
+ import { isUnnamedAgyLogin } from '../../../antigravity/login/agy-login-key'
  import {
    isSignedOutReSignInMove,
-@@ -185,7 +186,7 @@ export class UsageLimitAccountHolds {
-       group: demand ?? group,
-       targetHold:
-         record && !scope?.nonSubscription
--          ? auto?.automaticSwitchAdapters?.get(record.provider)?.targetHold
-+          ? automaticSwitchAdapterFor(auto?.automaticSwitchAdapters, record)?.targetHold
-           : undefined,
-       label: (account) => (record ? auto?.accountLabel?.(record.provider, account) : undefined)
-     })
+@@ -97,7 +98,7 @@ export class UsageLimitAccountHolds {
+     )
+     const auto = host.usageLimitAutoContinue
+     this.auto = auto
+-    const adapter = record && auto?.automaticSwitchAdapters?.get(record.provider)
++    const adapter = record && automaticSwitchAdapterFor(auto?.automaticSwitchAdapters, record)
+     const binding = {
+       witness: record ? usageLimitAccountWitness(host, record) : undefined,
+       launchFence: record?.launchedAccount?.fence,
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
-index c9cbff6018342c7556f942cf1de48f0ce0601691..d11a5266fea7c8545deea8d62f140973fe539b8d 100644
+index a2695c97fee3428594e84a53c8da30794b0cb7d4..d9ecf70fea660ebc00e8c549fa3e252864f99be8 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition.ts
 @@ -1,4 +1,3 @@
@@ -944,10 +944,10 @@ index c9cbff6018342c7556f942cf1de48f0ce0601691..d11a5266fea7c8545deea8d62f140973
        ? args.auto?.earliestSwitchResetAt?.(args.record, args.now, cut.turnEndedAt)
        : undefined
 diff --git a/src/main/providers/accounts/automatic-switch-adapter.ts b/src/main/providers/accounts/automatic-switch-adapter.ts
-index 4ec9d3ec816710b2913eee5f7f6dca6c7ff4eefb..d98d64b1bd5fdd9cbf319a594372bfa5c6ac272a 100644
+index 5d40a7444e9be2b9f358e589f001b788fddb054a..d0a2baf05dcc110897c6769871b84ad0e2af6ee3 100644
 --- a/src/main/providers/accounts/automatic-switch-adapter.ts
 +++ b/src/main/providers/accounts/automatic-switch-adapter.ts
-@@ -233,8 +233,19 @@ export type AutomaticSwitchTerminalAdapter = {
+@@ -265,8 +265,19 @@ export type AutomaticSwitchTerminalAdapter = {
    ): void
  }
  
@@ -968,16 +968,17 @@ index 4ec9d3ec816710b2913eee5f7f6dca6c7ff4eefb..d98d64b1bd5fdd9cbf319a594372bfa5
    targetHold?(
      account: string | null | undefined,
 diff --git a/src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts b/src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts
-index 371c91636764ee1449620213d5e8448480b90034..331d53f292bd5e3c0938c5a1ad99a7b6d96da712 100644
+index 740ea8e72220b052f6e7e7323ba06b421e3459fb..61bae2fa099930cdaa3a40002b8a2d69aeea7c7e 100644
 --- a/src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts
 +++ b/src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts
-@@ -1,3 +1,5 @@
+@@ -1,4 +1,6 @@
+ import { managedSwitchHistory } from '../../../providers/accounts/account-refusals'
 +import type { ClaudeAccountLane } from '../../../claude-accounts/profiles/routing/claude-account-pins'
 +import { switchedSelection, withLaneAdapters } from './claude-account-lane-adapters'
  import { hostSelectionId } from '../../../providers/accounts/host-account-mutation-queue'
  import type { RuntimeStore } from '../../construction/runtime-store-contract'
  import { switchTargetHold } from './switch-target-hold'
-@@ -123,7 +125,9 @@ export function createHostAutomaticSwitchAdapters(
+@@ -124,7 +126,9 @@ export function createHostAutomaticSwitchAdapters(
  
    const managedAdapter = (
      provider: OrderedAccountProvider,
@@ -988,7 +989,7 @@ index 371c91636764ee1449620213d5e8448480b90034..331d53f292bd5e3c0938c5a1ad99a7b6
    ): AutomaticSwitchAdapter => {
      const terminal = provider === 'claude' ? claudeTerminal : codexTerminal
      const otherSavedAccount = createOtherSavedAccountCheck(provider)
-@@ -134,15 +138,15 @@ export function createHostAutomaticSwitchAdapters(
+@@ -135,15 +139,15 @@ export function createHostAutomaticSwitchAdapters(
          provider,
          deps.settings,
          deps.usageRateLimits,
@@ -996,7 +997,7 @@ index 371c91636764ee1449620213d5e8448480b90034..331d53f292bd5e3c0938c5a1ad99a7b6
 +        lane?.accountId ?? terminal.hostAccount
        ),
        label,
-       after: () => automaticAccountSwitchAfter(deps.settings(), provider),
+       ...managedSwitchHistory(provider, deps.settings, deps.usageRateLimits),
        idle: () => deps.hostAccountSelection(provider)?.accountMutationIdle() ?? true,
 -      stateKey: (now) => deps.stateKey(provider, now),
 +      stateKey: (now) => deps.stateKey(provider, now, lane && `:${lane.accountId()}`),
@@ -1007,7 +1008,7 @@ index 371c91636764ee1449620213d5e8448480b90034..331d53f292bd5e3c0938c5a1ad99a7b6
        ...(provider === 'codex'
          ? {
              advanceBlockedSelectionForResume: (input) =>
-@@ -184,7 +188,7 @@ export function createHostAutomaticSwitchAdapters(
+@@ -186,7 +190,7 @@ export function createHostAutomaticSwitchAdapters(
            return await switchAccountAfterLimit(
              { ...input, provider },
              {
@@ -1016,7 +1017,7 @@ index 371c91636764ee1449620213d5e8448480b90034..331d53f292bd5e3c0938c5a1ad99a7b6
                settings: deps.settings,
                saveState: (patch) => {
                  store.updateSettings?.(patch)
-@@ -212,8 +216,7 @@ export function createHostAutomaticSwitchAdapters(
+@@ -214,8 +218,7 @@ export function createHostAutomaticSwitchAdapters(
                  })
                  return recovery.transcriptPath
                },
@@ -1026,7 +1027,7 @@ index 371c91636764ee1449620213d5e8448480b90034..331d53f292bd5e3c0938c5a1ad99a7b6
              }
            )
          } finally {
-@@ -294,7 +297,7 @@ export function createHostAutomaticSwitchAdapters(
+@@ -295,7 +298,7 @@ export function createHostAutomaticSwitchAdapters(
    })
    return new Map<AutomaticSwitchProvider, AutomaticSwitchAdapter>([
      ...[
@@ -1105,10 +1106,10 @@ index 0000000000000000000000000000000000000000..1fcd17855202ce85f4c4cc0445a0fb2e
 +  }
 +}
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts b/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
-index 0234cd9b86b456b7a68f1cc3260d8625770c06d1..b53c686ef5abd8a22959d623b543fea4aa213a70 100644
+index 5f069d3174a03cc2192e28270a1d78aed3d59ca4..6f4548056c89e37c082d8a622b15caf014dd4d0e 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-runtime-metadata.ts
-@@ -24,7 +24,7 @@ import { isNativeLocalLocation as supportsCodexStructuredLocation } from '../../
+@@ -25,7 +25,7 @@ import { followsDesktopClaudeSelection } from '../../../claude/structured/launch
  import { supportsClaudeStructuredLocation } from '../../../claude/structured/launch/claude-structured-location-support'
  import { supportsAcpStructuredLocation } from '../../../acp/session/acp-structured-location-support'
  import { PI_RPC_RUNTIME_METADATA } from '../../../pi/rpc-runtime-metadata'
@@ -1117,7 +1118,7 @@ index 0234cd9b86b456b7a68f1cc3260d8625770c06d1..b53c686ef5abd8a22959d623b543fea4
  import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
  import {
    resolveStructuredClaudeAccountHomePath,
-@@ -229,7 +229,7 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
+@@ -233,7 +233,7 @@ export const STRUCTURED_AGENT_RUNTIME_CATALOG: readonly StructuredAgentRuntimeCa
              launchEnv,
              wslDistro: location?.wslDistro ?? null,
              ...(purpose === 'launch' || purpose === 'identity' ? { purpose: 'identity' } : {}),
@@ -1126,37 +1127,36 @@ index 0234cd9b86b456b7a68f1cc3260d8625770c06d1..b53c686ef5abd8a22959d623b543fea4
              getClaudeConfigDirectory: services.getClaudeConfigDirectory
            })
          )
-diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
-index 5dc7e5ee69428379f9239ab694473de245185efc..9e51a3d0133deeba61a7e343e3c77df0debb0c23 100644
---- a/src/main/runtime/orca-runtime-bot-session-host.ts
-+++ b/src/main/runtime/orca-runtime-bot-session-host.ts
-@@ -31,6 +31,7 @@ import type { BotWorkspacePlace } from '../../shared/bots/bot-spawned-agent-mute
- import { listeningClients } from './orchestration/federation/client-asks/client-ask-listeners'
- import { OrcaRuntimeWithBots } from './orca-runtime-bots'
- import { BotClaudeAccounts } from '../bots/bot-claude-account'
-+import { botClaudeStandInHost } from '../bots/bot-claude-stand-in-host'
- 
- /** The bot side of the structured chat host and phone attention, layered on the bots it reads. */
- export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots {
-@@ -38,7 +39,12 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots
-     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this abstract base is only ever instantiated as OrcaRuntimeService.
-     this as unknown as OrcaRuntimeService,
-     () => this.store?.getBots?.() ?? [],
--    () => this.store
-+    () => this.store,
-+    botClaudeStandInHost(
-+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: as above.
-+      () => this as unknown as OrcaRuntimeService,
-+      () => this.accounts.usageRateLimits()
-+    )
-   )
- 
-   protected abstract scrubBotToolSecrets(bot: WiredBot, agent?: BotAgent): Promise<void>
+diff --git a/src/main/runtime/agent-session/runtime-bots-part.ts b/src/main/runtime/agent-session/runtime-bots-part.ts
+index e0367d28ae542cd447c65fd48ed3cb99991b25fe..601ce5eae605e8f26ee986902c274ebaf44f6412 100644
+--- a/src/main/runtime/agent-session/runtime-bots-part.ts
++++ b/src/main/runtime/agent-session/runtime-bots-part.ts
+@@ -7,6 +7,7 @@ import {
+   type ExecutionHostId
+ } from '#shared/execution-host/execution-host'
+ import { BotClaudeAccounts } from '../../bots/bot-claude-account'
++import { botClaudeStandInHost } from '../../bots/bot-claude-stand-in-host'
+ import type { BotAccessRequestWatch } from '../../bots/access/bot-access-request-watch'
+ import type { BotChangeNotices } from '../../bots/core/bot-change-notices'
+ import type { WaitCancelRuntime } from '../../bots/automations/bot-wait-cancel'
+@@ -119,7 +120,11 @@ export class RuntimeBotsPart implements RuntimeBots, BotMessagingHosts {
+     this.botClaudeAccounts = new BotClaudeAccounts(
+       host.service,
+       () => this.wiredBots(),
+-      () => host.store
++      () => host.store,
++      botClaudeStandInHost(
++        () => host.service,
++        () => host.accounts.usageRateLimits()
++      )
+     )
+     this.announcements = new BotAnnouncements(deps, this.bots, () =>
+       this.botItems.needsYouCounts(Date.now())
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 65cebaa7e9b8295f4b01f2ab007ff581e1e52c28..a76c6886e1c404f8a28063235a8b536ed0bab922 100644
+index 661336df16e24dc2db78fbe6a448c53aaba7773c..006ba056aed1abbcb25b4c32f87ee8d34530fb72 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
-@@ -103,7 +103,11 @@ export const BOT_METHODS = [
+@@ -105,7 +105,11 @@ export const BOT_METHODS = [
        }
        const own: BotRosterEntry[] = []
        const store = runtime.peekStore()
@@ -1164,7 +1164,7 @@ index 65cebaa7e9b8295f4b01f2ab007ff581e1e52c28..a76c6886e1c404f8a28063235a8b536e
 +      const claudeAccounts = botClaudeAccountFields(
 +        store?.getBots?.() ?? [],
 +        store?.getSettings(),
-+        (botId) => runtime.botClaudeAccounts?.standInLabel(botId)
++        (botId) => runtime.parts.bots.botClaudeAccounts.standInLabel(botId)
 +      )
        for (const rosterEntry of roster) {
          const bot = records?.get(rosterEntry.id)

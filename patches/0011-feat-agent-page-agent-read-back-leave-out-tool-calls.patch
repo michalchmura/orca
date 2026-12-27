@@ -1,4 +1,4 @@
-From e089fd94fb6d61b09355eeba1afd282edf54fb2a Mon Sep 17 00:00:00 2001
+From c8afc26ce4cb8f655a72ecbce55363c73482d8f9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 12:44:30 +0000
 Subject: [PATCH] feat(agent): page agent read back, leave out tool calls, mark
@@ -16,8 +16,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/cli/agents/agent-read-older-host.test.ts  |  29 +++
  src/cli/specs/agent-conversations.ts          |  11 +-
  ...ctured-agent-session-conversation-reads.ts |  11 +-
- ...ed-agent-session-agent-read-paging.test.ts | 123 ++++++++++
- .../history/agent-read-journal-page.ts        | 222 ++++++++++++++----
+ ...ed-agent-session-agent-read-paging.test.ts | 123 +++++++++
+ .../history/agent-read-journal-page.ts        | 233 +++++++++++++-----
  .../agent-conversation-read.ts                | 128 ++++++++--
  ...ent-conversation-transcript-paging.test.ts |  96 ++++++++
  .../worker-transcript-local-read-types.ts     |   2 +
@@ -27,7 +27,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../agent-read-typed-in-orca.test.ts          |  35 +++
  .../agent-read-typed-in-orca.ts               |  18 ++
  .../rpc-contract/agent-conversation-params.ts |   6 +-
- 16 files changed, 660 insertions(+), 85 deletions(-)
+ 16 files changed, 662 insertions(+), 94 deletions(-)
  create mode 100644 src/cli/agents/agent-read-older-host.test.ts
  create mode 100644 src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-paging.test.ts
  create mode 100644 src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
@@ -158,10 +158,10 @@ index 56370a589a51b425077a00ff393b5706d44a3326..d36686836faf718ed326457de306af0c
    },
    {
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-index b79289ee4183958003c5b1c7ad1b39febd2beb3c..d5eb4b166d5e15e4fad10277f4165d3a352eb049 100644
+index d2cdd37901870937b62f239aefb4412078600f9e..a35eeba946da108cefe10eb9be025885826f7cb1 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-@@ -22,7 +22,8 @@ import type {
+@@ -21,7 +21,8 @@ import type {
  } from './structured-agent-session-host-types'
  import {
    readAgentJournalPage,
@@ -171,7 +171,7 @@ index b79289ee4183958003c5b1c7ad1b39febd2beb3c..d5eb4b166d5e15e4fad10277f4165d3a
  } from '../publication/history/agent-read-journal-page'
  import {
    queuedSendAnswer,
-@@ -109,7 +110,11 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
+@@ -105,7 +106,11 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
      automationRun: async (sessionId: string, messageId: string, inputIds: readonly string[]) =>
        (await journalOf(sessionId)).reads.automationRun(messageId, inputIds),
      /** Opened at rest; pending prompts wait only while the conversation can answer them. */
@@ -184,7 +184,7 @@ index b79289ee4183958003c5b1c7ad1b39febd2beb3c..d5eb4b166d5e15e4fad10277f4165d3a
        const journal = await journalOf(sessionId)
        const { deps, sessions, runtimeState } = context()
        const work = await hostStructuredAgentSessionCurrentWork(
-@@ -119,7 +124,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
+@@ -115,7 +120,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
        const actionable = work ? new Set(work.actionablePromptIds()) : null
        const page = await readAgentJournalPage(
          journal,
@@ -323,10 +323,10 @@ index 0000000000000000000000000000000000000000..20465b47da405e0fa34357fd4c6589aa
 +  ).rejects.toBeInstanceOf(AgentReadEntryNotFound)
 +})
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582c79d8f28 100644
+index a727826d8e5956cfd2b867e946d80a01902fa717..d26f9e4f57317491beba1509a7456bb53ccef345 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-@@ -1,14 +1,20 @@
+@@ -1,18 +1,21 @@
 -import type { AgentReadEntry } from '../../../../../shared/agent-conversations/agent-conversation-contracts'
 +import {
 +  AGENT_READ_MAX_WINDOWS,
@@ -344,11 +344,16 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
  } from '../../../../../shared/agent-session/agent-session-wire'
  import { isAgentSessionContextClear } from '../../../../../shared/agent-session/conversation-context/agent-session-context-clear'
  import type { AgentJournalRenderItem } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
+-import {
+-  agentJournalCardReturnedItemIds,
+-  type AgentJournalCardSubmission
+-} from '../../../../../shared/agent-session/requests/agent-session-queued-submission'
++import { agentJournalCardReturnedItemIds } from '../../../../../shared/agent-session/requests/agent-session-queued-submission'
 +import { isRootAgentJournalItem } from '../../../../../shared/agent-session/journal/agent-session-journal-producer'
  import type { AgentStatusState } from '../../../../../shared/agent-status/contracts/agent-status-types'
  import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
  import type { SqlAgentSessionJournal } from '../../../agent-session-journal/store/journal-sql-store'
-@@ -24,86 +30,196 @@ import {
+@@ -28,91 +31,197 @@ import {
  export type AgentReadJournalPage = {
    entries: AgentReadEntry[]
    limited: boolean
@@ -423,7 +428,7 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
 +  if (!result.ok) {
 +    throw new AgentReadEntryNotFound()
 +  }
-+  page.take(withLiveText(journal, result.page, readLive), result.page.hasOlder)
++  page.take(result.page, withLiveText(journal, result.page, readLive))
 +}
 +
 +async function readTail(
@@ -456,9 +461,9 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
 -          null
 -        )
 -      : page.items
--  const shown = pageEntries(items, page.hasOlder, request.limit, waiting)
+-  const shown = pageEntries(items, page.submissions, page.hasOlder, request.limit, waiting)
 -  const state = journalTurnState(
-+  entries.take(withLiveText(journal, page, readLive), page.hasOlder)
++  entries.take(page, withLiveText(journal, page, readLive))
 +  return journalTurnState(
      page.latestTurn,
      frame.acceptedUnopened === true,
@@ -495,10 +500,12 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
  
 -function pageEntries(
 -  items: readonly AgentJournalRenderItem[],
+-  submissions: readonly AgentJournalCardSubmission[],
 -  hasOlder: boolean,
 -  limit: number,
 -  waiting: (itemId: string) => boolean
 -): ShownEntries {
+-  const returned = agentJournalCardReturnedItemIds(submissions)
 -  const page = new PageBudget(limit)
 -  const newestFirst: AgentReadEntry[] = []
 -  let newest: AgentJournalRenderItem | undefined
@@ -509,6 +516,9 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
 -    ...(newest ? { newest } : {})
 -  })
 -  for (const item of items.toReversed()) {
+-    if (returned.has(item.itemId)) {
+-      continue
+-    }
 -    const entry = entryOf(item, waiting)
 -    if (entry) {
 -      if (!page.admit(entry)) {
@@ -547,14 +557,15 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
 +    return this.hasOlder && !this.full && this.newestFirst.length < (fill ? this.request.limit : 1)
 +  }
 +
-+  take(items: readonly AgentJournalRenderItem[], hasOlder: boolean): void {
-+    this.hasOlder = hasOlder
++  take(page: AgentSessionHistoryPage, items: readonly AgentJournalRenderItem[]): void {
++    this.hasOlder = page.hasOlder
++    const returned = agentJournalCardReturnedItemIds(page.submissions)
 +    const taken = items.findIndex((item) => item.itemId === this.oldest)
 +    const older =
 +      taken === -1 ? items.filter((item) => item.sequence < this.end) : items.slice(0, taken)
 +    this.end = items[0]?.sequence ?? this.end
 +    for (const item of older.toReversed()) {
-+      const entry = entryOf(item, this.waiting)
++      const entry = returned.has(item.itemId) ? null : entryOf(item, this.waiting)
 +      if (entry) {
 +        this.newest ??= { entry, item }
 +        if (!(this.request.messages && entry.kind === 'tool')) {
@@ -591,7 +602,7 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
  }
  
  /** The latest turn as this snapshot records it. `done` only for an explicitly successful turn
-@@ -112,7 +228,7 @@ function pageEntries(
+@@ -121,7 +230,7 @@ function pageEntries(
  function journalTurnState(
    latest: AgentSessionLatestTurn | null | undefined,
    acceptedUnopened: boolean,
@@ -600,7 +611,7 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
    unresolvedPrompt: boolean
  ): AgentStatusState | undefined {
    if (unresolvedPrompt) {
-@@ -121,8 +237,8 @@ function journalTurnState(
+@@ -130,8 +239,8 @@ function journalTurnState(
    if (acceptedUnopened || latest?.turn.state === 'running') {
      return 'working'
    }
@@ -611,7 +622,7 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
    return latest?.turn.state === 'completed' &&
      readAgentJournalTurnOutcome(latest.turn) === 'success' &&
      reply?.kind === 'message' &&
-@@ -152,7 +268,11 @@ function entryOf(
+@@ -161,7 +270,11 @@ function entryOf(
    if (!entry) {
      return null
    }
@@ -625,7 +636,7 @@ index a48028fb4c5eb213f1e3ab5b42e6f8ee5516764b..f1f0dcc01bcf15ffd9d8c2b37cfd9582
      return shown
    }
 diff --git a/src/main/runtime/agent-conversations/agent-conversation-read.ts b/src/main/runtime/agent-conversations/agent-conversation-read.ts
-index c4c1d309db89bf2a2bd141bed04eeb8d5f940bf7..e9c8cf72703e95c3cbe17a44c6e341b7c0ea2adc 100644
+index 7ff2ecc049d1eeeac8d9c0a5356f222e7417f035..6e6d9b97ab9f9a77d4d13bec1bec6fee45d16182 100644
 --- a/src/main/runtime/agent-conversations/agent-conversation-read.ts
 +++ b/src/main/runtime/agent-conversations/agent-conversation-read.ts
 @@ -1,12 +1,15 @@
@@ -653,7 +664,7 @@ index c4c1d309db89bf2a2bd141bed04eeb8d5f940bf7..e9c8cf72703e95c3cbe17a44c6e341b7
 +  type WorkerTranscriptReadResult
  } from '../orchestration/workers/transcripts/worker-transcript-read'
  import { agentHookServer } from '../../agent-hooks/server/agent-hook-server'
- import type { TerminalAgentTranscriptSource } from '../../agent-hooks/server/server-agent-identities'
+ import type { TerminalAgentTranscriptSource } from '../../agent-hooks/server/rows/terminal-agent-directory'
 @@ -29,7 +33,8 @@ import {
  import type { ResolvedAgentConversation } from './agent-conversation-address'
  import { AgentConversationRefusal } from './agent-conversation-refusal'
@@ -844,7 +855,7 @@ index c4c1d309db89bf2a2bd141bed04eeb8d5f940bf7..e9c8cf72703e95c3cbe17a44c6e341b7
  function transcriptTurnState(
 diff --git a/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts b/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d0367bfeb771c4ca56f9303f2b72e5df6297152
+index 0000000000000000000000000000000000000000..f3e659b4f08d444d886d7781e05ebf13f7dcf5e5
 --- /dev/null
 +++ b/src/main/runtime/agent-conversations/agent-conversation-transcript-paging.test.ts
 @@ -0,0 +1,96 @@
@@ -856,7 +867,7 @@ index 0000000000000000000000000000000000000000..7d0367bfeb771c4ca56f9303f2b72e5d
 +import type { AgentReadEntry } from '../../../shared/agent-conversations/agent-conversation-contracts'
 +import { createOrcaSessionId } from '../../../shared/agent-session/identity/orca-session-address'
 +import { agentHookServer } from '../../agent-hooks/server/agent-hook-server'
-+import type { TerminalAgentTranscriptSource } from '../../agent-hooks/server/server-agent-identities'
++import type { TerminalAgentTranscriptSource } from '../../agent-hooks/server/rows/terminal-agent-directory'
 +import type { RpcContext } from '../rpc/core'
 +import { readAgentConversation } from './agent-conversation-read'
 +
@@ -1061,10 +1072,10 @@ index 7f8c7f89889753bf4047c3d55938db25eb6e62d5..1aa6f33f29c525d4ed801c59743f20a7
      }
    } catch (error) {
 diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
-index 95e29b2f5c8a4b0666d17ad995b3d01413236e66..9aea6dffb46304fe5ef4df7560870fecec054bea 100644
+index b31048f26bdf24de3212036ee3f3a74394f00dd2..9e049d0479574dd025ebc77ab3f0af948a84e4dc 100644
 --- a/src/shared/agent-conversations/agent-conversation-contracts.ts
 +++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
-@@ -55,6 +55,9 @@ export type AgentReadEntry = AgentReadEntryBody & {
+@@ -57,6 +57,9 @@ export type AgentReadEntry = AgentReadEntryBody & {
    createdAt?: number
    /** Provenance derived strictly from host-written metadata, never by parsing message text. */
    authorType?: AgentReadAuthorType
@@ -1074,7 +1085,7 @@ index 95e29b2f5c8a4b0666d17ad995b3d01413236e66..9aea6dffb46304fe5ef4df7560870fec
    shortened?: true
  }
  
-@@ -79,10 +82,15 @@ export type AgentReadResult = {
+@@ -81,10 +84,15 @@ export type AgentReadResult = {
    entries: AgentReadEntry[]
    /** Conversation content was omitted or an entry was shortened. */
    limited: boolean
@@ -1090,7 +1101,7 @@ index 95e29b2f5c8a4b0666d17ad995b3d01413236e66..9aea6dffb46304fe5ef4df7560870fec
  
  /** Codes `orca agent` refusals carry in `--json`; the message says what to do. */
  export const AGENT_CONVERSATION_REFUSAL_CODES = {
-@@ -93,7 +101,8 @@ export const AGENT_CONVERSATION_REFUSAL_CODES = {
+@@ -95,7 +103,8 @@ export const AGENT_CONVERSATION_REFUSAL_CODES = {
    unavailable: 'agent_unavailable',
    noTranscript: 'agent_no_transcript',
    terminalUnsupported: 'agent_terminal_unsupported',

@@ -1,4 +1,4 @@
-From 60143e5f4def14e4930b95f3a1cf756ff78133d8 Mon Sep 17 00:00:00 2001
+From 7da1dbed1209c361138cd75995c46b07d9214862 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Wed, 23 Dec 2026 12:10:39 +0000
 Subject: [PATCH] feat(bots): use every Claude account before the next agent,
@@ -30,15 +30,15 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/main/bots/bot-claude-account-note.ts      |  11 +-
  src/main/bots/bot-claude-account.ts           |  25 ++-
  src/main/bots/bot-claude-stand-in.ts          |   9 +-
- src/main/bots/bot-provider-switch-sync.ts     |  11 +-
  src/main/bots/bot-worker-fallback.ts          |  18 ++
+ .../bots/chats/bot-provider-switch-sync.ts    |  11 +-
  ...agent-session-account-switch-controller.ts |   6 +
  ...session-usage-limit-fallback-order.test.ts |  76 +++++++
  ...gent-session-usage-limit-fallback-types.ts |   7 +
  ...ured-agent-session-usage-limit-fallback.ts |  23 +-
- .../runtime/orca-runtime-bot-session-host.ts  |   6 +
- .../start/local-worker-start-dispatch.ts      |  15 +-
- 18 files changed, 779 insertions(+), 43 deletions(-)
+ .../agent-session/runtime-bots-part.ts        |   2 +
+ .../start/local-worker-start-dispatch.ts      |  18 +-
+ 18 files changed, 778 insertions(+), 43 deletions(-)
  create mode 100644 src/main/bots/bot-agent-room.ts
  create mode 100644 src/main/bots/bot-agent-routing-host.ts
  create mode 100644 src/main/bots/bot-agent-routing.test.ts
@@ -73,7 +73,7 @@ index 80410ebcbd808bf5eddfa00791c698b637e9eeb6..c85b1c05330216dc28959ce555afea5f
        'New worktrees use agent-first creation; without --setup, setup runs only when the project runs it by default, and setup that includes shared orca.yaml commands is skipped until they are approved for the repository (approve them in Orca or pass --setup run). Repository start-immediately runs setup beside the agent; wait-for-setup gates agent readiness and task input.',
        'New worktrees without --name get the name Orca gives an unnamed workspace; the receipt names it. Servers older than this change still require --name.',
 diff --git a/src/main/bots/bot-agent-fallback.ts b/src/main/bots/bot-agent-fallback.ts
-index b89366f84d5365d22b1bedc55b5792cdee8b004f..25d132e9c352c9070e3c347fa5a3c51cfcf18690 100644
+index 9fb091880fb33e6b8148229ddabb60c19067af7b..c4f187c84d443fc8d0923606c5204a93e0c82168 100644
 --- a/src/main/bots/bot-agent-fallback.ts
 +++ b/src/main/bots/bot-agent-fallback.ts
 @@ -9,6 +9,8 @@ import type {
@@ -82,8 +82,8 @@ index b89366f84d5365d22b1bedc55b5792cdee8b004f..25d132e9c352c9070e3c347fa5a3c51c
  } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-types'
 +import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
 +import type { BotAgentRouting } from './bot-agent-routing'
- import type { BotController } from './bot-controller'
- import type { BotLookAroundStore } from './bot-look-around-store'
+ import type { BotController } from './core/bot-controller'
+ import type { BotLookAroundStore } from './look-around/bot-look-around-store'
  
 @@ -20,6 +22,10 @@ export type BotAgentFallbackDeps = {
    /** The host's settings, for the shared list a bot in `shared` mode follows. */
@@ -351,7 +351,7 @@ index 0000000000000000000000000000000000000000..c9a2ea6fff06f9cde1b9789edb5d746b
 +}
 diff --git a/src/main/bots/bot-agent-routing-host.ts b/src/main/bots/bot-agent-routing-host.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c1e93b3ef1544391fd78423d65f4246343c24185
+index 0000000000000000000000000000000000000000..ba71066495643510ee430961acb844fc955843a2
 --- /dev/null
 +++ b/src/main/bots/bot-agent-routing-host.ts
 @@ -0,0 +1,31 @@
@@ -371,11 +371,11 @@ index 0000000000000000000000000000000000000000..c1e93b3ef1544391fd78423d65f42463
 +      },
 +      spentUntil: (provider, account, demand, now) =>
 +        runtime()
-+          .getAutomaticSwitchRuntime()
++          .parts.usageLimits.getAutomaticSwitchRuntime()
 +          .adapters.get(provider)
 +          ?.targetHold?.(account, demand, now),
-+      claudeAccountOf: (botId) => runtime().botClaudeAccounts.accountOf(botId),
-+      claudeAccountIsOut: (account) => runtime().botClaudeAccounts.isOut(account)
++      claudeAccountOf: (botId) => runtime().parts.bots.botClaudeAccounts.accountOf(botId),
++      claudeAccountIsOut: (account) => runtime().parts.bots.botClaudeAccounts.isOut(account)
 +    }),
 +    database: (create) =>
 +      (create ? runtime().getOrchestrationDb() : runtime().getExistingOrchestrationDb())?.db ??
@@ -792,7 +792,7 @@ index 9399dafac4ffcf2b8c62d7624ad61555676ebf43..af56c8023225b267db9b92f58210bde2
        })
      }, RETRY_MS[attempt]).unref()
 diff --git a/src/main/bots/bot-claude-account.ts b/src/main/bots/bot-claude-account.ts
-index c73f50d6361f65fb6fc118836f6109bec75dc1fe..70f9a9456b7c14f488ef33ce0825a1c88263c92c 100644
+index b3505ba3c1c20ac1d7c8c2b5db6c122f124217ef..e5b0664bbf27a071388641e040077b075f067a52 100644
 --- a/src/main/bots/bot-claude-account.ts
 +++ b/src/main/bots/bot-claude-account.ts
 @@ -84,11 +84,16 @@ export class BotClaudeAccounts {
@@ -813,7 +813,7 @@ index c73f50d6361f65fb6fc118836f6109bec75dc1fe..70f9a9456b7c14f488ef33ce0825a1c8
    /** The account standing in for the bot's own one, for people to read; undefined on its own. */
    standInLabel(botId: string): string | undefined {
      const account = this.accountOf(botId)
-@@ -255,15 +260,23 @@ export class BotClaudeAccounts {
+@@ -256,15 +261,23 @@ export class BotClaudeAccounts {
      }
    }
  
@@ -829,7 +829,7 @@ index c73f50d6361f65fb6fc118836f6109bec75dc1fe..70f9a9456b7c14f488ef33ce0825a1c8
 -    const botId =
 +    return (
        (creator.orcaSessionId ? this.botOfChat(creator.orcaSessionId) : undefined) ??
-       this.botOfDispatch(db, db.resolveCreatorDispatchId(creator))
+       this.botOfDispatch(db, db.dispatchDepth.resolveCreatorDispatchId(creator))
 -    if (this.accountOf(botId)) {
 +    )
 +  }
@@ -876,19 +876,43 @@ index 7edcecb80dd3e3b8cfa2f5c0eab486fc04f86166..2489b6d95950cd4e9d48ff9d89ae61f9
        return undefined
      }
      this.moveTo(botId, own, next.candidate.id, { resetsAt: 0 })
-diff --git a/src/main/bots/bot-provider-switch-sync.ts b/src/main/bots/bot-provider-switch-sync.ts
-index c443adcf7f939df65027fa1013202328bb62e4cd..61eb06118f92439f964041a8504ef13b5b7373ea 100644
---- a/src/main/bots/bot-provider-switch-sync.ts
-+++ b/src/main/bots/bot-provider-switch-sync.ts
-@@ -14,6 +14,7 @@ import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/ag
- import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
- import type { ProviderSwitchSource } from '../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
- import { type BotAgentFallbackDeps, createBotAgentFallback } from './bot-agent-fallback'
-+import { installedBotAgentRouting } from './bot-agent-routing'
- import type { BotController } from './bot-controller'
- import { botHomeFolder } from './bot-home'
- import { linkBotOwnSkills } from './bot-own-skills'
-@@ -162,14 +163,20 @@ export function createBotProviderSwitchWiring(
+diff --git a/src/main/bots/bot-worker-fallback.ts b/src/main/bots/bot-worker-fallback.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..de4311f8bd7a9b39a36ba0471981af2d8b272b60
+--- /dev/null
++++ b/src/main/bots/bot-worker-fallback.ts
+@@ -0,0 +1,18 @@
++// A worker goes on with the agents of the bot that started it, not with the host's shared list.
++import {
++  effectiveBotFallbackEntries,
++  type BotFallbackEntry
++} from '../../shared/bots/bot-fallback-agents'
++import type { DispatchCreator } from '../runtime/orchestration/db/dispatch-depth'
++import type { OrcaRuntimeService } from '../runtime/orca-runtime'
++
++/** Undefined when no bot started the worker. */
++export function botWorkerFallbackEntries(
++  runtime: Pick<OrcaRuntimeService, 'parts' | 'peekStore'>,
++  creator: DispatchCreator
++): BotFallbackEntry[] | undefined {
++  const botId = runtime.parts.bots.botClaudeAccounts.starterOf(creator)
++  const store = botId ? runtime.peekStore() : undefined
++  const bot = store?.getBots?.().find(({ id }) => id === botId)
++  return bot && effectiveBotFallbackEntries(bot, store?.getSettings())
++}
+diff --git a/src/main/bots/chats/bot-provider-switch-sync.ts b/src/main/bots/chats/bot-provider-switch-sync.ts
+index 4defa5e52574641c188285d842cd9982dc340e7f..e6f4be0800e059fb9c2d0c2d30091ff4178162fa 100644
+--- a/src/main/bots/chats/bot-provider-switch-sync.ts
++++ b/src/main/bots/chats/bot-provider-switch-sync.ts
+@@ -18,6 +18,7 @@ import type {
+   ProviderSwitchedHook
+ } from '../../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
+ import { type BotAgentFallbackDeps, createBotAgentFallback } from '../bot-agent-fallback'
++import { installedBotAgentRouting } from '../bot-agent-routing'
+ import type { BotController } from '../core/bot-controller'
+ import { botHomeFolder } from '../workspaces/bot-home'
+ import { linkBotOwnSkills } from '../skills/bot-own-skills'
+@@ -173,14 +174,20 @@ export function createBotProviderSwitchWiring(
      lookAround?: BotAgentFallbackDeps['lookAround']
    }
  ) {
@@ -911,35 +935,11 @@ index c443adcf7f939df65027fa1013202328bb62e4cd..61eb06118f92439f964041a8504ef13b
      configuredPermissionMode: createConfiguredPermissionMode(deps)
    }
  }
-diff --git a/src/main/bots/bot-worker-fallback.ts b/src/main/bots/bot-worker-fallback.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..8a389afc535549a0a54c1dc973d8a731628dc0b9
---- /dev/null
-+++ b/src/main/bots/bot-worker-fallback.ts
-@@ -0,0 +1,18 @@
-+// A worker goes on with the agents of the bot that started it, not with the host's shared list.
-+import {
-+  effectiveBotFallbackEntries,
-+  type BotFallbackEntry
-+} from '../../shared/bots/bot-fallback-agents'
-+import type { DispatchCreator } from '../runtime/orchestration/db/dispatch-depth'
-+import type { OrcaRuntimeService } from '../runtime/orca-runtime'
-+
-+/** Undefined when no bot started the worker. */
-+export function botWorkerFallbackEntries(
-+  runtime: Partial<Pick<OrcaRuntimeService, 'botClaudeAccounts' | 'peekStore'>>,
-+  creator: DispatchCreator
-+): BotFallbackEntry[] | undefined {
-+  const botId = runtime.botClaudeAccounts?.starterOf(creator)
-+  const store = botId ? runtime.peekStore?.() : undefined
-+  const bot = store?.getBots?.().find(({ id }) => id === botId)
-+  return bot && effectiveBotFallbackEntries(bot, store?.getSettings())
-+}
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-index 9679590a93ac97d793093a896b16d4baaaf9c49a..eabe8db34acc35decd0d60e084402ba3829c6735 100644
+index d7ee1a777322b20103a40bb7ae8539303eb1240e..e8a9ccaf9e780e26b8497064bfea334932389a0e 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-@@ -274,6 +274,12 @@ export function createAccountSwitchController(
+@@ -284,6 +284,12 @@ export function createAccountSwitchController(
            const canNote = (cut: AutomaticAccountSwitchCut) =>
              cut.cut.turnEndedAt > adapter.after() &&
              isCurrent(cut) &&
@@ -1058,7 +1058,7 @@ index ccae1543b6e68bb886defb3749778df9e4c3559c..11841b364fda32f7e1596927c88ac612
  
  export type UsageLimitProviderFallbackDeps = {
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
-index be9c70d9d974f7f028c2125f307a549c732de207..d2c693de13a8777bc869d492189d81206858dbcf 100644
+index dc6717699ad581953c0a3ee80ef8194ca1266547..c4b335c8069de71c8c3d5d085eb0b274994b92f6 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
 @@ -15,6 +15,7 @@ import {
@@ -1126,38 +1126,34 @@ index be9c70d9d974f7f028c2125f307a549c732de207..d2c693de13a8777bc869d492189d8120
        return null
      }
 +    deps.host.usageLimitProviderFallback.limited?.(record, cut)
-     const outcome = await sendUsageLimitProviderFallback({
-       deps,
-       cold,
-diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
-index 9e51a3d0133deeba61a7e343e3c77df0debb0c23..e5b940bf3655009e5ffe1a547d8bb537818628f6 100644
---- a/src/main/runtime/orca-runtime-bot-session-host.ts
-+++ b/src/main/runtime/orca-runtime-bot-session-host.ts
-@@ -31,6 +31,7 @@ import type { BotWorkspacePlace } from '../../shared/bots/bot-spawned-agent-mute
- import { listeningClients } from './orchestration/federation/client-asks/client-ask-listeners'
- import { OrcaRuntimeWithBots } from './orca-runtime-bots'
- import { BotClaudeAccounts } from '../bots/bot-claude-account'
-+import { installBotAgentRouting } from '../bots/bot-agent-routing-host'
- import { botClaudeStandInHost } from '../bots/bot-claude-stand-in-host'
- 
- /** The bot side of the structured chat host and phone attention, layered on the bots it reads. */
-@@ -47,6 +48,11 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots
+     // As for the usual continue: a move never starts a stopped distro.
+     if (await deps.distroAsleep?.(id)) {
+       return null
+diff --git a/src/main/runtime/agent-session/runtime-bots-part.ts b/src/main/runtime/agent-session/runtime-bots-part.ts
+index 601ce5eae605e8f26ee986902c274ebaf44f6412..083e444cfa02970c091801da0154e1c7590afbd8 100644
+--- a/src/main/runtime/agent-session/runtime-bots-part.ts
++++ b/src/main/runtime/agent-session/runtime-bots-part.ts
+@@ -6,6 +6,7 @@ import {
+   LOCAL_EXECUTION_HOST_ID,
+   type ExecutionHostId
+ } from '#shared/execution-host/execution-host'
++import { installBotAgentRouting } from '../../bots/bot-agent-routing-host'
+ import { BotClaudeAccounts } from '../../bots/bot-claude-account'
+ import { botClaudeStandInHost } from '../../bots/bot-claude-stand-in-host'
+ import type { BotAccessRequestWatch } from '../../bots/access/bot-access-request-watch'
+@@ -126,6 +127,7 @@ export class RuntimeBotsPart implements RuntimeBots, BotMessagingHosts {
+         () => host.accounts.usageRateLimits()
+       )
      )
-   )
- 
-+  readonly botAgentRouting = installBotAgentRouting(
-+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: as above.
-+    () => this as unknown as OrcaRuntimeService
-+  )
-+
-   protected abstract scrubBotToolSecrets(bot: WiredBot, agent?: BotAgent): Promise<void>
- 
-   protected abstract readonly restoredMailRedrive: RestoredMailRedrive
++    installBotAgentRouting(() => host.service)
+     this.announcements = new BotAnnouncements(deps, this.bots, () =>
+       this.botItems.needsYouCounts(Date.now())
+     )
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index aea4777f145e11b2d0b82884743d0d7023ac73d9..40189b60611a608be80e2d1cc2a8c50faf7b2581 100644
+index 7e733c76824171886323816f3198655b3e03a9ea..7315ee46f2a87eb0845e2f90a93ebdbab845ae34 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-@@ -11,8 +11,10 @@ import {
+@@ -7,8 +7,10 @@ import {
    normalizeWorkerFallbackEntries,
    readWorkerFallbackEntries,
    resolveWorkerFallbackAgents,
@@ -1169,9 +1165,9 @@ index aea4777f145e11b2d0b82884743d0d7023ac73d9..40189b60611a608be80e2d1cc2a8c50f
  import type { WorkerStartInput } from './worker-start-input'
  import type { startLocalWorker } from './local-worker-start'
  import { startingDispatchCreator } from '../../runs/dispatch-creator'
-@@ -30,7 +32,9 @@ function fallbackStartOptions(
-     'resolveOrchestrationAgentLauncher' | 'getSharedFallbackAgents'
-   >,
+@@ -23,7 +25,9 @@ import type { WorkerEffect } from './placement/worker-placement-topology'
+ function fallbackStartOptions(
+   runtime: OrcaRuntimeService,
    params: WorkerStartInput,
 -  agent: string | undefined
 +  agent: string | undefined,
@@ -1180,16 +1176,19 @@ index aea4777f145e11b2d0b82884743d0d7023ac73d9..40189b60611a608be80e2d1cc2a8c50f
  ) {
    const requested =
      params.fallbackAgents === undefined
-@@ -38,7 +42,7 @@ function fallbackStartOptions(
+@@ -31,7 +35,10 @@ function fallbackStartOptions(
        : readWorkerFallbackEntries(params.fallbackAgents, params.fallbackEntries)
    const list = resolveWorkerFallbackAgents({
      requested,
 -    shared: requested === undefined ? runtime.getSharedFallbackAgents() : [],
-+    shared: requested === undefined ? (ofBot ?? runtime.getSharedFallbackAgents()) : [],
++    shared:
++      requested === undefined
++        ? (ofBot ?? runtime.parts.orchestration.getSharedFallbackAgents())
++        : [],
      movedByFallback: params.agentFallbackFrom !== undefined,
      modelPinned: params.model !== undefined,
      reusedTerminal: Boolean(params.terminal),
-@@ -139,6 +143,7 @@ export function createLocalWorkerStartDispatch(
+@@ -129,6 +136,7 @@ export function createLocalWorkerStartDispatch(
          { kind: 'setup', action: 'not_applicable', state: 'not_applicable' }
        ]
      : []
@@ -1197,19 +1196,19 @@ index aea4777f145e11b2d0b82884743d0d7023ac73d9..40189b60611a608be80e2d1cc2a8c50f
    const startOptions = {
      worktree: requestedWorktree,
      mode,
-@@ -148,7 +153,7 @@ export function createLocalWorkerStartDispatch(
+@@ -138,7 +146,7 @@ export function createLocalWorkerStartDispatch(
      baseBranch: params.baseBranch ?? null,
      terminal: params.terminal ?? null,
      agent: agent ?? null,
 -    ...fallbackStartOptions(runtime, params, agent),
 +    ...fallbackStartOptions(runtime, params, agent, botWorkerFallbackEntries(runtime, creator)),
-     // Mail from a reuse start that never binds still names the agent already running there.
-     launch: params.terminal
-       ? reusedWorkerLaunchReceipt(
-@@ -166,7 +171,7 @@ export function createLocalWorkerStartDispatch(
+     launch: launchReceipt,
+     timeoutMs: params.timeoutMs ?? 60_000,
+     setup: createsWorktree ? (params.setup ?? 'run') : 'not_applicable',
+@@ -149,7 +157,7 @@ export function createLocalWorkerStartDispatch(
        : 'existing_worktree'
    }
-   const started = db.createStartingWorkerDispatch({
+   const started = db.workerStarts.createStartingWorkerDispatch({
 -    creator: startingDispatchCreator(runtime, params.from, callerSession, callerScope),
 +    creator,
      maxDepth: runtime.getNestedWorkerMaxDepth(),
