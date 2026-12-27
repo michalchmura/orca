@@ -1,4 +1,4 @@
-From c77a65dd6e9f58d2b692d5cb0ad62a86f87b2aaf Mon Sep 17 00:00:00 2001
+From ab363047a0a839f58489efb10686c1a8fce7363b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
 Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
@@ -18,6 +18,7 @@ own icon in the app rail, below Orca's pages, and opens over the whole main area
 - Ways in without the rail: the command palette, `orca plugin open --panel <page>`
   and Settings. From another window it opens in the main one.
 - A short rail folds plugin pages into More before any of Orca's own.
+- A page with "workspaceList": "keep" leaves the workspace list beside it, as the person has it.
 - Turning the plugin off or removing it closes its page.
 - plugin-page-entry.test.tsx drives the real shell and rail, so it fails when an
   Orca change breaks the entry while this patch still applies.
@@ -26,47 +27,52 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  examples/plugins/hello-page/orca-pages.json   |  11 +
  examples/plugins/hello-page/orca-plugin.json  |  14 ++
- examples/plugins/hello-page/page.html         |  99 +++++++++
- examples/plugins/hello-page/panel.html        |  23 +++
+ examples/plugins/hello-page/page.html         |  99 ++++++++
+ examples/plugins/hello-page/panel.html        |  23 ++
  .../authoring/plugin-folder-validation.ts     |   4 +-
  src/cli/plugins/view/plugin-open-reply.ts     |   2 +-
  .../artifacts/plugin-artifact-validation.ts   |   5 +-
  .../plugins/discovery/plugin-discovery.ts     |   5 +-
  .../discovery/plugin-list-projection.ts       |   4 +-
  .../installation/plugin-install-staging.ts    |   4 +-
- .../plugins/pages/plugin-pages-file.test.ts   | 190 ++++++++++++++++++
- src/main/plugins/pages/plugin-pages-file.ts   |  49 +++++
+ .../plugins/pages/plugin-pages-file.test.ts   | 215 ++++++++++++++++++
+ src/main/plugins/pages/plugin-pages-file.ts   |  49 ++++
  .../app-shell/AppWorkspaceShellLazyHosts.tsx  |   8 +-
- .../src/app-shell/plugin-page-entry.test.tsx  | 137 +++++++++++++
+ .../src/app-shell/plugin-page-entry.test.tsx  | 137 +++++++++++
  .../open-app-view-in-main-window.ts           |   5 +
- .../app-rail/AppRail.plugin-pages.test.tsx    | 155 ++++++++++++++
+ .../app-rail/AppRail.plugin-pages.test.tsx    | 155 +++++++++++++
  .../src/components/app-rail/AppRail.tsx       |  21 +-
  .../src/components/app-rail/AppRailButton.tsx |   8 +-
  .../components/app-rail/AppRailMoreMenu.tsx   |   6 +-
  .../app-rail/app-rail-destinations.ts         |   3 +-
+ .../components/app-rail/app-rail-layout.ts    |  10 +-
+ .../bots/sidebar/sidebar-bots-card-pitch.ts   |   2 +-
  .../src/components/plugins/PluginsPage.tsx    |   5 +-
  .../page/PluginContributionActionPanel.tsx    |  11 +-
- .../plugins/rail-pages/PluginPageHost.tsx     |  54 +++++
+ .../plugins/rail-pages/PluginPageHost.tsx     |  70 ++++++
  .../rail-pages/PluginPageSurface.test.tsx     |  54 +++++
  .../plugins/rail-pages/PluginPageSurface.tsx  |  55 +++++
- .../plugins/rail-pages/PluginRailPages.tsx    | 152 ++++++++++++++
+ .../plugins/rail-pages/PluginRailPages.tsx    | 152 +++++++++++++
  .../plugins/rail-pages/orca-rail-names.ts     |  22 ++
- .../rail-pages/plugin-page-navigation.ts      |  34 ++++
- .../rail-pages/plugin-page-presence.ts        |  33 +++
+ .../rail-pages/plugin-page-navigation.ts      |  39 ++++
+ .../rail-pages/plugin-page-presence.ts        |  45 ++++
  .../rail-pages/plugin-page-quick-actions.ts   |  41 ++++
- .../plugin-page-view-request.test.ts          |  57 ++++++
- .../rail-pages/plugin-page-view-request.ts    |  50 +++++
+ .../plugin-page-view-request.test.ts          |  57 +++++
+ .../rail-pages/plugin-page-view-request.ts    |  50 ++++
  .../view/plugin-view-request-handler.ts       |   5 +
  .../declarative/PluginDeclarativePanel.tsx    |   5 +-
  .../plugin-panel-activity-items.ts            |   3 +-
+ .../sidebar/sidebar-activity-body.tsx         |   2 +-
+ .../use-worktree-cards-intro-notice.ts        |   2 +-
  ...e-worktree-jump-palette-project-targets.ts |   4 +-
- .../plugins/navigation/plugin-page-route.ts   |  41 ++++
- .../store/slices/ui/ui-slice-view-actions.ts  |   2 +
+ .../plugins/navigation/plugin-page-route.ts   |  59 +++++
+ .../store/slices/ui/ui-slice-contract-core.ts |   3 +
+ .../store/slices/ui/ui-slice-view-actions.ts  |  14 ++
  .../approval/plugin-update-access-growth.ts   |   3 +-
- src/shared/plugins/pages/plugin-pages.ts      |  85 ++++++++
- src/shared/plugins/plugin-list-entry.ts       |   2 +
+ src/shared/plugins/pages/plugin-pages.ts      | 109 +++++++++
+ src/shared/plugins/plugin-list-entry.ts       |   4 +
  .../main-window-view-request.ts               |   8 +-
- 42 files changed, 1451 insertions(+), 28 deletions(-)
+ 47 files changed, 1578 insertions(+), 34 deletions(-)
  create mode 100644 examples/plugins/hello-page/orca-pages.json
  create mode 100644 examples/plugins/hello-page/orca-plugin.json
  create mode 100644 examples/plugins/hello-page/page.html
@@ -353,14 +359,14 @@ index bade00e3ac385317f99749ae8bb41359752fa73d..b0793cd3e77e77a4c50d50bab9c1d7b0
        manifest,
        isDev
 diff --git a/src/main/plugins/discovery/plugin-list-projection.ts b/src/main/plugins/discovery/plugin-list-projection.ts
-index 6706e4b9fed390d78f27d4747817f40d2447f941..a070e1a98b2551bb6a97198020552e163b207e4f 100644
+index 6706e4b9fed390d78f27d4747817f40d2447f941..6d9e71cbfdee2964d89024e25e2ba62c7d1a34d6 100644
 --- a/src/main/plugins/discovery/plugin-list-projection.ts
 +++ b/src/main/plugins/discovery/plugin-list-projection.ts
 @@ -32,6 +32,7 @@ import {
    customEditorContentKind,
    customEditorFrame
  } from '../../../shared/plugins/contributions/plugin-custom-editor-contribution'
-+import { isPluginPage } from '../../../shared/plugins/pages/plugin-pages'
++import { projectPluginPage } from '../../../shared/plugins/pages/plugin-pages'
  import { pluginExecutionProfile } from '../../../shared/plugins/contributions/plugin-execution-profile'
  import { isRequiredTeamPluginInstall } from '../installation/plugin-team-install-policy'
  import { installedPluginReleasePolicyError } from '../activation/plugin-activation-policy'
@@ -370,7 +376,7 @@ index 6706e4b9fed390d78f27d4747817f40d2447f941..a070e1a98b2551bb6a97198020552e16
            tabKey: pluginPanelTabKey(plugin.pluginKey, panel.id),
 -          ...projectPluginPanelRetention(panel)
 +          ...projectPluginPanelRetention(panel),
-+          ...(isPluginPage(panel) ? { page: true as const } : {})
++          ...projectPluginPage(panel)
          })),
          customEditors: plugin.manifest.contributes.customEditors.map((editor, index) => ({
            id: editor.id,
@@ -398,10 +404,10 @@ index 4c0d404b224620b1685782cda658c0352e497b39..222741704981978c8fe0782a0a5ec1bf
      consentFingerprint: fingerprintPluginConsent(manifest, treeHash.hash)
 diff --git a/src/main/plugins/pages/plugin-pages-file.test.ts b/src/main/plugins/pages/plugin-pages-file.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..31ef3cf4b1f3c2de33ce963ee3fb5fc2c67d2e14
+index 0000000000000000000000000000000000000000..cb7a4bd08bb16378871deeb2de98ba08f131cf3e
 --- /dev/null
 +++ b/src/main/plugins/pages/plugin-pages-file.test.ts
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,215 @@
 +import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 +import type * as FsPromises from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
@@ -409,6 +415,7 @@ index 0000000000000000000000000000000000000000..31ef3cf4b1f3c2de33ce963ee3fb5fc2
 +import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 +import { pluginUpdateAccessGrowth } from '../../../shared/plugins/approval/plugin-update-access-growth'
 +import { pluginManifestSchema } from '../../../shared/plugins/manifest/plugin-manifest'
++import { projectPluginPage } from '../../../shared/plugins/pages/plugin-pages'
 +import { validateDeclaredPluginArtifacts } from '../artifacts/plugin-artifact-validation'
 +import { discoverPlugins, isInvalidDiscoveredPlugin } from '../discovery/plugin-discovery'
 +import { inspectPluginInstallTree } from '../installation/plugin-install-staging'
@@ -511,6 +518,30 @@ index 0000000000000000000000000000000000000000..31ef3cf4b1f3c2de33ce963ee3fb5fc2
 +  expect(await loadedPanels()).toEqual([
 +    SIDE,
 +    { id: 'home', title: 'Home', entry: 'page.html', page: true }
++  ])
++})
++
++it('reads what a page asks of the workspace list, and leaves out only a page that asks wrongly', async () => {
++  await declare({
++    pages: [
++      { id: 'board', title: 'Board', entry: 'page.html', workspaceList: 'keep' },
++      // The same page again, for an Orca that has pages and leaves one out over a setting it lacks.
++      { id: 'board', title: 'Board', entry: 'page.html' },
++      { id: 'odd', title: 'Odd', entry: 'page.html', workspaceList: 'beside' },
++      { id: 'report', title: 'Report', entry: 'page.html', workspaceList: 'hide' }
++    ]
++  })
++  const panels = await loadedPanels()
++  expect(panels).toEqual([
++    SIDE,
++    { id: 'board', title: 'Board', entry: 'page.html', workspaceList: 'keep', page: true },
++    { id: 'report', title: 'Report', entry: 'page.html', workspaceList: 'hide', page: true }
++  ])
++  // A panel is drawn in the sidebar, beside the list already.
++  expect(panels.map((panel) => projectPluginPage(Object(panel)))).toEqual([
++    {},
++    { page: true, keepsWorkspaceList: true },
++    { page: true }
 +  ])
 +})
 +
@@ -1157,6 +1188,43 @@ index f0e9ce086ef3ef1f9a87237c85f714b7c425c225..ac3a731844a6d61bb75045a179ef8a1d
        return
      }
      DESTINATION_OPEN[id](state)
+diff --git a/src/renderer/src/components/app-rail/app-rail-layout.ts b/src/renderer/src/components/app-rail/app-rail-layout.ts
+index 1bce6a494343a123822b363cb1adb0810e0c2682..3d5fa1b4fc26600b3fd328d0364f0d38727536a8 100644
+--- a/src/renderer/src/components/app-rail/app-rail-layout.ts
++++ b/src/renderer/src/components/app-rail/app-rail-layout.ts
+@@ -50,12 +50,16 @@ export const APP_RAIL_DESTINATION_IDS = [
+ ] as const
+ export type AppRailDestinationId = (typeof APP_RAIL_DESTINATION_IDS)[number]
+ 
+-type AppRailPageState = AppRailOnState & Pick<UISlice, 'activeView'>
++type AppRailPageState = AppRailOnState &
++  Pick<UISlice, 'activeView' | 'pluginPageKeepsWorkspaceList'>
+ 
+-/** A rail destination is open with the rail on: the page fills the width and the workspace list body collapses. */
++/** A rail destination is open with the rail on: the page fills the width and the workspace list body collapses,
++ *  unless it is a plugin's page that keeps the list. */
+ export function selectRailPageHidesWorkspaceList(state: AppRailPageState): boolean {
+   return (
+-    selectAppRailVisible(state) && APP_RAIL_DESTINATION_IDS.some((id) => id === state.activeView)
++    selectAppRailVisible(state) &&
++    APP_RAIL_DESTINATION_IDS.some((id) => id === state.activeView) &&
++    !(state.activeView === 'plugins' && state.pluginPageKeepsWorkspaceList)
+   )
+ }
+ 
+diff --git a/src/renderer/src/components/bots/sidebar/sidebar-bots-card-pitch.ts b/src/renderer/src/components/bots/sidebar/sidebar-bots-card-pitch.ts
+index 74e35b37164cfa7f2aa65511f44e8e5f0b9bb990..be3a169f8348612ce496b27bbcde88dba66196ff 100644
+--- a/src/renderer/src/components/bots/sidebar/sidebar-bots-card-pitch.ts
++++ b/src/renderer/src/components/bots/sidebar/sidebar-bots-card-pitch.ts
+@@ -15,7 +15,7 @@ let pitchedThisLaunch = false
+ export function useSidebarBotsCardPitch(): boolean {
+   const persistedUIReady = useAppStoreKey('persistedUIReady')
+   const hiddenByRailPage = useAppStoreFields(
+-    ['settings', 'activeView', 'appRailIntroStage'],
++    ['settings', 'activeView', 'appRailIntroStage', 'pluginPageKeepsWorkspaceList'],
+     selectRailPageHidesWorkspaceList
+   )
+   const proactiveSurfaceBusy = useAppStoreFields(
 diff --git a/src/renderer/src/components/plugins/PluginsPage.tsx b/src/renderer/src/components/plugins/PluginsPage.tsx
 index 4c475dc44b4d8a269c6eb2f06b5e0f71674950fd..4c18060f0f4ce94e1747e465031a143acb5787ea 100644
 --- a/src/renderer/src/components/plugins/PluginsPage.tsx
@@ -1213,20 +1281,35 @@ index f191fb320e830e0a3bd1174f45571cac262edd24..cb8205c0d8f9a49d7483497bae9e8151
        {unavailableReason ? (
 diff --git a/src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx b/src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..4477cdc20843b44955ca11ca21239d2d2df38bf6
+index 0000000000000000000000000000000000000000..e1cc4b9603e9929eca4516fc582f5bade590a629
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/PluginPageHost.tsx
-@@ -0,0 +1,54 @@
-+import { Suspense, useState } from 'react'
+@@ -0,0 +1,70 @@
++import { Suspense, useLayoutEffect, useState } from 'react'
 +import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 +import { RecoverableRenderErrorBoundary } from '@/components/error-boundaries/RecoverableRenderErrorBoundary'
 +import { useTranslate } from '@/i18n/use-translate'
 +import { cn } from '@/lib/class-names'
 +import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
++import { appStoreActions } from '@/store/actions'
++import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
 +import { usePluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
 +import { useAppStoreKey } from '@/store/use-app-store-keys'
++import { pluginPageKeepsWorkspaceList } from './plugin-page-presence'
 +
 +const PluginPageSurface = lazy(() => import('./PluginPageSurface'))
++
++/** Tells the layout whether the page in the Plugins view keeps the workspace list beside it. */
++function useWorkspaceListBesidePage(route: string | null): void {
++  // null at startup: what was saved still holds.
++  const keeps = usePluginPanelsStore((state) => pluginPageKeepsWorkspaceList(route, state))
++  // Why layout: the list changes in the frame that shows the page.
++  useLayoutEffect(() => {
++    if (keeps !== null) {
++      appStoreActions.setPluginPageKeepsWorkspaceList(keeps)
++    }
++  }, [keeps])
++}
 +
 +/**
 + * The open plugin page. Mounted beside the views, not inside the Plugins view, so a page that asked
@@ -1235,6 +1318,7 @@ index 0000000000000000000000000000000000000000..4477cdc20843b44955ca11ca21239d2d
 +export function PluginPageHost(): React.JSX.Element | null {
 +  const t = useTranslate()
 +  const route = usePluginPageRoute((state) => state.tabKey)
++  useWorkspaceListBesidePage(route)
 +  const pluginsViewOpen = useAppStoreKey('activeView', (view) => view === 'plugins')
 +  const shown = pluginsViewOpen ? route : null
 +  // `orca plugin shot --width` sizes the page for one capture.
@@ -1580,15 +1664,17 @@ index 0000000000000000000000000000000000000000..f70e666b62b795b9dd1d9fa49c621e52
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-navigation.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-navigation.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..1f94243f81b96c3d0954ef955dc700d5eda16fec
+index 0000000000000000000000000000000000000000..27ce731fff734b266f836e0cbd3b3bb08e254158
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/plugin-page-navigation.ts
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,39 @@
 +import { navigateFromRail } from '@/components/app-rail/app-rail-navigation'
 +import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
 +import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
 +import { useAppStore } from '@/store/index'
++import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
 +import { setPluginPageRoute } from '@/store/plugins/navigation/plugin-page-route'
++import { pluginPageKeepsWorkspaceList } from './plugin-page-presence'
 +
 +/** Opens a plugin's page in the main window, after Settings' discard check. */
 +export function openPluginPage(tabKey: string): void {
@@ -1607,6 +1693,9 @@ index 0000000000000000000000000000000000000000..1f94243f81b96c3d0954ef955dc700d5
 +  useAppStore.getState().openPluginsPage()
 +  // After, since opening the Plugins view shows its catalog.
 +  setPluginPageRoute(tabKey)
++  // In the same step, so the list is never hidden for a moment under a page that keeps it.
++  const keeps = pluginPageKeepsWorkspaceList(tabKey, usePluginPanelsStore.getState())
++  useAppStore.getState().setPluginPageKeepsWorkspaceList(keeps === true)
 +}
 +
 +export function closePluginPage(): void {
@@ -1620,10 +1709,10 @@ index 0000000000000000000000000000000000000000..1f94243f81b96c3d0954ef955dc700d5
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-presence.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-presence.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..74affa3828fe31114f07ea51e4a027ef147f7cf5
+index 0000000000000000000000000000000000000000..ff521c0588d6e190c3c4f7e43e50d0a6d27288de
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/rail-pages/plugin-page-presence.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,45 @@
 +import type { PluginHostListEntry } from '../../../../../shared/plugins/plugin-list-entry'
 +import {
 +  isLivePlugin,
@@ -1656,6 +1745,18 @@ index 0000000000000000000000000000000000000000..74affa3828fe31114f07ea51e4a027ef
 +  return (
 +    isLivePlugin(plugin) && !plugin.panels.some((panel) => panel.page && panel.tabKey === tabKey)
 +  )
++}
++
++/** Whether the page keeps the workspace list beside it; null while its plugin is not loaded yet. */
++export function pluginPageKeepsWorkspaceList(
++  tabKey: string | null,
++  state: { plugins: readonly PluginHostListEntry[]; fetchStatus: PluginPanelsFetchStatus }
++): boolean | null {
++  const page = state.plugins.flatMap(({ panels }) => panels).find((p) => p.tabKey === tabKey)
++  if (page) {
++    return page.keepsWorkspaceList === true
++  }
++  return tabKey === null || state.fetchStatus === 'ready' ? false : null
 +}
 diff --git a/src/renderer/src/components/plugins/rail-pages/plugin-page-quick-actions.ts b/src/renderer/src/components/plugins/rail-pages/plugin-page-quick-actions.ts
 new file mode 100644
@@ -1893,6 +1994,32 @@ index 1b175c618ac670380c97d86f9a544d7a913191fa..5f1e9c6777ec1651ccaa63cd14cc89fe
    return panels.map((panel) => ({
      id: panel.tabKey,
      pluginKey: panel.pluginKey,
+diff --git a/src/renderer/src/components/sidebar/sidebar-activity-body.tsx b/src/renderer/src/components/sidebar/sidebar-activity-body.tsx
+index f20b563ee2e1c2c1b458d5ac3bc2a58342db6b37..5448dd5038b153583ff82ce5bf16b7928e26bba4 100644
+--- a/src/renderer/src/components/sidebar/sidebar-activity-body.tsx
++++ b/src/renderer/src/components/sidebar/sidebar-activity-body.tsx
+@@ -23,7 +23,7 @@ export function SidebarActivityBody({
+   countTarget?: HTMLElement | null
+ }): React.JSX.Element | null {
+   const hiddenByRailPage = useAppStoreFields(
+-    ['activeView', 'settings', 'appRailIntroStage'],
++    ['activeView', 'settings', 'appRailIntroStage', 'pluginPageKeepsWorkspaceList'],
+     selectRailPageHidesWorkspaceList
+   )
+   const visible = props.active && !hiddenByRailPage
+diff --git a/src/renderer/src/components/sidebar/workspace-card/template/use-worktree-cards-intro-notice.ts b/src/renderer/src/components/sidebar/workspace-card/template/use-worktree-cards-intro-notice.ts
+index 5897d4b8ce0c161d5547043154dc913f2370026f..03712e7ad3d16c5084a6d7ef49ff10504d1b2778 100644
+--- a/src/renderer/src/components/sidebar/workspace-card/template/use-worktree-cards-intro-notice.ts
++++ b/src/renderer/src/components/sidebar/workspace-card/template/use-worktree-cards-intro-notice.ts
+@@ -62,7 +62,7 @@ export function useWorktreeCardsIntroNotice(): WorktreeCardsIntroNoticeState | n
+     selectOnboardingSettled
+   )
+   const hiddenByRailPage = useAppStoreFields(
+-    ['settings', 'activeView', 'appRailIntroStage'],
++    ['settings', 'activeView', 'appRailIntroStage', 'pluginPageKeepsWorkspaceList'],
+     selectRailPageHidesWorkspaceList
+   )
+   const railIntroOpen = useAppStoreKey('appRailIntroStage', (stage) => stage != null)
 diff --git a/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts b/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
 index fa61a1f6ec332b0cfe565292ca6773226754a988..d41eef32fd5d5be3e8e9463dcac9254f857aa9b9 100644
 --- a/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
@@ -1917,14 +2044,15 @@ index fa61a1f6ec332b0cfe565292ca6773226754a988..d41eef32fd5d5be3e8e9463dcac9254f
    )
 diff --git a/src/renderer/src/store/plugins/navigation/plugin-page-route.ts b/src/renderer/src/store/plugins/navigation/plugin-page-route.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee6a74cde45f4bc8155f56950ea88291a4c41de6
+index 0000000000000000000000000000000000000000..f84625b88909f76abb8f35c63d4b25867d9012c9
 --- /dev/null
 +++ b/src/renderer/src/store/plugins/navigation/plugin-page-route.ts
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,59 @@
 +import { create } from 'zustand'
 +import { isPluginPanelTabKey } from '../../../../../shared/plugins/frames/plugin-tab-key'
 +
 +const STORAGE_KEY = 'orca.openPluginPage'
++const KEEPS_LIST_KEY = 'orca.openPluginPage.keepsWorkspaceList'
 +
 +function readSavedPage(): string | null {
 +  try {
@@ -1937,44 +2065,79 @@ index 0000000000000000000000000000000000000000..ee6a74cde45f4bc8155f56950ea88291
 +
 +/**
 + * The plugin page the Plugins view shows, by tab key; null shows the plugin catalog. A page has no
-+ * view of its own: the Plugins view already hides the workspace list and the right sidebar, keeps
++ * view of its own: the Plugins view already hides the workspace list (unless the page keeps it) and the right sidebar, keeps
 + * workspace shortcuts off, comes back after a restart and closes to the view before it.
 + */
 +export const usePluginPageRoute = create<{ tabKey: string | null }>()(() => ({
 +  tabKey: readSavedPage()
 +}))
 +
-+/** Saved here, not with the view, so an Orca without pages opens the catalog instead. */
-+export function setPluginPageRoute(tabKey: string | null): void {
-+  usePluginPageRoute.setState({ tabKey })
++function save(key: string, value: string | null): void {
 +  try {
-+    if (tabKey === null) {
-+      window.localStorage.removeItem(STORAGE_KEY)
++    if (value === null) {
++      window.localStorage.removeItem(key)
 +    } else {
-+      window.localStorage.setItem(STORAGE_KEY, tabKey)
++      window.localStorage.setItem(key, value)
 +    }
 +  } catch {
 +    // Storage can be blocked; only reopening the page after a restart is lost.
 +  }
 +}
 +
++/** Saved here, not with the view, so an Orca without pages opens the catalog instead. */
++export function setPluginPageRoute(tabKey: string | null): void {
++  usePluginPageRoute.setState({ tabKey })
++  save(STORAGE_KEY, tabKey)
++}
++
++/** Whether the open page keeps the workspace list, saved so a restart draws it before plugins load. */
++export function readPluginPageKeepsList(): boolean {
++  try {
++    return window.localStorage.getItem(KEEPS_LIST_KEY) !== null
++  } catch {
++    return false
++  }
++}
++
++export function savePluginPageKeepsList(keeps: boolean): void {
++  save(KEEPS_LIST_KEY, keeps ? '1' : null)
++}
++
 +/** The view is open but shows a plugin's page, so going to it must still show its own content. */
 +export function pluginPageCovers(view: string): boolean {
 +  return view === 'plugins' && usePluginPageRoute.getState().tabKey !== null
 +}
+diff --git a/src/renderer/src/store/slices/ui/ui-slice-contract-core.ts b/src/renderer/src/store/slices/ui/ui-slice-contract-core.ts
+index cb4fd837ce0a8ec9bb0503d18c4b19570ca9768c..110368e1e33e3712ff984da8ebab8cbe8bfd4b12 100644
+--- a/src/renderer/src/store/slices/ui/ui-slice-contract-core.ts
++++ b/src/renderer/src/store/slices/ui/ui-slice-contract-core.ts
+@@ -194,6 +194,9 @@ export type UISliceCore = {
+   previousViewBeforeMobile: Exclude<UiViewHistory, 'mobile'>
+   previousViewBeforePlugins: Exclude<UiViewHistory, 'plugins'>
+   previousViewBeforeArtifacts: Exclude<UiViewHistory, 'artifacts'>
++  /** The plugin page in the Plugins view leaves the workspace list as the person has it. */
++  pluginPageKeepsWorkspaceList: boolean
++  setPluginPageKeepsWorkspaceList: (keeps: boolean) => void
+   setActiveView: (view: UISliceCore['activeView']) => void
+   taskPageData: TaskPageData
+   taskResumeState: TaskResumeState | undefined
 diff --git a/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts b/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts
-index 2ab185bf6e7a18184406cb17650246f697823a00..db7cf10cf8cfdcdb98a92c1d8430d1300489b77f 100644
+index 2ab185bf6e7a18184406cb17650246f697823a00..158780f150951575cf4d2d880107983400563c2e 100644
 --- a/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts
 +++ b/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts
-@@ -5,6 +5,7 @@ import { rewindHistoryIndexPastView } from './workspace-navigation-history'
+@@ -5,6 +5,11 @@ import { rewindHistoryIndexPastView } from './workspace-navigation-history'
  import { isAutomationsHistoryEntry } from './automations-page-location'
  import { appendAutomationsPageEntry } from './automations-page-history'
  import type { AppStoreGet, AppStoreSet } from '../../types'
-+import { setPluginPageRoute } from '../../plugins/navigation/plugin-page-route'
++import {
++  readPluginPageKeepsList,
++  savePluginPageKeepsList,
++  setPluginPageRoute
++} from '../../plugins/navigation/plugin-page-route'
  
  export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial<UISlice> {
    return {
-@@ -184,6 +185,7 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
+@@ -184,12 +189,21 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
          routeAppViewToMainWindow({ view: 'plugins' })
          return
        }
@@ -1982,6 +2145,20 @@ index 2ab185bf6e7a18184406cb17650246f697823a00..db7cf10cf8cfdcdb98a92c1d8430d130
        set((state) => ({
          activeView: 'plugins',
          previousViewBeforePlugins:
+           state.activeView === 'plugins' ? state.previousViewBeforePlugins : state.activeView
+       }))
+     },
++    pluginPageKeepsWorkspaceList: readPluginPageKeepsList(),
++    setPluginPageKeepsWorkspaceList: (keeps) => {
++      // Another window may still hold an older page.
++      if (isMainWindow()) {
++        savePluginPageKeepsList(keeps)
++      }
++      set({ pluginPageKeepsWorkspaceList: keeps })
++    },
+     closePluginsPage: () =>
+       set((state) => ({
+         activeView: state.previousViewBeforePlugins
 diff --git a/src/shared/plugins/approval/plugin-update-access-growth.ts b/src/shared/plugins/approval/plugin-update-access-growth.ts
 index 24909fc6269d5e6db7f377d58a3b00e30fc08495..f1ca590fb6b016d79a368bea6f52ad7e83b8034f 100644
 --- a/src/shared/plugins/approval/plugin-update-access-growth.ts
@@ -1998,10 +2175,10 @@ index 24909fc6269d5e6db7f377d58a3b00e30fc08495..f1ca590fb6b016d79a368bea6f52ad7e
      const field = (key: string): unknown => (key in entry ? entry[key] : null)
 diff --git a/src/shared/plugins/pages/plugin-pages.ts b/src/shared/plugins/pages/plugin-pages.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..642a9383ff02240a167ccbdc4ebfb89afc2ff8aa
+index 0000000000000000000000000000000000000000..677f2858775883a9f2ff22f6f2cf361dc0829ce0
 --- /dev/null
 +++ b/src/shared/plugins/pages/plugin-pages.ts
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,109 @@
 +import { z } from 'zod'
 +import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 +import type { PluginPanelContribution } from '../contributions/plugin-panel-contribution'
@@ -2024,10 +2201,25 @@ index 0000000000000000000000000000000000000000..642a9383ff02240a167ccbdc4ebfb89a
 +  })
 +)
 +
-+type PluginPageContribution = PluginPanelContribution & { page: true }
++/** What only a page may set. `workspaceList: "keep"` leaves the workspace list as the person has it,
++ *  instead of hiding it while the page is open. */
++const pluginPageLayoutSchema = lazyZodSchema(() =>
++  z.looseObject({ workspaceList: z.enum(['hide', 'keep']).optional() })
++)
++type PluginPageLayout = { workspaceList?: 'hide' | 'keep' }
++
++type PluginPageContribution = PluginPanelContribution & PluginPageLayout & { page: true }
 +
 +export function isPluginPage(panel: object): panel is PluginPageContribution {
 +  return 'page' in panel && panel.page === true
++}
++
++/** What the plugin list says about a page; nothing for a sidebar panel. */
++export function projectPluginPage(panel: object): { page?: true; keepsWorkspaceList?: true } {
++  if (!isPluginPage(panel)) {
++    return {}
++  }
++  return { page: true, ...(panel.workspaceList === 'keep' ? { keepsWorkspaceList: true } : {}) }
 +}
 +
 +/** Adds the pages the file declares. One that breaks a panel rule, or whose entry has a problem, is
@@ -2057,20 +2249,29 @@ index 0000000000000000000000000000000000000000..642a9383ff02240a167ccbdc4ebfb89a
 +    return refuse(file.error.issues.map((issue) => issue.message).join('; '))
 +  }
 +  const warnings: string[] = []
-+  const pages: PluginPanelContribution[] = []
++  const accepted: PluginPanelContribution[] = []
++  const pages: PluginPageContribution[] = []
 +  const { contributes } = manifest
-+  for (const [index, page] of file.data.pages.entries()) {
++  for (const [index, declared] of file.data.pages.entries()) {
++    const layout = pluginPageLayoutSchema.safeParse(declared)
++    if (!layout.success) {
++      const reason = layout.error.issues.map((issue) => issue.message).join('; ')
++      warnings.push(`${PLUGIN_PAGES_FILENAME}: page ${index + 1} is left out: ${reason}`)
++      continue
++    }
++    const { workspaceList, ...page } = layout.data
 +    // The manifest's own parser, so a page meets every rule a panel does, unique ids included.
-+    const panels = [...contributes.panels, ...pages, page]
++    const panels = [...contributes.panels, ...accepted, page]
 +    const parsed = parseHostPluginManifest({ ...manifest, contributes: { ...contributes, panels } })
-+    const accepted = parsed.ok ? parsed.manifest.contributes.panels.at(-1) : undefined
++    const panel = parsed.ok ? parsed.manifest.contributes.panels.at(-1) : undefined
 +    const problem = !parsed.ok
 +      ? parsed.error.replaceAll(`contributes.panels[${panels.length - 1}]`, `pages[${index}]`)
-+      : accepted
-+        ? await entryProblem(accepted.entry)
++      : panel
++        ? await entryProblem(panel.entry)
 +        : 'not a page'
-+    if (parsed.ok && accepted && problem === null) {
-+      pages.push(accepted)
++    if (parsed.ok && panel && problem === null) {
++      accepted.push(panel)
++      pages.push({ ...panel, ...(workspaceList ? { workspaceList } : {}), page: true })
 +      warnings.push(...(parsed.warnings ?? []))
 +    } else {
 +      warnings.push(`${PLUGIN_PAGES_FILENAME}: page ${index + 1} is left out: ${problem}`)
@@ -2081,22 +2282,24 @@ index 0000000000000000000000000000000000000000..642a9383ff02240a167ccbdc4ebfb89a
 +      ...manifest,
 +      contributes: {
 +        ...contributes,
-+        panels: [...contributes.panels, ...pages.map((page) => ({ ...page, page: true as const }))]
++        panels: [...contributes.panels, ...pages]
 +      }
 +    },
 +    warnings
 +  }
 +}
 diff --git a/src/shared/plugins/plugin-list-entry.ts b/src/shared/plugins/plugin-list-entry.ts
-index 04caeb0f851710f2dbf4081093f4508bb0b98023..26c72d9c60fa85ebdf6f784471cb7bcbcf834c84 100644
+index 04caeb0f851710f2dbf4081093f4508bb0b98023..a99f1284958aef670f02c1e1302e8c06ffb9b2fa 100644
 --- a/src/shared/plugins/plugin-list-entry.ts
 +++ b/src/shared/plugins/plugin-list-entry.ts
-@@ -20,6 +20,8 @@ export type PluginHostPanel = {
+@@ -20,6 +20,10 @@ export type PluginHostPanel = {
    /** The html panel's manifest set `whenHidden: "keep"`. Absent when it did not, and on older
     *  hosts, which close a hidden panel as before. */
    retainWhenHidden?: true
 +  /** A full page opened from the app rail, not a right-sidebar tab. Absent on older hosts. */
 +  page?: true
++  /** The page set `workspaceList: "keep"`: the workspace list stays beside it. */
++  keepsWorkspaceList?: true
  }
  
  /** pending awaits consent; idle defers worker startup; errored exhausted retries or failed startup. */
