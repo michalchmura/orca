@@ -1,4 +1,4 @@
-From 7b9b51f58e8521b405f9a6b119b6d6eae1be2786 Mon Sep 17 00:00:00 2001
+From f1967dc09b7ec7bf347a6ba8bb51090462d713ce Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 22:24:56 +0000
 Subject: [PATCH] feat(permissions): only a person widens agent permissions or
@@ -24,24 +24,27 @@ a fork of a chat. A mode or launch
 arguments there may not give more than a person set for that agent or that automation. Launches
 that name no mode, scheduled runs, bots and workers start as before.
 
+The older form of the default setting and a project's source control actions follow the rule too.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../orchestration-compatibility-envelope.ts   |  39 ++-
  .../bot-home-permission-sync.test.ts          |   4 +-
  .../orchestration-caller-identity.ts          |   2 +
  .../remote-owned-approval.test.ts             |  43 +++
- .../launch-permission-widening.test.ts        | 291 ++++++++++++++++++
+ .../launch-permission-widening.test.ts        | 321 ++++++++++++++++++
  .../rpc/callers/launch-permission-widening.ts | 153 +++++++++
  .../rpc/callers/permission-widening-gate.ts   |  83 +++++
  .../rpc/methods/agent-launch/agent-launch.ts  |  23 +-
  .../rpc/methods/automations/automations.ts    |   3 +
  src/main/runtime/rpc/methods/bots-update.ts   |   9 +
  .../rpc/methods/bots/roster/bots-create.ts    |   5 +
- .../client-agent-launch-settings-method.ts    |  18 ++
+ .../client-agent-launch-settings-method.ts    |  18 +
  .../rpc/methods/client-state/client-ui.ts     |  18 +-
  .../access/worker-approval-access.ts          |  68 ++++
  .../release/worker-release.test-fixture.ts    |   1 +
- ...-agent-session-permission-widening.test.ts |  75 +++++
+ src/main/runtime/rpc/methods/projects/repo.ts |  23 +-
+ ...-agent-session-permission-widening.test.ts |  75 ++++
  ...structured-agent-session-create-handler.ts |  13 +
  .../rpc/methods/terminal/agent-session.ts     |  20 +-
  .../methods/workspaces/folder-workspace.ts    |   2 +
@@ -49,7 +52,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../callers/orchestration-session-caller.ts   |  15 +-
  ...orchestration-session-launch-proof.test.ts |  23 ++
  .../orchestration-compatibility-evidence.ts   |   3 +
- 23 files changed, 890 insertions(+), 28 deletions(-)
+ 24 files changed, 934 insertions(+), 37 deletions(-)
  create mode 100644 src/main/runtime/rpc/callers/launch-permission-widening.test.ts
  create mode 100644 src/main/runtime/rpc/callers/launch-permission-widening.ts
  create mode 100644 src/main/runtime/rpc/callers/permission-widening-gate.ts
@@ -256,10 +259,10 @@ index 73764983fc4af58ca680d193e80a0209991808b3..d660a26921ff5fad57ad72d373936d9a
            prompt: second.approvalId,
 diff --git a/src/main/runtime/rpc/callers/launch-permission-widening.test.ts b/src/main/runtime/rpc/callers/launch-permission-widening.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ba464d5b8473f0fc9b8a0ae1d0e387e01ca862ae
+index 0000000000000000000000000000000000000000..3b128acfa1182ee0c32e9dbb9c7853f5da16ce0e
 --- /dev/null
 +++ b/src/main/runtime/rpc/callers/launch-permission-widening.test.ts
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,321 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest'
 +import type { AutomationLaunchSetup } from '../../../../shared/automations/launch/automation-launch-types'
 +import type { OrcaRuntimeService } from '../../orca-runtime'
@@ -267,7 +270,8 @@ index 0000000000000000000000000000000000000000..ba464d5b8473f0fc9b8a0ae1d0e387e0
 +import { RpcDispatcher } from '../dispatcher'
 +import { AGENT_LAUNCH_METHODS } from '../methods/agent-launch/agent-launch'
 +import { AUTOMATION_METHODS } from '../methods/automations/automations'
-+import { FOLDER_WORKSPACE_METHODS } from '../methods/workspaces/folder-workspace'
++import { CLIENT_UI_METHODS } from '../methods/client-state/client-ui'
++import { REPO_METHODS } from '../methods/projects/repo'
 +import { WORKTREE_METHODS } from '../methods/workspaces/worktree'
 +import { AGENT_SESSION_METHODS } from '../methods/terminal/agent-session'
 +import { randomUUID } from 'node:crypto'
@@ -299,7 +303,9 @@ index 0000000000000000000000000000000000000000..ba464d5b8473f0fc9b8a0ae1d0e387e0
 +    createAutomation: start,
 +    updateAutomation: start,
 +    parts: { workspaceCreation: { dedupeWorktreeCreate: start } },
-+    createFolderWorkspace: start
++    createFolderWorkspace: start,
++    clientSettings: { mutateAgentLaunch: start, update: start },
++    updateRepo: start
 +  }
 +  const dispatcher = new RpcDispatcher({
 +    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: these methods read only the fields above before they start anything.
@@ -309,7 +315,8 @@ index 0000000000000000000000000000000000000000..ba464d5b8473f0fc9b8a0ae1d0e387e0
 +      ...AUTOMATION_METHODS,
 +      ...AGENT_SESSION_METHODS,
 +      ...WORKTREE_METHODS,
-+      ...FOLDER_WORKSPACE_METHODS
++      ...CLIENT_UI_METHODS,
++      ...REPO_METHODS
 +    ]
 +  })
 +  return dispatcher.dispatch({ id: 'r1', authToken: 't', method, params }, transport)
@@ -551,6 +558,32 @@ index 0000000000000000000000000000000000000000..ba464d5b8473f0fc9b8a0ae1d0e387e0
 +    await expectStarted('automation.update', edit(pick('full-access')), person)
 +  })
 +})
++
++describe('an agent changing what later launches use', () => {
++  const recipe = { agentId: 'claude', surface: 'terminal', agentArgs: '--permission-mode auto' }
++  const repoUpdate = (updates: object) => ({ repo: 'id:r1', updates })
++  const actions = repoUpdate({ sourceControlAi: { actionOverrides: { fixChecks: recipe } } })
++  const raised: [string, Record<string, unknown>][] = [
++    ['settings.mutateAgentLaunch', { type: 'permissions', mode: 'manual' }],
++    ['settings.mutateAgentLaunch', { type: 'permission', choice: 'own' }],
++    ['settings.update', { nativeChatPermissionMode: 'full-access' }],
++    ['settings.update', { agentDefaultArgs: { claude: '--permission-mode auto' } }],
++    ['settings.update', { agentDefaultEnv: { claude: { A: 'b' } } }],
++    ['repo.update', actions],
++    // Clearing them drops what a person set there.
++    ['repo.update', repoUpdate({ sourceControlAi: null })]
++  ]
++  it.each(raised)('%s refuses %j, which a person may do', async (method, params) => {
++    await expectRefused(method, params)
++    await expectStarted(method, params, person)
++  })
++
++  it('may still choose Ask and change other fields of a project', async () => {
++    await expectStarted('settings.mutateAgentLaunch', { type: 'permission', choice: 'ask' })
++    await expectStarted('settings.update', { nativeChatPermissionMode: 'ask' })
++    await expectStarted('repo.update', repoUpdate({ externalWorktreeVisibility: 'show' }))
++  })
++})
 diff --git a/src/main/runtime/rpc/callers/launch-permission-widening.ts b/src/main/runtime/rpc/callers/launch-permission-widening.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..239999cb8019cfc7b25db492dad5d9be63c3615c
@@ -712,7 +745,7 @@ index 0000000000000000000000000000000000000000..239999cb8019cfc7b25db492dad5d9be
 +}
 diff --git a/src/main/runtime/rpc/callers/permission-widening-gate.ts b/src/main/runtime/rpc/callers/permission-widening-gate.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..cb1818be019bec3d63b1449508ab606df26547b3
+index 0000000000000000000000000000000000000000..1424625866d8d606e7e637025fd1ade7f0826841
 --- /dev/null
 +++ b/src/main/runtime/rpc/callers/permission-widening-gate.ts
 @@ -0,0 +1,83 @@
@@ -768,8 +801,8 @@ index 0000000000000000000000000000000000000000..cb1818be019bec3d63b1449508ab606d
 +      return false
 +    case 'permission':
 +      return mutation.choice !== 'ask'
++    // Its 'manual' is the agent's own settings, not Ask.
 +    case 'permissions':
-+      return mutation.mode !== 'manual'
 +    case 'command':
 +    case 'arguments':
 +    case 'user-arguments':
@@ -1101,6 +1134,47 @@ index c8a290b7f2c0beca5712e5302a1a1ae18187511a..848fa68d9f453982989ab3cf85251e5d
      activeRunId,
      call,
      startWorker,
+diff --git a/src/main/runtime/rpc/methods/projects/repo.ts b/src/main/runtime/rpc/methods/projects/repo.ts
+index 94d7192a5219c927ce7c759eb9a99b75e92ed3f7..958abdca56bd1617b405d54ececcdb218f3d7ee0 100644
+--- a/src/main/runtime/rpc/methods/projects/repo.ts
++++ b/src/main/runtime/rpc/methods/projects/repo.ts
+@@ -1,6 +1,7 @@
+ import { REPO_CLONE_CANCEL_METHODS } from './repo-clone-cancel-methods'
+ import { REPO_CREATE_METHODS } from './repo-create-methods'
+ import { notShared, defineMethod } from '../../core'
++import { requirePersonToWiden } from '../../callers/permission-widening-gate'
+ import { getRepoExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+ import { isRepoHidden } from '../../../../../shared/project/catalog/hidden-projects'
+ import { projectCatalogIcons } from '../../workspace-client-views/deferred-catalog-icons'
+@@ -173,15 +174,19 @@ export const REPO_METHODS = [
+     ...notShared('workspace'),
+     callers: { phone: 'execution-host', teammate: { class: 'scoped', hostWindow: 'none' } },
+     params: RepoUpdate,
+-    handler: async (params, context) => ({
+-      repo: projectRepoVisibilityForClient(
+-        await context.runtime.updateRepo(
+-          params.repo,
+-          params.updates as Parameters<typeof context.runtime.updateRepo>[1]
+-        ),
+-        context
+-      )
+-    })
++    handler: async (params, context) => {
++      // Its actions hold launch arguments, a permission or a command for agents a person starts later.
++      requirePersonToWiden(context, params.updates.sourceControlAi !== undefined)
++      return {
++        repo: projectRepoVisibilityForClient(
++          await context.runtime.updateRepo(
++            params.repo,
++            params.updates as Parameters<typeof context.runtime.updateRepo>[1]
++          ),
++          context
++        )
++      }
++    }
+   }),
+   defineMethod({
+     name: 'repo.setHidden',
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts b/src/main/runtime/rpc/methods/structured-sessions/conversation/structured-agent-session-permission-widening.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..fe711e9d7a4b6f4d89b4daf196ba236a0ac84e3f
