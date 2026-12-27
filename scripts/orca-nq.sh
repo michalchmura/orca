@@ -96,18 +96,27 @@ take_over() {
   done
 }
 
-# Newest nq release that carries this Mac's app, or $1 when none is newer than that. The server release is published first, so the
+# Newest nq release that carries the app for this Mac (or for architecture $2), or $1 when none is newer than that. The server release is published first, so the
 # newest release can lack it for a while. Plain github.com pages: the API allows 60 calls an hour
 # per address without a login.
 latest_tag() {
-  local best=${1:-} tag tags
+  local best=${1:-} arch=${2:-$(arch)} tag tags
   fetch "https://github.com/$REPO/releases.atom" -o "$WORK/releases.atom" || die "could not read the release list from GitHub"
   tags=$(grep -Eo 'releases/tag/v[0-9]+\.[0-9]+\.[0-9]+-nq\.[0-9]+"' "$WORK/releases.atom" | sed -E 's#.*/##; s/"$//' | sort -u || true)
   for tag in $tags; do
     if [ -n "$best" ] && ! newer "$tag" "$best"; then continue; fi
-    if fetch -o /dev/null "https://github.com/$REPO/releases/download/$tag/orca-nq-macos-$(arch).zip.sha256" 2>/dev/null; then best=$tag; fi
+    if fetch -o /dev/null "https://github.com/$REPO/releases/download/$tag/orca-nq-macos-$arch.zip.sha256" 2>/dev/null; then best=$tag; fi
   done
   printf '%s' "$best"
+}
+
+# On an Intel Mac: the newest release after $1, the last one with an Intel app, that is for Apple silicon
+# only. Empty while Intel apps are still built, and on every other Mac.
+past_intel() {
+  local tag
+  [ "$(arch)" = x64 ] || return 0
+  tag=$(latest_tag "${1:-}" arm64)
+  if [ "$tag" != "${1:-}" ]; then printf '%s' "$tag"; fi
 }
 
 # v1.4.315-nq.2 -> 1.4.315+nq.2
@@ -458,11 +467,15 @@ open_app() {
 }
 
 cmd_install() {
-  local tag=${1:-} pinned=${1:-} before
+  local tag=${1:-} pinned=${1:-} before past
   if [ -n "$tag" ]; then
     printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-nq\.[0-9]+$' || die "a tag looks like v1.4.315-nq.2"
   else
     tag=$(latest_tag)
+    past=$(past_intel "$tag")
+    if [ -n "$past" ]; then
+      die "this is an Intel Mac, and nq builds are for Apple silicon only now (the newest is $past). Use the official Orca from https://github.com/$UPSTREAM/releases/latest${tag:+, or install the last Intel build, which gets no updates: install $tag}"
+    fi
     [ -n "$tag" ] || die "no nq release has a Mac app for $(arch) yet"
   fi
   download_nq "$tag"
@@ -480,14 +493,19 @@ cmd_install() {
 }
 
 cmd_update() {
-  local current tag version
+  local current tag version past
   current=$(installed_version)
   is_nq "$current" || die "$APP is ${current:-missing}, not an nq build. Run: ~/.orca-nq/orca-nq install"
   tag=$(latest_tag)
   version=$(tag_version "$tag")
   if [ -z "$tag" ] || ! newer "$version" "$current"; then
     set_up_key_helper || say "The key helper is not set up, so macOS asks about \"orca Safe Storage\" after updates."
-    say "Orca $current is the newest nq build."
+    past=$(past_intel "$tag")
+    if [ -n "$past" ]; then
+      say "Orca $current is the last nq build for Intel Macs. Newer ones ($past) are for Apple silicon only. For newer versions, go back to the official Orca: ~/.orca-nq/orca-nq official"
+    else
+      say "Orca $current is the newest nq build."
+    fi
     return 0
   fi
   download_nq "$tag"
@@ -502,7 +520,7 @@ cmd_update() {
 # The LaunchAgent's run, every few minutes: plugins first, then the app. A new app is downloaded in
 # the background and replaces the app only while it is closed; Orca offers to restart for it.
 cmd_background() {
-  local current tag version next checked result=0
+  local current tag version next checked past result=0
   plugin_updates
   current=$(installed_version)
   # The owner went back to the official app, or removed it: leave it alone.
@@ -511,7 +529,14 @@ cmd_background() {
   set_up_key_helper || true
   tag=$(latest_tag)
   version=$(tag_version "$tag")
-  if [ -z "$tag" ] || ! newer "$version" "$current"; then return 0; fi
+  if [ -z "$tag" ] || ! newer "$version" "$current"; then
+    past=$(past_intel "$tag")
+    if [ -n "$past" ] && [ ! -e "$NQ_HOME/notified-intel" ]; then
+      notify "nq builds of Orca are for Apple silicon only now, so this Intel Mac gets no more of them. For newer versions run ~/.orca-nq/orca-nq official in Terminal."
+      : >"$NQ_HOME/notified-intel"
+    fi
+    return 0
+  fi
   say "$(date '+%Y-%m-%d %H:%M:%S') $current -> $version"
   download_nq "$tag"
   checked=$(date +%s)
@@ -587,11 +612,13 @@ cmd_official() {
 }
 
 cmd_status() {
-  local current tag
+  local current tag past
   current=$(installed_version)
   tag=$(latest_tag)
   say "Installed:         ${current:-nothing at $APP}"
   say "Newest nq build:   $([ -n "$tag" ] && tag_version "$tag" || echo none)"
+  past=$(past_intel "$tag")
+  if [ -n "$past" ]; then say "Intel Mac:         no more nq builds; $(tag_version "$past") is for Apple silicon only"; fi
   say "Automatic updates: $(agent_on && echo on || echo off)"
   say "Key helper:        $(key_helper_on && echo on || echo "off (macOS asks for the keychain after each update)")"
 }

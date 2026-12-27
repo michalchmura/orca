@@ -33,6 +33,9 @@ permissions:
 env:
   UPSTREAM_REPO: stablyai/orca
   FAILURE_LABEL: nq-mac-failure
+  # The Macs that get an app, and the only list of them: a release is complete with these. Intel is
+  # "x64"; orca-nq.sh reads from the release itself that an architecture is missing.
+  MAC_ARCHES: '["arm64"]'
   # A build that still fails this long after the release stops retrying; the issue stays open.
   RETRY_HOURS: '12'
 
@@ -109,7 +112,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
             out tag "$tag"; out app_version "${tag#v}+nq.0"; out patches_ref "$GITHUB_SHA"
-            out release ''; out arches '["arm64","x64"]'; out complete false
+            out release ''; out arches "$MAC_ARCHES"; out complete false
             exit 0
           fi
           none() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; out arches '[]'; out complete "$2"; exit 0; }
@@ -133,7 +136,7 @@ jobs:
             none "$release predates the Mac app" true
           fi
           assets="$(gh release view "$release" -R "$GITHUB_REPOSITORY" --json assets,publishedAt)"
-          missing="$(jq -c --argjson force "${FORCE:-false}" '[.assets[].name] as $have | ["arm64","x64"]
+          missing="$(jq -c --argjson force "${FORCE:-false}" --argjson arches "$MAC_ARCHES" '[.assets[].name] as $have | $arches
             | map(. as $arch | select($force or ("orca-nq-macos-\($arch).zip.sha256" | IN($have[]) | not)))' <<<"$assets")"
           if [ "$missing" = '[]' ]; then
             # An open issue may be about the check alone; only another check can close it.
@@ -451,7 +454,7 @@ jobs:
   # The owner's commands, on a clean Mac, against the published release.
   verify-release:
     needs: [plan, publish]
-    # It tests arm64, so it also runs when only the Intel build failed.
+    # It tests arm64, so it also runs when only another architecture's build failed.
     if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.plan.outputs.reverify == 'true') }}
     runs-on: macos-15
     timeout-minutes: 30
