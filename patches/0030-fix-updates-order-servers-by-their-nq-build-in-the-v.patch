@@ -1,4 +1,4 @@
-From bdb95faf0b127d8664d0033d67272f9ee8b01da1 Mon Sep 17 00:00:00 2001
+From e2893a226b33e8d552a916cf546d98b2b5380bae Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Tue, 22 Dec 2026 03:38:06 +0000
 Subject: [PATCH] fix(updates): order servers by their nq build in the version
@@ -17,17 +17,21 @@ The same order guards SSH and WSL hosts: an app on nq.24 no longer replaces a
 host's nq.25 on connect or Update, as Orca already refuses for a newer
 release. Force still does it, and the refusal says so.
 
+A standalone server on a fork build also refuses the official self-update, which would replace it.
+
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  .../orcad-host-version-admission.ts           |   4 +-
  .../orcad-managed-update-decision.test.ts     |  59 +++++++
  .../orcad-managed-update-decision.ts          |   2 +-
+ .../updates/orcad-remote-updater.test.ts      |  16 ++
+ .../orcad/updates/orcad-remote-updater.ts     |  19 ++-
  .../managed-server-update-check.ts            |  16 +-
  .../src/ssh/ssh-host-server-update-copy.ts    |   3 +-
  .../remote-server-update-coordinator.ts       |  10 +-
  .../remote-server-version-skew.test.ts        | 151 ++++++++++++++++++
  .../remote-server-version-skew.ts             |  36 ++++-
- 8 files changed, 267 insertions(+), 14 deletions(-)
+ 10 files changed, 297 insertions(+), 19 deletions(-)
  create mode 100644 src/main/managed-server/lifecycle/orcad-managed-update-decision.test.ts
  create mode 100644 src/shared/remote-runtime/host-updates/remote-server-version-skew.test.ts
 
@@ -127,6 +131,102 @@ index 9a3736380ecd2de702b154ea679db7b6716f6a39..1cdc8005ff51e9c542fb56f4f65dd0bf
  }
  
  /** Content hashes cannot order updates: compare Orca versions, or for legacy hosts offer only this desktop's previously deferred build. */
+diff --git a/src/main/orcad/updates/orcad-remote-updater.test.ts b/src/main/orcad/updates/orcad-remote-updater.test.ts
+index aa4d6769992dd568b9fe0b1f94b3bfc9f61cd411..a1c0a0540c474265725ae99e2fa4b08c6f5abfb1 100644
+--- a/src/main/orcad/updates/orcad-remote-updater.test.ts
++++ b/src/main/orcad/updates/orcad-remote-updater.test.ts
+@@ -105,6 +105,22 @@ async function makeServer(overrides: Partial<OrcadRemoteUpdaterSetupOptions> = {
+   }
+ }
+ 
++describe('a fork build', () => {
++  it('refuses the official release at every step, whoever asks, and stops nothing', async () => {
++    let version = '1.4.300'
++    const server = await makeServer({ getAppVersion: () => version })
++    await server.download()
++    version = '1.4.300+nq.1'
++
++    expect(server.updater.getSnapshot('runtime').support).toMatchObject({ automatic: false })
++    expect(() => server.updater.check('runtime', CHECK_PIN)).toThrow(/nq build/)
++    expect(() => server.updater.download('runtime')).toThrow(/nq build/)
++    await expect(server.updater.install('runtime', INSTALL_PIN)).rejects.toThrow(/nq build/)
++    expect(existsSync(server.intentPath)).toBe(false)
++    expect(server.host.stops).toEqual([])
++  })
++})
++
+ describe('terminal admission across an install', () => {
+   it('waits for a terminal that was already starting, counts it, and refuses the install', async () => {
+     const server = await makeServer()
+diff --git a/src/main/orcad/updates/orcad-remote-updater.ts b/src/main/orcad/updates/orcad-remote-updater.ts
+index cb0d0ec872c89c48c6562d5382bab297d384d19c..0a68a96b941e8eb7cb9ce1d5c4da2e131f0e1bdb 100644
+--- a/src/main/orcad/updates/orcad-remote-updater.ts
++++ b/src/main/orcad/updates/orcad-remote-updater.ts
+@@ -9,6 +9,7 @@ import {
+   type RemoteServerUpdaterSnapshot,
+   type RemoteServerUpdateSupport
+ } from '../../../shared/remote-runtime/host-catalog/remote-server-update'
++import { forkBuildNumber } from '../../../shared/remote-runtime/host-updates/remote-server-version-skew'
+ import { orcadUpdateNoticePath } from '../../../shared/remote-runtime/serve-supervisor/orcad-supervised-update-handoff'
+ import { normalizeTagToVersion } from '../../../shared/updater/release-channel'
+ import type { UpdateStatus } from '../../../shared/updater/update-status-types'
+@@ -52,6 +53,9 @@ const SUPPORT: RemoteServerUpdateSupport = {
+   reason: 'available'
+ }
+ 
++const FORK_BUILD_MESSAGE =
++  'This server runs an nq build of Orca, which the official update would replace. Nothing was changed. It gets its updates from github.com/michalchmura/orca.'
++
+ type Operation = { kind: 'checking' | 'downloading' | 'installing'; settled: Promise<void> }
+ 
+ export async function createOrcadRemoteUpdaterController(
+@@ -82,13 +86,18 @@ export async function createOrcadRemoteUpdaterController(
+     return {
+       appVersion,
+       runtimeId,
+-      support: orcadRemoteUpdateSupport(appVersion, SUPPORT),
++      support: forkBuildNumber(appVersion)
++        ? { ...SUPPORT, automatic: false, reason: 'disabled-by-host-policy' }
++        : orcadRemoteUpdateSupport(appVersion, SUPPORT),
+       status,
+       ...(ADVERTISES_CAPABILITY ? { pinnedVersionSupported: true as const } : {})
+     }
+   }
+ 
+-  const assertIdle = (): void => {
++  const assertCanUpdate = (): void => {
++    if (forkBuildNumber(getAppVersion())) {
++      throw new Error(FORK_BUILD_MESSAGE)
++    }
+     if (signal.aborted) {
+       throw new Error('This server is stopping. Try again once it is back.')
+     }
+@@ -256,14 +265,14 @@ export async function createOrcadRemoteUpdaterController(
+     getSnapshot,
+     check: (runtimeId, checkOptions) => {
+       const targetTag = requireOrcadUpdatePin(checkOptions?.targetTag)
+-      assertIdle()
++      assertCanUpdate()
+       assertOrcadPinnedVersionAllowed(getAppVersion(), targetTag)
+       status = { state: 'checking', userInitiated: true }
+       own('checking', runCheck(targetTag))
+       return { ...getSnapshot(runtimeId), pinnedVersion: normalizeTagToVersion(targetTag) }
+     },
+     download: (runtimeId) => {
+-      assertIdle()
++      assertCanUpdate()
+       if (status.state === 'downloaded' && stagedCandidate) {
+         return getSnapshot(runtimeId)
+       }
+@@ -277,7 +286,7 @@ export async function createOrcadRemoteUpdaterController(
+     },
+     install: async (runtimeId, installOptions) => {
+       const expectedVersion = requireOrcadUpdatePin(installOptions?.expectedVersion)
+-      assertIdle()
++      assertCanUpdate()
+       const candidate = stagedCandidate
+       if (
+         !candidate ||
 diff --git a/src/main/ssh/host-server/managed-server-update-check.ts b/src/main/ssh/host-server/managed-server-update-check.ts
 index eb0bb9d92aa130abe4c101e541da25f894f9c39e..e87de48f1cce9e99269af8a57263205a07dfbd35 100644
 --- a/src/main/ssh/host-server/managed-server-update-check.ts
@@ -177,7 +277,7 @@ index 9629e0f55751cc6ed0ca476ee2a9aaded759a8cb..83aa70ef9b75f3eae5bfcfbed14608a2
      case 'deferred':
        return {
 diff --git a/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts b/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
-index 6c38f2c78affa373de13560dadbf43c7cf06bb5c..20d216f25ae2d0d222dc3cc48df538fa4500c75b 100644
+index f17d64a72d4119913c852b415682c717cdac5f11..a3ed4f68272c43f120771b4cc7cd3f39adcc7484 100644
 --- a/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
 +++ b/src/shared/remote-runtime/host-updates/remote-server-update-coordinator.ts
 @@ -24,6 +24,7 @@ import {
@@ -188,7 +288,7 @@ index 6c38f2c78affa373de13560dadbf43c7cf06bb5c..20d216f25ae2d0d222dc3cc48df538fa
    isRemoteServerOlderThanClientVersion,
    restingRemoteServerVersion
  } from './remote-server-version-skew'
-@@ -71,6 +72,8 @@ export async function inspectRemoteServerUpdate(
+@@ -66,6 +67,8 @@ export async function inspectRemoteServerUpdate(
    const versionComparable =
      currentVersion !== null && isValidAppVersion(currentVersion) && isValidAppVersion(clientVersion)
    const outdated = isRemoteServerOlderThanClientVersion(currentVersion, clientVersion)
@@ -197,7 +297,7 @@ index 6c38f2c78affa373de13560dadbf43c7cf06bb5c..20d216f25ae2d0d222dc3cc48df538fa
    // A newer server is not heading to this app's version; offering it would read as a downgrade.
    const comparedTarget =
      getRemoteServerNewerThanClientVersion({ currentVersion, clientVersion }) === null
-@@ -97,7 +100,7 @@ export async function inspectRemoteServerUpdate(
+@@ -92,7 +95,7 @@ export async function inspectRemoteServerUpdate(
      const managed = managedOverSshTransport(base, transport)
      return (
        (managed &&
@@ -206,7 +306,7 @@ index 6c38f2c78affa373de13560dadbf43c7cf06bb5c..20d216f25ae2d0d222dc3cc48df538fa
          (await inspectManagedRemoteServerUpdate(unmanaged, managed))) ||
        unmanaged
      )
-@@ -152,7 +155,10 @@ export async function inspectRemoteServerUpdate(
+@@ -147,7 +150,10 @@ export async function inspectRemoteServerUpdate(
      return { ...base, ...statusFields, phase: 'current', targetVersion: comparedTarget }
    }
    // The host's updater refuses targets with no server build; SSH deploys the bundled build instead.
@@ -376,14 +476,14 @@ index 0000000000000000000000000000000000000000..ea93f63a429c11a9b8dfdaa752a1e156
 +  }
 +)
 diff --git a/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts b/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
-index dc59731d4ecd890d659a6684923d6429c7473c48..99eaaf2fe103635cade3671a8aecbe549c36edb5 100644
+index dc59731d4ecd890d659a6684923d6429c7473c48..2a2dd15ea4032392950c406026adb4bc21d81fcf 100644
 --- a/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
 +++ b/src/shared/remote-runtime/host-updates/remote-server-version-skew.ts
 @@ -1,5 +1,15 @@
  import { compareAppVersions, isValidAppVersion } from '../../app-lifecycle/identity/app-version'
  
 +/** The fork's build number in `1.4.316+nq.24`; 0 for an official build. */
-+function forkBuildNumber(version: string): number {
++export function forkBuildNumber(version: string): number {
 +  return Number(version.match(/\+nq\.(\d+)$/)?.[1] ?? 0)
 +}
 +
