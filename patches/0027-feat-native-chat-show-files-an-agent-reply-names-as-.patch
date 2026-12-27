@@ -1,4 +1,4 @@
-From bfd7a6de771572c7b0643f06b2f9657ef3255122 Mon Sep 17 00:00:00 2001
+From fc9274e014cfa04783479fcc3937aae01af0b438 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Mon, 21 Dec 2026 10:03:45 +0000
 Subject: [PATCH] feat(native-chat): show files an agent reply names as cards
@@ -14,7 +14,7 @@ in code and in a reply still streaming stay text.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../find/journal-domain-find-texts.ts         |   8 +-
+ .../find/journal-domain-find-texts.ts         |  13 +-
  .../native-chat/files/NativeChatFileCard.tsx  |  31 ++++-
  .../files/NativeChatAttachmentThumbnail.tsx   |  54 ++++++++
  .../files/native-chat-attachment-thumbnail.ts |  73 ++++++++++
@@ -26,8 +26,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ...tive-chat-reply-attachment-display.test.ts | 104 ++++++++++++++
  .../native-chat-reply-attachment-display.ts   | 131 ++++++++++++++++++
  .../native-chat-text-attachment-references.ts |  94 +++++++++----
- .../native-chat/find/native-chat-find-text.ts |  36 ++++-
- 13 files changed, 681 insertions(+), 80 deletions(-)
+ .../native-chat/find/native-chat-find-text.ts |  48 +++++--
+ 13 files changed, 688 insertions(+), 90 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/media/files/NativeChatAttachmentThumbnail.tsx
  create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-attachment-thumbnail.ts
  create mode 100644 src/renderer/src/components/native-chat/media/files/native-chat-pdf-first-page.ts
@@ -36,7 +36,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/native-chat/attachments/native-chat-reply-attachment-display.ts
 
 diff --git a/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts b/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
-index 349c0fc730e3ba84b3ebc6f904b421b9479b730b..40afee2fce03d4e467feb4b25f68b51e8586677a 100644
+index 744869e3f507fdea82f9a91c78047acc05dd4a74..40afee2fce03d4e467feb4b25f68b51e8586677a 100644
 --- a/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
 +++ b/src/main/native-chat/agent-session-journal/find/journal-domain-find-texts.ts
 @@ -1,10 +1,7 @@
@@ -51,16 +51,21 @@ index 349c0fc730e3ba84b3ebc6f904b421b9479b730b..40afee2fce03d4e467feb4b25f68b51e
  import { scanNativeChatFindMatches } from '../../../../shared/native-chat/find/native-chat-find-match-count'
  import { hasJournalTextTailTable, hydrateJournalTextTail } from '../text-tail/journal-text-tail'
  import type { JournalSqlScope } from '../chat-reads/journal-sql-scope'
-@@ -104,6 +101,5 @@ function foldFindText(
+@@ -104,11 +101,5 @@ function foldFindText(
    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the admitted payload holds the stored render item.
    const item = JSON.parse(String(payload)) as AgentJournalRenderItem
    const message = projectStructuredItemToNativeChat(hydrateJournalTextTail(db, prefix, item))
 -  const source = message && nativeChatFindSource(message)
--  return source ? findFoldedText(nativeChatFindText(source), foldSearchVariants) : ''
+-  return source
+-    ? findFoldedText(
+-        nativeChatFindText(source, message.drawnMarkdown !== undefined),
+-        foldSearchVariants
+-      )
+-    : ''
 +  return message ? findFoldedText(nativeChatFindMessageText(message), foldSearchVariants) : ''
  }
 diff --git a/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx b/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
-index 021b7dfc048eb4f99f141b19e39e6fd3a84e2238..6f52c076bfdb67dda5fbb9cb7135ea59be9e6971 100644
+index 0efcb8575678066aac3bd8b638fa1372e3c97d3e..f067f43b7860596c846c12346c2bc97345ce768e 100644
 --- a/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
 +++ b/src/renderer/src/components/native-chat/files/NativeChatFileCard.tsx
 @@ -32,7 +32,9 @@ export function NativeChatFileCard({
@@ -303,7 +308,7 @@ index 0000000000000000000000000000000000000000..8670ed69de058ba78830135dc34c98f7
 +  }
 +}
 diff --git a/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx b/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
-index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e6a43fb82 100644
+index 1be5ae97a8e659a347ccca9aaf6996932e2cfe5c..27ad72babd222279d470efb73c0bd8ddadb60241 100644
 --- a/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
 +++ b/src/renderer/src/components/native-chat/media/text/NativeChatTextAttachments.tsx
 @@ -1,6 +1,6 @@
@@ -311,31 +316,31 @@ index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e
  import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
 -import { createContext, useContext, useState, useMemo, type ReactNode } from 'react'
 +import { createContext, useCallback, useContext, useState, useMemo, type ReactNode } from 'react'
- import { NativeChatFileCard, nativeChatFileType } from '../../files/NativeChatFileCard'
+ import { NativeChatFileCard } from '../../files/NativeChatFileCard'
  import {
    isNativeChatStagedFileInScope,
-@@ -17,7 +17,8 @@ import {
-   chatTextAttachmentName,
+@@ -18,7 +18,8 @@ import {
    isAbsoluteChatPath,
    isAttachmentCardPath,
--  isChatAttachmentStorePath
-+  isChatAttachmentStorePath,
+   isChatAttachmentStorePath,
+-  nativeChatFileType
++  nativeChatFileType,
 +  nativeChatFindCardName
  } from '../../../../../../shared/native-chat/attachments/native-chat-text-attachment-references'
  import { isDropStagingPath } from '../../../../../../shared/file-import/drop-staging-ignore'
  import { createNativeChatFileHref } from '../../../../../../shared/native-chat/file-access/native-chat-href-routing'
-@@ -27,6 +28,8 @@ import {
+@@ -28,6 +29,8 @@ import {
  } from '../../links/actions/native-chat-link-click-context'
  import type { NativeChatFileOpener } from '../../links/actions/use-native-chat-file-link-click'
  import { NativeChatAttachmentPreview } from '../files/NativeChatAttachmentPreview'
 +import { NativeChatAttachmentThumbnail } from '../files/NativeChatAttachmentThumbnail'
 +import { nativeChatThumbnailKind } from '../files/native-chat-attachment-thumbnail'
  import { NativeChatMarkdownImageOwnerContext } from '../images/native-chat-markdown-image-owner'
- import { useNativeChatVisualOwner } from '../visuals/native-chat-visual-owner'
+ import { useNativeChatVisualOwner } from '@/lib/agent-session/tab-identity/native-chat-visual-owner'
  import { handleChatAttachmentClick, isChatAttachmentHtmlPage } from './native-chat-attachment-click'
-@@ -145,15 +148,21 @@ function StructuredAttachmentScope({
- function AttachmentButton({
+@@ -147,17 +150,23 @@ export function AttachmentButton({
    path,
+   sentName,
    runtimeContext,
 -  stagedScope
 +  stagedScope,
@@ -343,6 +348,8 @@ index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e
 +  findEntry
  }: {
    path: string
+   /** The file's own name, where the stored copy's was changed to suit the disk. */
+   sentName?: string
    runtimeContext?: RuntimeFileOperationArgs | null
    stagedScope?: string | null
 +  withPreview?: boolean
@@ -356,8 +363,8 @@ index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e
    const opener = useContext(NativeChatAttachmentOpener)
    const fileOpen = useNativeChatFileOpen()
    const onLinkClick = useNativeChatLinkClick()
-@@ -216,6 +225,20 @@ function AttachmentButton({
-             : nativeChatFileType(path)
+@@ -222,6 +231,20 @@ export function AttachmentButton({
+             : nativeChatFileType(sentName ?? path)
          }
          uploadState={uploadState}
 +        findEntry={nativeChatFindCardName(path) === null ? undefined : findEntry}
@@ -377,7 +384,7 @@ index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e
          action={
            canOpen
              ? {
-@@ -260,6 +283,9 @@ export function NativeChatTextAttachments({
+@@ -266,6 +289,9 @@ export function NativeChatTextAttachments({
    hideTokens = true,
    runtimeContext,
    stagedScope,
@@ -387,7 +394,7 @@ index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e
    renderText
  }: {
    content: string
-@@ -267,6 +293,12 @@ export function NativeChatTextAttachments({
+@@ -273,6 +299,12 @@ export function NativeChatTextAttachments({
    hideTokens?: boolean
    runtimeContext?: RuntimeFileOperationArgs | null
    stagedScope?: string | null
@@ -400,7 +407,7 @@ index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e
    renderText: (text: string) => ReactNode
  }) {
    const stagedPaths = useNativeChatStagedScopePaths(stagedScope)
-@@ -274,29 +306,38 @@ export function NativeChatTextAttachments({
+@@ -280,29 +312,38 @@ export function NativeChatTextAttachments({
    const effectiveTarget = runtimeContext?.target ?? visualOwner?.target ?? null
    const { paths, text } = useMemo(
      () =>
@@ -459,7 +466,7 @@ index 1b859e361853fa2edfd151bda32c57e2ab02aa19..bacef6b0e801d36dde444af21ed1f37e
    )
  }
 diff --git a/src/renderer/src/components/native-chat/media/text/native-chat-text-attachment-read.ts b/src/renderer/src/components/native-chat/media/text/native-chat-text-attachment-read.ts
-index a19b1c78aa513c482e5d1121cf57bf87307cc886..eb7397b4a90a777a73cbc7a68e2f691e2f1991a0 100644
+index 7fb1d0ce12f2623dc5ce832ce061d0930429ae7f..451c1415b09c0d72242334df98afcd2162d711fc 100644
 --- a/src/renderer/src/components/native-chat/media/text/native-chat-text-attachment-read.ts
 +++ b/src/renderer/src/components/native-chat/media/text/native-chat-text-attachment-read.ts
 @@ -167,7 +167,9 @@ function createStagedChatAttachmentReader(stagedScope: string): AttachmentTextRe
@@ -877,7 +884,7 @@ index 0000000000000000000000000000000000000000..67233f394e805a7e6432b6a949b3532a
 +  return display.paths.length > 0 ? display : { text, paths: [] }
 +}
 diff --git a/src/shared/native-chat/attachments/native-chat-text-attachment-references.ts b/src/shared/native-chat/attachments/native-chat-text-attachment-references.ts
-index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa93e5ad2ee 100644
+index 7c541ba444757f975efb308b3b7f0fb7279d4fdb..fe57a2c6989d5fb770c6d6fff9a9569e4623aa46 100644
 --- a/src/shared/native-chat/attachments/native-chat-text-attachment-references.ts
 +++ b/src/shared/native-chat/attachments/native-chat-text-attachment-references.ts
 @@ -1,6 +1,9 @@
@@ -939,8 +946,8 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
        continue
      }
      if (match.index > end) {
-@@ -68,6 +85,11 @@ export function chatTextAttachmentName(path: string, pastedText = 'Pasted text')
-   return /^orca-paste-.*\.txt$/.test(name) ? pastedText : name
+@@ -75,6 +92,11 @@ export function nativeChatFileType(path: string): string {
+   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : 'FILE'
  }
  
 +/** A reply card's name as Find counts it; null for a pasted text, whose card shows a translated label. */
@@ -951,7 +958,7 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
  const EDGE_BLANK_LINES = /^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g
  
  export function isAttachmentCardPath(path: string): boolean {
-@@ -76,34 +98,40 @@ export function isAttachmentCardPath(path: string): boolean {
+@@ -83,34 +105,40 @@ export function isAttachmentCardPath(path: string): boolean {
    )
  }
  
@@ -1013,7 +1020,7 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
    if (prose.includes('`')) {
      const runs = indexBacktickRuns(prose)
      const chunks: string[] = []
-@@ -125,7 +153,7 @@ function scanAttachmentParts(
+@@ -132,7 +160,7 @@ function scanAttachmentParts(
        prose = chunks.join('')
      }
    }
@@ -1022,7 +1029,7 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
  }
  
  export type ChatAttachmentSpan = { start: number; end: number; token: string; path: string }
-@@ -154,9 +182,10 @@ export function nativeChatAttachmentSpans(
+@@ -161,9 +189,10 @@ export function nativeChatAttachmentSpans(
  /** Carded attachment paths and the display text with their `@` tokens dropped (single scan). */
  export function nativeChatAttachmentDisplay(
    text: string,
@@ -1035,7 +1042,7 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
    if (!parts) {
      return { text, paths: [] }
    }
-@@ -174,6 +203,10 @@ export function nativeChatAttachmentDisplay(
+@@ -181,6 +210,10 @@ export function nativeChatAttachmentDisplay(
        justDropped = true
      } else {
        const chunk = text.slice(offset, nextOffset)
@@ -1046,7 +1053,7 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
        stripped +=
          justDropped && (stripped === '' || /[ \t\n]$/.test(stripped))
            ? chunk.replace(/^[ \t]+/, '')
-@@ -195,7 +228,8 @@ export function nativeChatAttachmentDisplay(
+@@ -202,7 +235,8 @@ export function nativeChatAttachmentDisplay(
          return [entry]
        }
        const tidied = entry.replace(/\r$/, '').trim()
@@ -1057,7 +1064,7 @@ index d807c8b6e02703b63996d4e10d78a8fde49f51f9..ccda837cd91ecaaae54c3d28c1543aa9
      .join('\n')
      .replace(EDGE_BLANK_LINES, '')
 diff --git a/src/shared/native-chat/find/native-chat-find-text.ts b/src/shared/native-chat/find/native-chat-find-text.ts
-index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb39676aa30 100644
+index ce572eb3f8711af07e587e00392ffe609b61895f..86a249c98ab52183447575b20de5b29acf8cd1b1 100644
 --- a/src/shared/native-chat/find/native-chat-find-text.ts
 +++ b/src/shared/native-chat/find/native-chat-find-text.ts
 @@ -20,7 +20,11 @@ import {
@@ -1070,10 +1077,10 @@ index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb3
 +  nativeChatFindCardName,
 +  stripNativeChatAttachmentTokens
 +} from '../attachments/native-chat-text-attachment-references'
+ import { nativeChatReplyQuoteOf } from '../input/quotes/native-chat-reply-quote'
+ import { showSlackCodeEscapes } from '../../connectors/slack-message-markup'
  
- const MATH_CLASS_NAMES = new Set(['language-math', 'math-inline', 'math-display'])
- 
-@@ -47,8 +51,8 @@ function createProcessor() {
+@@ -49,8 +53,8 @@ function createProcessor() {
      .use(commentMarkdownRehypePlugins)
  }
  
@@ -1084,19 +1091,32 @@ index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb3
    if (
      (message.role !== 'user' && message.role !== 'assistant') ||
      message.restartContinuation ||
-@@ -63,8 +67,30 @@ export function nativeChatFindSource(message: NativeChatMessage): string | null
+@@ -61,17 +65,41 @@ export function nativeChatFindSource(message: NativeChatMessage): string | null
+   ) {
+     return null
+   }
+-  let text =
++  const raw =
      message.drawnMarkdown ??
      agentMessageDisplayText(message.blocks, message.from, message.shortened) ??
      nativeChatMessageCopyText(message)
--  const text = message.role === 'user' && !message.from ? stripNativeChatAttachmentTokens(raw) : raw
--  return text.trim() ? text : null
+-  if (message.role === 'user' && !message.from) {
+-    if (!message.asker && message.drawnMarkdown === undefined) {
+-      text = nativeChatReplyQuoteOf(text)?.rest ?? text
+-    }
+-    text = stripNativeChatAttachmentTokens(text)
 +  // Rows draw their `@` files as cards, not as the raw path.
 +  if (message.from) {
 +    return { text: raw, paths: [] }
 +  }
-+  return message.role === 'user'
-+    ? { text: stripNativeChatAttachmentTokens(raw), paths: [] }
-+    : nativeChatReplyAttachmentDisplay(raw)
++  if (message.role !== 'user') {
++    return nativeChatReplyAttachmentDisplay(raw)
++  }
++  const own =
++    !message.asker && message.drawnMarkdown === undefined
++      ? (nativeChatReplyQuoteOf(raw)?.rest ?? raw)
++      : raw
++  return { text: stripNativeChatAttachmentTokens(own), paths: [] }
 +}
 +
 +/** The markdown a stored message draws in the transcript as prose, or null for rows drawn otherwise. */
@@ -1110,9 +1130,12 @@ index b4f24c81de495a6d706cbdd1194e17345f3a89e6..b2a3f0b114a38b894b2d4a2f9c6a3eb3
 +  const row = drawnRow(message)
 +  if (!row) {
 +    return ''
-+  }
+   }
+-  return text.trim() ? text : null
 +  const names = row.paths.flatMap((path) => nativeChatFindCardName(path) ?? [])
-+  const prose = row.text.trim() ? [nativeChatFindText(row.text)] : []
++  const prose = row.text.trim()
++    ? [nativeChatFindText(row.text, message.drawnMarkdown !== undefined)]
++    : []
 +  return [...prose, ...names].join(NATIVE_CHAT_FIND_SEGMENT_BREAK)
  }
  

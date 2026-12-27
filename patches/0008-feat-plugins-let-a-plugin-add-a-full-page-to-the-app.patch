@@ -1,4 +1,4 @@
-From d89b822166ef1174c8b8dc434e4d6c47bf00fa2f Mon Sep 17 00:00:00 2001
+From c77a65dd6e9f58d2b692d5cb0ad62a86f87b2aaf Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
 Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
@@ -38,6 +38,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/main/plugins/pages/plugin-pages-file.ts   |  49 +++++
  .../app-shell/AppWorkspaceShellLazyHosts.tsx  |   8 +-
  .../src/app-shell/plugin-page-entry.test.tsx  | 137 +++++++++++++
+ .../open-app-view-in-main-window.ts           |   5 +
  .../app-rail/AppRail.plugin-pages.test.tsx    | 155 ++++++++++++++
  .../src/components/app-rail/AppRail.tsx       |  21 +-
  .../src/components/app-rail/AppRailButton.tsx |   8 +-
@@ -59,7 +60,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../declarative/PluginDeclarativePanel.tsx    |   5 +-
  .../plugin-panel-activity-items.ts            |   3 +-
  ...e-worktree-jump-palette-project-targets.ts |   4 +-
- .../open-app-view-in-main-window.ts           |   5 +
  .../plugins/navigation/plugin-page-route.ts   |  41 ++++
  .../store/slices/ui/ui-slice-view-actions.ts  |   2 +
  .../approval/plugin-update-access-growth.ts   |   3 +-
@@ -375,18 +375,18 @@ index 6706e4b9fed390d78f27d4747817f40d2447f941..a070e1a98b2551bb6a97198020552e16
          customEditors: plugin.manifest.contributes.customEditors.map((editor, index) => ({
            id: editor.id,
 diff --git a/src/main/plugins/installation/plugin-install-staging.ts b/src/main/plugins/installation/plugin-install-staging.ts
-index ca4d99c149defae7f083ca202a56d6c7a54a9c9e..d474d16a8171544dba82a675e1ffa47d8945e928 100644
+index 4c0d404b224620b1685782cda658c0352e497b39..222741704981978c8fe0782a0a5ec1bf87d0f443 100644
 --- a/src/main/plugins/installation/plugin-install-staging.ts
 +++ b/src/main/plugins/installation/plugin-install-staging.ts
-@@ -27,6 +27,7 @@ import { hashPluginTree } from '../artifacts/plugin-content-hash'
- import { verifyHashAddressedPluginContent } from '../artifacts/plugin-content-integrity'
+@@ -28,6 +28,7 @@ import { verifyHashAddressedPluginContent } from '../artifacts/plugin-content-in
  import { publishPluginInstall } from './plugin-install-publication'
+ import { discardUnpublishedPluginVersion } from './plugin-install-provenance'
  import { readPluginManifestText } from '../artifacts/plugin-manifest-file'
 +import { readPluginPages } from '../pages/plugin-pages-file'
  import { pluginInstallTrustError } from './plugin-install-trust'
  import { pluginCatalogTakeoverError } from './plugin-catalog-install-guard'
  import { readPluginLockfile } from './plugin-install-lockfile-store'
-@@ -132,7 +133,8 @@ export async function inspectPluginInstallTree(input: {
+@@ -133,7 +134,8 @@ export async function inspectPluginInstallTree(input: {
    }
    return {
      ok: true,
@@ -648,18 +648,18 @@ index 0000000000000000000000000000000000000000..81f09cd259402d40c39fb63c7a4a2183
 +  })
 +}
 diff --git a/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx b/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx
-index 9b7215256588028aaf919ee13af0336461026d80..fc7201304660d75981b4cd95c33c37ee5fdc5e4c 100644
+index 9d225980a5b753efcf4f33aff477f7cf610897d1..b34685dc1f44b2006f39a4595236792aac305291 100644
 --- a/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx
 +++ b/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx
-@@ -24,6 +24,7 @@ import { DiscordSetupMount } from '@/components/bots/discord/DiscordSetupMount'
+@@ -25,6 +25,7 @@ import { DiscordSetupMount } from '@/components/bots/discord/DiscordSetupMount'
  import { TelegramSetupMount } from '@/components/bots/telegram/TelegramSetupMount'
  import { SharedBotPendingPage } from '@/components/bots/sharing/SharedBotPendingPage'
- import { LazyBotNowProbe } from '@/components/bots/LazyBotNowProbe'
+ import { LazyBotNowProbe } from '@/components/bots/needs-you/LazyBotNowProbe'
 +import { PluginPageHost } from '@/components/plugins/rail-pages/PluginPageHost'
  import {
    clampRightSidebarPanelWidth,
    computeMaxRightSidebarPanelWidth,
-@@ -88,7 +89,12 @@ function HandToBotMount(): React.JSX.Element | null {
+@@ -103,7 +104,12 @@ function SendTaskToBotMount(): React.JSX.Element | null {
  
  /** Share the exact eager pending page and loading cue with fixtures so cold shared-bot opens never cover the page with a blank layer. */
  export function SharedBotPendingPageHost(): React.JSX.Element | null {
@@ -816,6 +816,29 @@ index 0000000000000000000000000000000000000000..1d16e1f2924362183389d4016994b586
 +  act(() => usePluginPanelsStore.getState().setPlugins([{ ...fleet, status: 'disabled' }]))
 +  expect(useAppStore.getState().activeView).toBe('terminal')
 +}, 60_000)
+diff --git a/src/renderer/src/app-shell/window-ownership/open-app-view-in-main-window.ts b/src/renderer/src/app-shell/window-ownership/open-app-view-in-main-window.ts
+index f84aac852c37ffc247f9837ce301891ac655ef7e..3327e48a12a40b86558b035210088719b8d740cd 100644
+--- a/src/renderer/src/app-shell/window-ownership/open-app-view-in-main-window.ts
++++ b/src/renderer/src/app-shell/window-ownership/open-app-view-in-main-window.ts
+@@ -8,6 +8,7 @@ import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
+ import { openSkillsAfterSettings } from './open-skills-after-settings'
+ import { appStoreActions } from '@/store/actions'
+ import { useAppStore } from '@/store/index'
++import { openPluginPage } from '@/components/plugins/rail-pages/plugin-page-navigation'
+ 
+ function applyMainWindowViewRequest(
+   request: OpenInMainWindowRequest,
+@@ -50,6 +51,10 @@ function applyMainWindowViewRequest(
+       store.openMobilePage()
+       return
+     case 'plugins':
++      if (request.pluginPage) {
++        openPluginPage(request.pluginPage)
++        return
++      }
+       store.openPluginsPage()
+       return
+     case 'activity':
 diff --git a/src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx b/src/renderer/src/components/app-rail/AppRail.plugin-pages.test.tsx
 new file mode 100644
 index 0000000000000000000000000000000000000000..92d4c2bdae0a21690174be2c99a32eea98b1d940
@@ -1871,7 +1894,7 @@ index 1b175c618ac670380c97d86f9a544d7a913191fa..5f1e9c6777ec1651ccaa63cd14cc89fe
      id: panel.tabKey,
      pluginKey: panel.pluginKey,
 diff --git a/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts b/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
-index 40261361c7ef5a084f991e51ad8489eb44e3d72f..d1524a01dc7cf3184f3bf9ec1490fd5c98613266 100644
+index fa61a1f6ec332b0cfe565292ca6773226754a988..d41eef32fd5d5be3e8e9463dcac9254f857aa9b9 100644
 --- a/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
 +++ b/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
 @@ -18,6 +18,7 @@ import {
@@ -1892,29 +1915,6 @@ index 40261361c7ef5a084f991e51ad8489eb44e3d72f..d1524a01dc7cf3184f3bf9ec1490fd5c
        ]),
      [floatingWorkspaceShortcutsActive, pluginCommands, pluginNewFiles]
    )
-diff --git a/src/renderer/src/runtime/window-ownership/open-app-view-in-main-window.ts b/src/renderer/src/runtime/window-ownership/open-app-view-in-main-window.ts
-index 1ac9b2785a7aedeb0239a5aef15c6b500498abce..1987c669166eb40b21e5a85f0ef65ab56838d5de 100644
---- a/src/renderer/src/runtime/window-ownership/open-app-view-in-main-window.ts
-+++ b/src/renderer/src/runtime/window-ownership/open-app-view-in-main-window.ts
-@@ -5,6 +5,7 @@ import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
- import { openSkillsAfterSettings } from './open-skills-after-settings'
- import { appStoreActions } from '@/store/actions'
- import { useAppStore } from '@/store/index'
-+import { openPluginPage } from '@/components/plugins/rail-pages/plugin-page-navigation'
- 
- function applyMainWindowViewRequest(
-   request: OpenInMainWindowRequest,
-@@ -47,6 +48,10 @@ function applyMainWindowViewRequest(
-       store.openMobilePage()
-       return
-     case 'plugins':
-+      if (request.pluginPage) {
-+        openPluginPage(request.pluginPage)
-+        return
-+      }
-       store.openPluginsPage()
-       return
-     case 'activity':
 diff --git a/src/renderer/src/store/plugins/navigation/plugin-page-route.ts b/src/renderer/src/store/plugins/navigation/plugin-page-route.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..ee6a74cde45f4bc8155f56950ea88291a4c41de6

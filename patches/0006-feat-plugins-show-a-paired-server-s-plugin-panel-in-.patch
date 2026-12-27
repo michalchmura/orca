@@ -1,4 +1,4 @@
-From dfbd86d6415e0dafef6e987ab7e9fb1398f98ec2 Mon Sep 17 00:00:00 2001
+From b76eed208cc31b18802b25b6d1521c0ff80bd750 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 09:56:04 +0000
 Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
@@ -39,11 +39,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/panels/plugin-panel-bridge.ts     |  24 +-
  .../plugins/panels/plugin-panel-controller.ts |  27 +-
  .../runtime/plugin-service-host-call.ts       |   3 +-
- .../rpc/callers/teammate-method-classes.json  |   3 +
+ .../callers/declared-rpc-callers.generated.ts |   3 +
  .../rpc/dispatch/rpc-params-type-parity.ts    |   9 +-
  .../rpc/methods/lazy-rpc-method-groups.ts     |   5 +
  .../plugin-paired-frame-methods.test.ts       | 217 +++++++++++++
- .../plugins/plugin-paired-frame-methods.ts    | 206 ++++++++++++
+ .../plugins/plugin-paired-frame-methods.ts    | 209 ++++++++++++
  src/preload/api/plugins/plugin-host-api.ts    |   3 +
  src/preload/api/plugins/plugins-bridge.ts     |   3 +
  .../editor/panel/EditorEditFileSurface.tsx    |   1 +
@@ -55,7 +55,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/frames/plugin-frame-bridge.ts     |   3 +
  .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
  .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
- 31 files changed, 1699 insertions(+), 52 deletions(-)
+ 31 files changed, 1702 insertions(+), 52 deletions(-)
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
@@ -575,7 +575,7 @@ index 0000000000000000000000000000000000000000..ae912814ea7a53480f1f5ef434fdbea4
 +}
 diff --git a/src/main/plugins/panels/paired-frames/plugin-paired-frame-sessions.ts b/src/main/plugins/panels/paired-frames/plugin-paired-frame-sessions.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..8de731bfcf72259a758a43883dc329e3e20e295e
+index 0000000000000000000000000000000000000000..fba800082aa1ff036428d6717f3123492c6efe6f
 --- /dev/null
 +++ b/src/main/plugins/panels/paired-frames/plugin-paired-frame-sessions.ts
 @@ -0,0 +1,304 @@
@@ -598,7 +598,7 @@ index 0000000000000000000000000000000000000000..8de731bfcf72259a758a43883dc329e3
 +import { sharedHostKey } from '../../../../shared/remote-runtime/pairing/shared-host-keys'
 +import { parseRelayedWslHostEnvironmentId } from '../../../../shared/remote-runtime/relay/relayed-wsl-host-id'
 +import { isTeammateViewSelector } from '../../../bots/team-share/teammate-view-caller'
-+import { callRuntimeEnvironment } from '../../../ipc/runtime-environments/requests/runtime-environment-transport-routing'
++import { callRuntimeEnvironment } from '../../../runtime/environments/requests/runtime-environment-transport-routing'
 +import { preparePairedFrameGuest } from '../guest-isolation/plugin-frame-guest-sessions'
 +import { registerPairedFrameRoute, removePairedFrameRoute } from './plugin-paired-frame-registry'
 +import {
@@ -885,7 +885,7 @@ index 0000000000000000000000000000000000000000..8de731bfcf72259a758a43883dc329e3
 +}
 diff --git a/src/main/plugins/panels/paired-frames/plugin-paired-frame-stream.ts b/src/main/plugins/panels/paired-frames/plugin-paired-frame-stream.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..43fec0a6ac89edf07f5b774858504c54610eb39c
+index 0000000000000000000000000000000000000000..a78150dc56326d1d4d4a9669f98b79adce30b8bc
 --- /dev/null
 +++ b/src/main/plugins/panels/paired-frames/plugin-paired-frame-stream.ts
 @@ -0,0 +1,132 @@
@@ -897,7 +897,7 @@ index 0000000000000000000000000000000000000000..43fec0a6ac89edf07f5b774858504c54
 +  type PluginPairedFrameTarget
 +} from '../../../../shared/plugins/frames/plugin-paired-frame'
 +import type { PluginFrameSurface } from '../../../../shared/plugins/frames/plugin-panel-shell'
-+import { subscribeRuntimeEnvironment } from '../../../ipc/runtime-environments/requests/runtime-environment-transport-routing'
++import { subscribeRuntimeEnvironment } from '../../../runtime/environments/requests/runtime-environment-transport-routing'
 +
 +export const PAIRED_FRAME_OPEN_TIMEOUT_MS = 15_000
 +
@@ -1231,20 +1231,20 @@ index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58
              pluginsDataDir: input.pluginsDataDir,
              desktop: input.desktop,
              panels: input.panels,
-diff --git a/src/main/runtime/rpc/callers/teammate-method-classes.json b/src/main/runtime/rpc/callers/teammate-method-classes.json
-index 5c064c55722e447ab7722f3ffcb42bcaa6538928..a0d953fbf34211d6bf9df628176edd24cb383aeb 100644
---- a/src/main/runtime/rpc/callers/teammate-method-classes.json
-+++ b/src/main/runtime/rpc/callers/teammate-method-classes.json
-@@ -1230,6 +1230,9 @@
-     "plugins.invokeCommand",
-     "plugins.list",
-     "plugins.open",
-+    "plugins.pairedFrame.call",
-+    "plugins.pairedFrame.focus",
-+    "plugins.pairedFrame.open",
-     "plugins.panelAction",
-     "plugins.readPanelEntry",
-     "plugins.refresh",
+diff --git a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
+index 050306762a57034dd432fd0667aa19538fedb359..f34d431f051bb1656d150d7cd3f35ab0d3e10c43 100644
+--- a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
++++ b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
+@@ -2332,6 +2332,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
+   'plugins.invokeCommand': { phone: 'refused', teammate: 'refused' },
+   'plugins.list': { phone: 'refused', teammate: 'refused' },
+   'plugins.open': { phone: 'refused', teammate: 'refused' },
++  'plugins.pairedFrame.call': { phone: 'refused', teammate: 'refused' },
++  'plugins.pairedFrame.focus': { phone: 'refused', teammate: 'refused' },
++  'plugins.pairedFrame.open': { phone: 'refused', teammate: 'refused' },
+   'plugins.panelAction': { phone: 'refused', teammate: 'refused' },
+   'plugins.readPanelEntry': { phone: 'refused', teammate: 'refused' },
+   'plugins.refresh': { phone: 'refused', teammate: 'refused' },
 diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
 index 31cc45aa8715f37ca9fd7f5666dad6fd2076202b..0a9a243137a9988aea8619090a72b4a7d4bb339a 100644
 --- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
@@ -1266,7 +1266,7 @@ index 31cc45aa8715f37ca9fd7f5666dad6fd2076202b..0a9a243137a9988aea8619090a72b4a7
  type IsAny<T> = 0 extends 1 & T ? true : false
  
 diff --git a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-index baa67dcf2c6e75a8770d05249fb3c8d6209ca1b9..a672e901d97fc0371303ca82f3db66983982e7c6 100644
+index 0faa3bf7315192345d63b72eb9714da181b29c1b..2342f071418373bc15d96e2fc4d1be23d17bedc8 100644
 --- a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
 +++ b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
 @@ -18,6 +18,11 @@ const SERVICE_GROUPS = [
@@ -1506,10 +1506,10 @@ index 0000000000000000000000000000000000000000..86c6fc03726b7f6074bd3e60d062fd92
 +})
 diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d4b06f0cefb7ec1b54aaa3a7c02d0953819c399
+index 0000000000000000000000000000000000000000..962e5685f9e646c99ff599a5a86b956598d7c84c
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,209 @@
 +import { randomUUID } from 'node:crypto'
 +import { defineMethod, defineStreamingMethod, notShared, type RpcContext } from '../../core'
 +import { bindStructuredAgentSessionStream } from '../structured-sessions/subscriptions/structured-agent-session-status-stream'
@@ -1603,6 +1603,7 @@ index 0000000000000000000000000000000000000000..8d4b06f0cefb7ec1b54aaa3a7c02d095
 +  defineStreamingMethod({
 +    name: PLUGIN_PAIRED_FRAME_OPEN_METHOD,
 +    ...notShared('host-admin'),
++    callers: { phone: 'refused', teammate: 'refused' },
 +    params: PluginPairedFrameOpenParams,
 +    handler: async (params, context, emitRaw) => {
 +      const emit = (event: PluginPairedFrameEvent): void => emitRaw(event)
@@ -1682,6 +1683,7 @@ index 0000000000000000000000000000000000000000..8d4b06f0cefb7ec1b54aaa3a7c02d095
 +  defineMethod({
 +    name: PLUGIN_PAIRED_FRAME_CALL_METHOD,
 +    ...notShared('host-admin'),
++    callers: { phone: 'refused', teammate: 'refused' },
 +    params: PluginPairedFrameCallParams,
 +    handler: async (params, context): Promise<{ outcome: PluginHostCallOutcome }> => {
 +      const viewer = viewerFor(params.viewerId, context)
@@ -1705,6 +1707,7 @@ index 0000000000000000000000000000000000000000..8d4b06f0cefb7ec1b54aaa3a7c02d095
 +  defineMethod({
 +    name: PLUGIN_PAIRED_FRAME_FOCUS_METHOD,
 +    ...notShared('host-admin'),
++    callers: { phone: 'refused', teammate: 'refused' },
 +    params: PluginPairedFrameFocusParams,
 +    handler: async (params, context) => {
 +      const viewer = viewerFor(params.viewerId, context)
@@ -1767,19 +1770,19 @@ index 0613a690e51c28a21b084c2ef44f1dd5ba0822a8..ec3be7d56106d737ede56d74baab442f
    readNewFileTemplate: (args: { pluginKey: string; newFileId: string }): Promise<string | null> =>
      ipcRenderer.invoke('plugins:readNewFileTemplate', args),
 diff --git a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-index 3936a13718ec045d930fe51fb0058cab25c2e60d..214ce28fe69d672ce9772d5f2026f2e16c0891f4 100644
+index 468c6a6fdea7688761908ca6e205e9d4980aa3ce..a38e60709b8065c6eb41e12ae69e3f53ed50e57d 100644
 --- a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
 +++ b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-@@ -309,6 +309,7 @@ export function EditorEditFileSurface({
-       key={`${activeFile.id}\u0000${customEditor.key}`}
-       editor={customEditor}
+@@ -313,6 +313,7 @@ export function EditorEditFileSurface({
        fileId={activeFile.id}
+       viewStateKey={`${editorViewStateKey}:plugin-editor:${customEditor.key}`}
+       viewStateOwner={viewStateOwner}
 +      worktreeId={activeFile.worktreeId}
        content={currentContent}
        readOnly={activeFile.readOnly === true}
        onContentChange={handleContentChange}
 diff --git a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
-index f669973c2d1bad9a6128d7f2a8686e60d50c7602..21fde7ed5621f574737609cb62d3a07663519c72 100644
+index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e70c1a336 100644
 --- a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
 +++ b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
 @@ -15,6 +15,8 @@ import {
@@ -1791,24 +1794,24 @@ index f669973c2d1bad9a6128d7f2a8686e60d50c7602..21fde7ed5621f574737609cb62d3a076
  import { usePluginFrameEntry } from '../../plugins/frames/use-plugin-frame-entry'
  import { editorShortcutMatches } from '../commands/editor-shortcuts'
  import {
-@@ -38,6 +40,8 @@ type PluginCustomEditorFrameProps = {
-   editor: ActivePluginCustomEditor
-   /** The tab's file id; every save of it first flushes this frame. */
-   fileId?: string
+@@ -47,6 +49,8 @@ type PluginCustomEditorFrameProps = {
+   viewStateKey: string
+   /** Pins the view while this tab stays open, as Monaco's view state is. */
+   viewStateOwner: EditorTabViewStateOwner
 +  /** The file's workspace: on a paired server, that server's copy of the plugin edits it. */
 +  worktreeId?: string
    content: string
    readOnly: boolean
    onContentChange: (content: string) => void
-@@ -61,6 +65,7 @@ function FrameMessage({ children }: { children: React.ReactNode }): React.JSX.El
- export default function PluginCustomEditorFrame({
-   editor,
+@@ -72,6 +76,7 @@ export default function PluginCustomEditorFrame({
    fileId,
+   viewStateKey,
+   viewStateOwner,
 +  worktreeId,
    content,
    readOnly,
    onContentChange,
-@@ -105,9 +110,15 @@ export default function PluginCustomEditorFrame({
+@@ -120,9 +125,15 @@ export default function PluginCustomEditorFrame({
  
    const {
      entry: liveEntry,
@@ -1825,7 +1828,7 @@ index f669973c2d1bad9a6128d7f2a8686e60d50c7602..21fde7ed5621f574737609cb62d3a076
    const progressRef = useRef<(step: 'delivered' | 'subscribed') => void>(() => {})
    const mergingRef = useRef<(merging: boolean) => void>(() => {})
    const countedRef = useRef(false)
-@@ -225,7 +236,9 @@ export default function PluginCustomEditorFrame({
+@@ -249,7 +260,9 @@ export default function PluginCustomEditorFrame({
    }, [fileId, host])
  
    if (entry.status === 'loading') {
@@ -1836,7 +1839,7 @@ index f669973c2d1bad9a6128d7f2a8686e60d50c7602..21fde7ed5621f574737609cb62d3a076
        <FrameMessage>
          {t('auto.components.editor.PluginCustomEditorFrame.loading', 'Loading editor…')}
        </FrameMessage>
-@@ -272,6 +285,7 @@ export default function PluginCustomEditorFrame({
+@@ -296,6 +309,7 @@ export default function PluginCustomEditorFrame({
        style={captureSize ?? undefined}
        data-plugin-editor-surface={fileId}
      >
@@ -1919,7 +1922,7 @@ index 0000000000000000000000000000000000000000..933404804ab7a720c0d8a2ebcffe7f79
 +}
 diff --git a/src/renderer/src/components/plugins/frames/use-paired-frame.ts b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..90fb2d68a285bdf223b91a904ca6b2b68d23086e
+index 0000000000000000000000000000000000000000..148f6b6c2a0b39b17f5792289b91b7880972125c
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
 @@ -0,0 +1,118 @@
@@ -1997,7 +2000,7 @@ index 0000000000000000000000000000000000000000..90fb2d68a285bdf223b91a904ca6b2b6
 +async function focusServerTerminal(environmentId: string, terminalId: string): Promise<void> {
 +  const [{ focusRendererTerminalHandle }, { activateStructuredAgentSessionById }] =
 +    await Promise.all([
-+      import('../../terminal-pane/links/handles/terminal-handle-links'),
++      import('@/lib/terminal/handles/focus-terminal-handle'),
 +      import('@/lib/agent-session/structured-agent-session-tab-activation')
 +    ])
 +  for (let attempt = 0; attempt < TAB_ARRIVAL_ATTEMPTS; attempt += 1) {
@@ -2256,7 +2259,7 @@ index d94768fa2e1f96148576de9cb7b02ca458319b92..bb7570f3f42c2e7771dff9cefa7f8df4
  }
  
 diff --git a/src/shared/plugins/frames/plugin-frame-bridge.ts b/src/shared/plugins/frames/plugin-frame-bridge.ts
-index 3b727b7123579e3bb7581c0d79d1aede4907b5b9..b24ab14ba39d79aa58305894b43b216342923753 100644
+index f5ab30f97e8ea47c0e6ca7b07ee35199ada97072..5db1f62758de50dab4187e1b2cdef8770906861b 100644
 --- a/src/shared/plugins/frames/plugin-frame-bridge.ts
 +++ b/src/shared/plugins/frames/plugin-frame-bridge.ts
 @@ -2,6 +2,7 @@ import { z } from 'zod'
@@ -2267,7 +2270,7 @@ index 3b727b7123579e3bb7581c0d79d1aede4907b5b9..b24ab14ba39d79aa58305894b43b2163
  
  /**
   * Host side of plugin frames (panels and custom editors). A frame has an opaque origin
-@@ -100,6 +101,8 @@ export type PluginFrameEntry = {
+@@ -103,6 +104,8 @@ export type PluginFrameEntry = {
    guest?: PluginFrameGuest
    /** A declarative panel: the guest runs a module and Orca renders its tree; `html` is empty. */
    ui?: 'components'
