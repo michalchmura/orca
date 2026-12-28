@@ -1,4 +1,4 @@
-From 82b1e4790b4596cd00b3253507109be2de5c364f Mon Sep 17 00:00:00 2001
+From af1cc2c8512b65e1c630dcb4b88393dc412cc583 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 13:47:44 +0000
 Subject: [PATCH] feat(orchestration): send files with a new chat, and to a
@@ -30,6 +30,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../team-share/mail-files-new-chat.test.ts    | 311 ++++++++++++++++++
  ...agent-session-attachment-store-registry.ts |  18 +-
  .../journal-writer-effects.ts                 |  11 +
+ .../view/plugin-view-desktop-binding.test.ts  |  20 +-
+ .../view/plugin-view-desktop-binding.ts       |  11 +-
  ...uctured-agent-session-attachment-wiring.ts |  21 +-
  .../peer-mail/peer-mail-delivery.ts           |  17 +-
  .../mailbox/formatting/message-formatting.ts  |   7 +-
@@ -57,7 +59,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../orchestration-runtime-capabilities.ts     |   5 +
  .../orchestration-peer-mail-params.ts         |  10 +-
  .../agent-session-attachment-params.ts        |   9 +-
- 38 files changed, 770 insertions(+), 127 deletions(-)
+ 40 files changed, 788 insertions(+), 140 deletions(-)
  create mode 100644 src/main/bots/requests/bot-request-payload.ts
  create mode 100644 src/main/bots/team-share/mail-files-new-chat.test.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts
@@ -92,10 +94,10 @@ index 3f24dd2be9b83b7e97ea104120b6342328e91437..3a58359376e918db0dd7c7e242e4b13d
        subject: getRequiredStringFlag(flags, 'subject'),
        body,
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index eecde9d435dca21d666a38968a103f51dbbc2a05..5849a8b44b1760407c0217e947033498a6b47115 100644
+index b2f78fed736f20135cab66cdde9953b2068553ce..d19e8d90e46f770850620b4a6f265b8d0484e5d3 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -5230,6 +5230,11 @@ const ORCHESTRATION_MESSAGING_AND_GATES_REFERENCE_MARKDOWN = [
+@@ -5234,6 +5234,11 @@ const ORCHESTRATION_MESSAGING_AND_GATES_REFERENCE_MARKDOWN = [
    "from another server needs no flag. See",
    "[Placement and remote execution](placement-and-remote.md).",
    "",
@@ -164,10 +166,10 @@ index 3e86e94fd360e3e4ae4353eeeffbd89daaed3613..4f68a59223b8aab5ce026876883b4dbe
    ]
  }
 diff --git a/src/main/bots/items/bot-item-comment-attachments.ts b/src/main/bots/items/bot-item-comment-attachments.ts
-index 85de700d39f3380e8b32e4cb12ec8000c2590367..bc8eceae84ee097e46008cdc33879351a52f0ac1 100644
+index 1b2a46e05eb8edbc642a6ab600d13531c698c793..a4b90cd5d9be3385c28e248a0c4fd1df63b5820d 100644
 --- a/src/main/bots/items/bot-item-comment-attachments.ts
 +++ b/src/main/bots/items/bot-item-comment-attachments.ts
-@@ -41,8 +41,9 @@ export type BotItemCommentAttachmentDeps = {
+@@ -37,8 +37,9 @@ export type BotItemCommentAttachmentDeps = {
     *  the store holds every comment image. A paired client names store paths only. */
    local: boolean
    claim: AgentSessionAttachmentClaimer | null
@@ -179,7 +181,7 @@ index 85de700d39f3380e8b32e4cb12ec8000c2590367..bc8eceae84ee097e46008cdc33879351
  }
  
  export type BotItemCommentAttached = {
-@@ -50,6 +51,8 @@ export type BotItemCommentAttached = {
+@@ -46,6 +47,8 @@ export type BotItemCommentAttached = {
    images: BotItemCommentImage[]
    /** The uploads claimed for the item's chat, when the comment names any. */
    claimed?: AdmittedCommentClaim
@@ -188,7 +190,7 @@ index 85de700d39f3380e8b32e4cb12ec8000c2590367..bc8eceae84ee097e46008cdc33879351
  }
  
  /** The comment's text and images, named and sized on this host, once each upload it names is claimed
-@@ -99,6 +102,13 @@ export async function admitBotItemCommentAttachments(
+@@ -95,6 +98,13 @@ export async function admitBotItemCommentAttachments(
    if (uploadIds.size === 0) {
      return { text, images }
    }
@@ -291,7 +293,7 @@ index 660286da0047a51f5b8007b6044c92e3fbf46ce0..9296f2a29918d09b6cf4037cf649957c
 -}
 diff --git a/src/main/bots/team-share/mail-files-new-chat.test.ts b/src/main/bots/team-share/mail-files-new-chat.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0e98a75722d262b275951eebdc54c9d3d2406ae2
+index 0000000000000000000000000000000000000000..515a5bfc29c893d96fed876ef4b7498742898ed3
 --- /dev/null
 +++ b/src/main/bots/team-share/mail-files-new-chat.test.ts
 @@ -0,0 +1,311 @@
@@ -408,7 +410,7 @@ index 0000000000000000000000000000000000000000..0e98a75722d262b275951eebdc54c9d3
 +    home = new OrcaRuntimeService(null, undefined, { orchestrationEnvironmentTransport: transport })
 +    vi.spyOn(home, 'readMachineName').mockReturnValue('Desk')
 +    vi.spyOn(home, 'getLiveTerminalPaneKey').mockReturnValue(null)
-+    home.setOrchestrationDb(homeDb)
++    home.parts.crew.setOrchestrationDb(homeDb)
 +  })
 +
 +  afterEach(async () => {
@@ -684,6 +686,74 @@ index a35567051e39239188e5bee97336c75159ed6823..f62341bbc1d5ee596ecda105ef25cd59
      case 'queue-delete': {
        const remove = db.prepare('DELETE FROM queued_messages WHERE session_id=? AND message_id=?')
        for (const messageId of effect.messageIds) {
+diff --git a/src/main/plugins/view/plugin-view-desktop-binding.test.ts b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
+index 9d0ae45551f73fcbe4f1178f8ad29c4fc5747255..9fb204ae789d4ac793f72918dd50d477c7aef571 100644
+--- a/src/main/plugins/view/plugin-view-desktop-binding.test.ts
++++ b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
+@@ -31,7 +31,7 @@ afterEach(() => {
+ it('asks the window that holds the chat, for the workspace ids plugins are given', async () => {
+   const runtime = new OrcaRuntimeService(partialRuntimeStore())
+   const listed = { id: 'repo-1::/work/a', host: 'runtime:env-1' as const }
+-  const held = runtime.resolveWorkspaceIdentity(listed.id, listed.host)
++  const held = runtime.parts.catalog.resolveWorkspaceIdentity(listed.id, listed.host)
+   vi.spyOn(runtime.windowOwnership, 'hasNonMainOwners').mockReturnValue(true)
+   vi.spyOn(runtime.windowOwnership.groups, 'ownerOfTab').mockImplementation((workspace, tabId) =>
+     JSON.stringify(workspace) === JSON.stringify(held) &&
+@@ -41,17 +41,17 @@ it('asks the window that holds the chat, for the workspace ids plugins are given
+   )
+   let published = true
+   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the binding reads only these fields of a listed workspace.
+-  vi.spyOn(runtime, 'peekPublishedWorkspaceFileTarget').mockImplementation(((request: {
+-    workspaceId?: string
+-  }) =>
+-    !published
+-      ? undefined
+-      : request.workspaceId === 'identity:wt2:env-1:uuid-1'
+-        ? { worktree: { id: listed.id }, executionHostId: listed.host, relativePath: '' }
+-        : null) as never)
++  vi.spyOn(runtime.parts.catalog, 'peekPublishedWorkspaceFileTarget').mockImplementation(
++    ((request: { workspaceId?: string }) =>
++      !published
++        ? undefined
++        : request.workspaceId === 'identity:wt2:env-1:uuid-1'
++          ? { worktree: { id: listed.id }, executionHostId: listed.host, relativePath: '' }
++          : null) as never
++  )
+   // A change while it looks can drop the list again, so its own answer is what counts.
+   const lookUp = vi
+-    .spyOn(runtime, 'showManagedWorktree')
++    .spyOn(runtime.parts.catalog, 'showManagedWorktree')
+     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the binding reads only the id and host.
+     .mockResolvedValue({ id: listed.id, hostId: listed.host } as never)
+   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: opening a chat calls no plugin service method.
+diff --git a/src/main/plugins/view/plugin-view-desktop-binding.ts b/src/main/plugins/view/plugin-view-desktop-binding.ts
+index 544947f4a221cdb12b4604805ccb160cfa399d3a..babf7c2b3babe77ef688fc6e008ef58c82dd4abb 100644
+--- a/src/main/plugins/view/plugin-view-desktop-binding.ts
++++ b/src/main/plugins/view/plugin-view-desktop-binding.ts
+@@ -55,15 +55,20 @@ export function bindPluginDesktopViews(
+         // A listed id (`identity:...`) and a folder on a paired host name their window's workspace only
+         // through the catalog; one it doesn't list keeps its plain id.
+         const { workspaceId } = body
+-        const listed = runtime.peekPublishedWorkspaceFileTarget({ workspaceId, relativePath: '' })
++        const listed = runtime.parts.catalog.peekPublishedWorkspaceFileTarget({
++          workspaceId,
++          relativePath: ''
++        })
+         let [id, hostId] = [listed?.worktree.id, listed?.executionHostId]
+         if (listed === undefined && workspaceId.startsWith('identity:')) {
+           // No list is published right now, and this id names nothing without one.
+-          const found = await runtime.showManagedWorktree(workspaceId).catch(() => null)
++          const found = await runtime.parts.catalog
++            .showManagedWorktree(workspaceId)
++            .catch(() => null)
+           ;[id, hostId] = [found?.id, found?.hostId]
+         }
+         key = ownership.groups.ownerOfTab(
+-          runtime.resolveWorkspaceIdentity(id ?? workspaceId, hostId),
++          runtime.parts.catalog.resolveWorkspaceIdentity(id ?? workspaceId, hostId),
+           structuredAgentSessionTabId(body.sessionId)
+         )
+       } else if (body.kind === 'open-file') {
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts b/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts
 index 1e23b2a528c4192d35c4cf3cc77cf6bd492211b4..fc45bc19a04a7bb90397ad8178b3e4763433be74 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts
@@ -1049,7 +1119,7 @@ index 0415add723123ff71c32360d015ba4da0406dcf0..514a0de8b67fda959c2d7e17eb4f8621
    params?: { type?: string }
    /** Whom a paired computer's sending turn acts for, beside this sender's own. */
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
-index 0ba8ca0d85bd8177f56194c75b70b7419c30e89c..7de50eac9175846361d61a1af8492f6c28d58a76 100644
+index f5c888fecfeda7ffeb92107aa746ef3a1673b21d..d3561edb8c880d29898a3e1b37c1d0950da8b81c 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-conversation.ts
 @@ -59,6 +59,7 @@ export async function admitInNewChat(
@@ -1123,7 +1193,7 @@ index 4d3cd180144a12a23742a25c2314eef4d0c6346d..a83013b0300160d2d74509b22c242697
 +  | 'homeOnceClosed'
 +>
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
-index 8f4e5f36f3a446d1b5de24d5c1e7a39581815179..7b241a0bec0699e3b75bd000014728a1893b040d 100644
+index 7369c46586826b6f88da0cf25c8d0067e9907bcb..28fbbf4842ca924c5240ba186e0d9cf3a2b3dfe7 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
 @@ -11,8 +11,8 @@ import {
@@ -1432,7 +1502,7 @@ index 0000000000000000000000000000000000000000..505ae09459321489bb2f80baef06a9d7
 +  }
 +}
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-reply.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-reply.ts
-index 47f0f3e82cc6e75397df49362e766c4922a99b6d..c3c042209694a2b714499003084b7fd85e59fa15 100644
+index 1d297a62142e17dd1e3e30e528c5488df37d84e3..01f417ea1d8c889bf91bae36dfacb1f36e2bb82f 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-reply.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-reply.ts
 @@ -15,6 +15,7 @@ import {
@@ -1560,7 +1630,7 @@ index 8254d282240dd6a741373d95b1d579a253670cfa..758c64f0a31a768ec1472ac565067081
        return store.startUpload({ callerKey, ...params })
      }
 diff --git a/src/shared/agent-session/agent-session-attachments.ts b/src/shared/agent-session/agent-session-attachments.ts
-index 94d4b9fb089d0fdc6c77aa4b16a5bdfa97e574bf..0deb4e1ed1f239a06ee1c3ec3692649406b12c52 100644
+index a1339d794d550a0d3ea4610e8f9b48fa20666308..0b2194f17f3b328628e87021453a13273aee380e 100644
 --- a/src/shared/agent-session/agent-session-attachments.ts
 +++ b/src/shared/agent-session/agent-session-attachments.ts
 @@ -148,9 +148,17 @@ export function botItemAttachmentTarget(uid: string): string {
@@ -1583,10 +1653,10 @@ index 94d4b9fb089d0fdc6c77aa4b16a5bdfa97e574bf..0deb4e1ed1f239a06ee1c3ec36926494
  }
  
 diff --git a/src/shared/cli/cli-argument-boundary.ts b/src/shared/cli/cli-argument-boundary.ts
-index 78206252ad2bbc72d5b048b523c4e047e572ea82..f305ce76a7401b0ade83a22cceab27edcac65b06 100644
+index f0c142d6f7117f2f668bfc695c72c36026f5deb1..523a059848aedf12f2a0f802e05b14db4d494613 100644
 --- a/src/shared/cli/cli-argument-boundary.ts
 +++ b/src/shared/cli/cli-argument-boundary.ts
-@@ -51,6 +51,7 @@ export const CLI_BOOLEAN_FLAGS = new Set([
+@@ -52,6 +52,7 @@ export const CLI_BOOLEAN_FLAGS = new Set([
    'mobile-pairing',
    'new-window',
    'no-pairing',
@@ -1606,7 +1676,7 @@ index 0000000000000000000000000000000000000000..b242f6260d6b3c2c9be6ee6abc74fde8
 +  return payload?.includes('"noReply":true') === true
 +}
 diff --git a/src/shared/orchestration/mailbox/orchestration-check-output.ts b/src/shared/orchestration/mailbox/orchestration-check-output.ts
-index 5af7be6fbc9931c4d988da4f42c74c72e5b7482d..3ac9d2c94a2ba427e870ee91d2521c63ef198b26 100644
+index 234890b75f6e5d17ddb616fa1872e019065cac7a..816d16f6b997cbafee63166f47b00ab84b2bce18 100644
 --- a/src/shared/orchestration/mailbox/orchestration-check-output.ts
 +++ b/src/shared/orchestration/mailbox/orchestration-check-output.ts
 @@ -3,6 +3,7 @@ import {
@@ -1617,7 +1687,7 @@ index 5af7be6fbc9931c4d988da4f42c74c72e5b7482d..3ac9d2c94a2ba427e870ee91d2521c63
  import {
    formatBotItemReportHint,
    type BotItemReportFact
-@@ -189,7 +190,11 @@ function formatLegacyAwareCheckMessages(
+@@ -197,7 +198,11 @@ function formatLegacyAwareCheckMessages(
        }
        if (!legacyReadOnly && message.follow_up) {
          lines.push(`[${formatReportFollowUpLine(message.follow_up)}]`)

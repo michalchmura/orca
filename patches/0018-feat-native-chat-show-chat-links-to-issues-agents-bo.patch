@@ -1,4 +1,4 @@
-From 05a70c7a95eb5a90d89f736daba44ef6640567c0 Mon Sep 17 00:00:00 2001
+From 02f67a4e0614601d0062ca2163538ee07fcb1ce9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 20:55:12 +0000
 Subject: [PATCH] feat(native-chat): show chat links to issues, agents, bots
@@ -30,8 +30,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../connector-cloud/connector-item-links.ts   |   3 +-
  .../github/client/fetch/work-item-preview.ts  |   3 +-
  .../requests/gitlab-response-mapping.ts       |  22 +-
- .../gitlab-work-item-handlers.ts              |  25 ++-
- .../gitlab/runtime-gitlab-query-commands.ts   |  27 ++-
+ .../gitlab-work-item-handlers.ts              |  26 ++-
+ .../gitlab/runtime-gitlab-query-commands.ts   |  28 ++-
  .../methods/source-control/gitlab/gitlab.ts   |   3 +-
  .../startup/main-process-ipc-bootstrap.ts     |  35 +++-
  src/preload/api/bot-link-event-api.ts         |   2 +
@@ -92,7 +92,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../references/orca-reference-links.ts        |  91 +++++++++
  .../source-control/gitlab-params.ts           |   4 +-
  .../source-control-runtime-capabilities.ts    |   4 +
- 66 files changed, 2845 insertions(+), 196 deletions(-)
+ 66 files changed, 2845 insertions(+), 198 deletions(-)
  create mode 100644 src/renderer/src/components/bots/items/BotItemGitLabChip.tsx
  create mode 100644 src/renderer/src/components/bots/items/bot-item-linked-comment.ts
  create mode 100644 src/renderer/src/components/forge-state/ForgeState.tsx
@@ -138,7 +138,7 @@ index 0a00a95abfaae5d754f58cb194f4e967726eab62..c9f7a2086cda26e16d9a0b918ae72826
  type ItemLink = { start: number; end: number; number: number; label: string }
  
 diff --git a/src/main/connector-cloud/connector-item-links.ts b/src/main/connector-cloud/connector-item-links.ts
-index de6cc5e29eb55dbcec2612f18060aa4be9607686..ec475cdf1b276cda3240b020f0426d63818e7700 100644
+index a22899d4440ba51a6f8f7dc649585996ec6bac46..acafe0e13bc680fe39b79d7cbd039ca9531545b7 100644
 --- a/src/main/connector-cloud/connector-item-links.ts
 +++ b/src/main/connector-cloud/connector-item-links.ts
 @@ -42,7 +42,8 @@ async function sent(text: string, facts: ConnectorItemLinkFacts, known: () => Pr
@@ -152,10 +152,10 @@ index de6cc5e29eb55dbcec2612f18060aa4be9607686..ec475cdf1b276cda3240b020f0426d63
  }
  
 diff --git a/src/main/github/client/fetch/work-item-preview.ts b/src/main/github/client/fetch/work-item-preview.ts
-index cd9883a27c69fdfec7323182c1761de3d01ac236..5a77dde94ca40949f27b952ff4446153af03c584 100644
+index 3e3ebb6aa95c2db58cc41db232dd6fb39465c8c2..416da6abcc8a6cec1af69968e83c923c1b1234d7 100644
 --- a/src/main/github/client/fetch/work-item-preview.ts
 +++ b/src/main/github/client/fetch/work-item-preview.ts
-@@ -30,7 +30,7 @@ const NUMBER_PREVIEW_QUERY = `query($owner: String!, $repo: String!, $number: In
+@@ -38,7 +38,7 @@ const numberPreviewQuery = (
        ... on PullRequest {
          ${COMMON_FIELDS}
          pullState: state isDraft headRefName baseRefName headRefOid headRepositoryOwner { login }
@@ -164,7 +164,7 @@ index cd9883a27c69fdfec7323182c1761de3d01ac236..5a77dde94ca40949f27b952ff4446153
          statusCheckRollup {
            state
            contexts(first: 100) {
-@@ -106,6 +106,7 @@ const previewSchema = lazyZodSchema(() =>
+@@ -104,6 +104,7 @@ const previewSchema = lazyZodSchema(() =>
        changedFiles: z.number(),
        mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
        mergeStateStatus: z.string().nullable(),
@@ -222,10 +222,10 @@ index 6cf163628ed1cfd7d7bcde9c8c9685671ca2af96..6d05f183e4a9659bd9af0d1423d21f11
    id?: number
    iid?: number
 diff --git a/src/main/ipc/source-control/gitlab-work-item-handlers.ts b/src/main/ipc/source-control/gitlab-work-item-handlers.ts
-index e26b7502752478c83d3a9b2938319c3eb3112795..0d4ca60507c5295fb79f73b096128d4ca0c2c6b7 100644
+index 4e022a27e4a355ccb76dcc9ff7ba55106de8ee34..b012d92ec9d84337c7a8c3a50571a494e8aa3a4a 100644
 --- a/src/main/ipc/source-control/gitlab-work-item-handlers.ts
 +++ b/src/main/ipc/source-control/gitlab-work-item-handlers.ts
-@@ -99,20 +99,27 @@ export function registerGitLabWorkItemHandlers(store: Store, ipc: IpcHandleRegis
+@@ -99,22 +99,28 @@ export function registerGitLabWorkItemHandlers(store: Store, ipc: IpcHandleRegis
          path: string
          iid: number
          type: 'issue' | 'mr'
@@ -234,15 +234,16 @@ index e26b7502752478c83d3a9b2938319c3eb3112795..0d4ca60507c5295fb79f73b096128d4c
      ) => {
        const repo = assertRegisteredRepo(args, store)
        const projectRef: ProjectRef = { host: args.host, path: args.path }
+       const localGitOptions = localGitOptionArgs(store, repo)[0] ?? {}
 -      const result = await getWorkItemByProjectRef(
 -        repo.path,
 -        projectRef,
 -        args.iid,
 -        args.type,
 -        repoConnectionId(repo),
--        ...localGitOptionArgs(store, repo)
+-        localGitOptions,
+-        { stripSubfolder: true }
 -      )
-+      const localGitArgs = localGitOptionArgs(store, repo)
 +      const read = (): ReturnType<typeof getWorkItemByProjectRef> =>
 +        getWorkItemByProjectRef(
 +          repo.path,
@@ -250,23 +251,24 @@ index e26b7502752478c83d3a9b2938319c3eb3112795..0d4ca60507c5295fb79f73b096128d4c
 +          args.iid,
 +          args.type,
 +          repoConnectionId(repo),
-+          ...localGitArgs
++          localGitOptions,
++          { stripSubfolder: true }
 +        )
 +      // A link preview is no user act, so it never boots a stopped distro (E9).
 +      const result = await (args.preview
-+        ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitArgs[0]?.wslDistro })
++        ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitOptions.wslDistro })
 +        : read())
        // Failed lookups must not add unreadable projects to recents.
 -      if (result) {
 +      if (result && !args.preview) {
-         recordGitLabProjectRecent(store, args.host, args.path)
-       }
-       return result
+         recordGitLabProjectRecent(
+           store,
+           result.projectRef?.host ?? args.host,
 diff --git a/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts b/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
-index e199342d81d29857433f0eb11724781f85de0792..17ac7f4dc00fec272a17bc13d5d865ad32a0bd5e 100644
+index ed5c81b13d485a76924d6ff727206637c8230550..dfd8f0a2056174092f4601bead0d88937b234dcd 100644
 --- a/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
 +++ b/src/main/runtime/integrations/gitlab/runtime-gitlab-query-commands.ts
-@@ -241,19 +241,26 @@ export class RuntimeGitLabQueryCommands {
+@@ -241,21 +241,27 @@ export class RuntimeGitLabQueryCommands {
      repoSelector: string,
      projectRef: GitLabProjectRef,
      iid: number,
@@ -275,15 +277,16 @@ index e199342d81d29857433f0eb11724781f85de0792..17ac7f4dc00fec272a17bc13d5d865ad
 +    preview = false
    ): Promise<Awaited<ReturnType<typeof getWorkItemByProjectRef>>> {
      const repo = await this.deps.resolveRepo(repoSelector)
+     const localGitOptions = this.deps.getLocalGitArgs(repo)[0] ?? {}
 -    const result = await getWorkItemByProjectRef(
 -      repo.path,
 -      projectRef,
 -      iid,
 -      type,
 -      getRepoRoutingConnectionId(repo),
--      ...this.deps.getLocalGitArgs(repo)
+-      localGitOptions,
+-      { stripSubfolder: true }
 -    )
-+    const localGitArgs = this.deps.getLocalGitArgs(repo)
 +    const read = (): ReturnType<typeof getWorkItemByProjectRef> =>
 +      getWorkItemByProjectRef(
 +        repo.path,
@@ -291,16 +294,17 @@ index e199342d81d29857433f0eb11724781f85de0792..17ac7f4dc00fec272a17bc13d5d865ad
 +        iid,
 +        type,
 +        getRepoRoutingConnectionId(repo),
-+        ...localGitArgs
++        localGitOptions,
++        { stripSubfolder: true }
 +      )
 +    // A link preview is no user act, so it never boots a stopped distro (E9).
 +    const result = await (preview
-+      ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitArgs[0]?.wslDistro })
++      ? guardWslUncPathAccess(repo.path, read, { wslDistro: localGitOptions.wslDistro })
 +      : read())
      // Successful pasted-URL lookups must update recents as desktop IPC does.
 -    if (result) {
 +    if (result && !preview) {
-       this.deps.recordProjectRecent(projectRef)
+       this.deps.recordProjectRecent(result.projectRef ?? projectRef)
      }
      return result
 diff --git a/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts b/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
@@ -318,7 +322,7 @@ index 83ecaba9d00a894edb32b00ba588ffe0d3f23259..6e6da8ca4b3ee38a5c0c986f5c56d441
    })
  ]
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index 0b3b7a980002964be1e903c0a2281c434665924d..6c2a24d04eb44b3472ae4a49bdef39d83c0193f9 100644
+index e81b690b121124e8257545f440f4bc4ff5b189b4..f81c1e7e954430f7fffd5d5c6797b8d1a99c94bd 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
 @@ -1,3 +1,4 @@
@@ -698,10 +702,10 @@ index c21e0cee469747649ac3ee086cb160e9c946a3a6..a0f3218dc99bf504a46d981b0c97efab
    // Declared first: layout effects run in order, and the scroll below reads this padding.
    const headerRef = useScrollPaddingBelow(scrollRef, view.item)
 diff --git a/src/renderer/src/components/bots/items/links/BotItemLinkChips.tsx b/src/renderer/src/components/bots/items/links/BotItemLinkChips.tsx
-index 9d85da7f73eb9317308671a4dde14db808deb4cb..0d0c8ff2ee3f33538f15c66dcdd414daf7bde849 100644
+index 66a4c67aa40a56717635a97cd356591ad85e23b7..89cfd77c9cf98d00977e302d1b2bbb676c6921bf 100644
 --- a/src/renderer/src/components/bots/items/links/BotItemLinkChips.tsx
 +++ b/src/renderer/src/components/bots/items/links/BotItemLinkChips.tsx
-@@ -18,6 +18,7 @@ import {
+@@ -19,6 +19,7 @@ import {
    botItemWorkerRow,
    type BotItemLinkRow
  } from '../../../../../../shared/bots/items/bot-item-link-rows'
@@ -709,7 +713,7 @@ index 9d85da7f73eb9317308671a4dde14db808deb4cb..0d0c8ff2ee3f33538f15c66dcdd414da
  import { botItemLinkChipOrder } from '../../../../../../shared/bots/items/bot-item-link-order'
  import { BotAppBrandLogo } from '../../apps/BotAppBrandLogo'
  import {
-@@ -31,6 +32,7 @@ import { useBotItemFileContext } from './bot-item-link-context'
+@@ -32,6 +33,7 @@ import { useBotItemFileContext } from './bot-item-link-context'
  import { useBotItemLinkOpened } from './bot-item-link-opened'
  import { BotItemChipButton as ChipButton } from './BotItemChipButton'
  import { BotItemGitHubChip as GitHubChip } from './BotItemGitHubChip'
@@ -717,7 +721,7 @@ index 9d85da7f73eb9317308671a4dde14db808deb4cb..0d0c8ff2ee3f33538f15c66dcdd414da
  import { BotItemLinkRowList, useLinearTitle, useOpenBotItemFile, useOpenWeb } from './BotItemLinks'
  import { useBotItemPrWorkspacesVisible } from './use-bot-item-live-pr'
  import { ItemAutomationChip } from './ItemAutomationChip'
-@@ -257,7 +259,11 @@ function Chip({
+@@ -262,7 +264,11 @@ function Chip({
          />
        )
      case 'web':
@@ -807,7 +811,7 @@ index 8e44600d0280a28cd27ba10cf29da65d1e443d80..f3c128376b08c4870feda6101146a324
  
  /** CI only where it can still change: open and draft PRs, and only once it has an outcome. */
 diff --git a/src/renderer/src/components/bots/items/opening/bot-item-open.ts b/src/renderer/src/components/bots/items/opening/bot-item-open.ts
-index f540aacc6faa60adaff0574670f727079d7aacde..6a23d4b528b82edfcc62489bf463d79745d5f201 100644
+index bd8d49c453d4ddc8d99ce267364aa9004d8d4c67..70233ea5ddd1547952f5c5d15b2150ec8b67000a 100644
 --- a/src/renderer/src/components/bots/items/opening/bot-item-open.ts
 +++ b/src/renderer/src/components/bots/items/opening/bot-item-open.ts
 @@ -15,6 +15,7 @@ import type { Bot } from '../../../../../../shared/bot-types'
@@ -818,7 +822,7 @@ index f540aacc6faa60adaff0574670f727079d7aacde..6a23d4b528b82edfcc62489bf463d797
  import { botItemPanel } from '../../../../../../shared/bots/items/bot-item-number-panel'
  import { createListenerSet } from '../../../../../../shared/collections/listener-set'
  import type { ItemChatFollow } from './bot-item-beside-chat-open'
-@@ -71,7 +72,13 @@ export async function openBotItemNumber(
+@@ -83,7 +84,13 @@ export async function openBotItemNumber(
    home: BotItemLinkHome,
    number: number,
    openPage: (bot: Bot) => boolean,
@@ -833,7 +837,7 @@ index f540aacc6faa60adaff0574670f727079d7aacde..6a23d4b528b82edfcc62489bf463d797
  ): Promise<BotItemNumberOpen> {
    if (!options.fromOwnerRouting && !home.group) {
      const homeBot = readHostBots(home.bot.hostId).find((entry) => entry.id === home.bot.id)
-@@ -126,6 +133,9 @@ export async function openBotItemNumber(
+@@ -138,6 +145,9 @@ export async function openBotItemNumber(
        return 'missing'
      }
      seedBotItemView({ hostId: home.bot.hostId, id: ownerId }, shown)
@@ -3150,7 +3154,7 @@ index 0000000000000000000000000000000000000000..dc28e1d05d78175e02fe77243655e4e5
 +  }
 +}
 diff --git a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
-index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf7f8d0772 100644
+index fb4f76e0e03be639229d58f8939fd41529d9922b..2675ceddca9de41de47dbb6c9ca46205df0b21ab 100644
 --- a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
 +++ b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
 @@ -3,9 +3,7 @@ import {
@@ -3163,7 +3167,7 @@ index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf
    type ComponentProps,
    type ReactNode
  } from 'react'
-@@ -45,7 +43,10 @@ import {
+@@ -46,7 +44,10 @@ import {
  import { isBoldOnlyParagraph } from './native-chat-bold-paragraph'
  import { useNativeChatInsightQuotes, withInsightCallouts } from './native-chat-insight-callout'
  import { remarkNativeChatListItemNumbers } from './native-chat-markdown-list-item-numbers'
@@ -3175,7 +3179,7 @@ index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf
  import { NativeChatLinkPeek } from '../links/previews/NativeChatLinkPeek'
  import {
    createNativeChatMentionExtension,
-@@ -60,20 +61,6 @@ import { useNativeChatLinkClick } from '../links/actions/native-chat-link-click-
+@@ -61,20 +62,6 @@ import { useNativeChatLinkClick } from '../links/actions/native-chat-link-click-
  import { renderNativeChatFindDrawnSource } from '../viewport/find/NativeChatFindDrawnSource'
  import './native-chat-markdown.css'
  
@@ -3196,7 +3200,7 @@ index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf
  type NativeChatMarkdownProps = Omit<
    ComponentProps<typeof CommentMarkdown>,
    | 'fileLinkExists'
-@@ -122,7 +109,7 @@ function withFileDestinations(
+@@ -123,7 +110,7 @@ function withFileDestinations(
        )
      : null
    // Mentions draw their spans over a visual's, as the merge below already lets them.
@@ -3205,8 +3209,8 @@ index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf
      mentions?.components.span ?? visualExtension?.components.span
    )
    return {
-@@ -130,7 +117,7 @@ function withFileDestinations(
-       ...(visualExtension?.remarkPlugins ?? []),
+@@ -132,7 +119,7 @@ function withFileDestinations(
+       remarkCodexFileCitations,
        remarkNativeChatFileDestinations,
        ...(mentions?.remarkPlugins ?? []),
 -      ...items.remarkPlugins
@@ -3214,7 +3218,7 @@ index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf
      ],
      extraFlowSyntaxMarkers: visualExtension?.remarkPlugins.length
        ? visualExtension.extraFlowSyntaxMarkers
-@@ -142,10 +129,14 @@ function withFileDestinations(
+@@ -144,10 +131,14 @@ function withFileDestinations(
        span: [
          ...(visualExtension?.sanitizeAttributes.span ?? []),
          ...(mentions?.sanitizeAttributes.span ?? []),
@@ -3231,7 +3235,7 @@ index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf
    }
  }
  
-@@ -287,7 +278,8 @@ function createNativeChatImageExtension(
+@@ -289,7 +280,8 @@ function createNativeChatImageExtension(
            <NativeChatMarkdownImageFallback src={src} alt={alt} Anchor={Anchor} />
          ),
        a: (props) => {
@@ -3241,7 +3245,7 @@ index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf
            const anchor =
              typeof Anchor === 'function' ? (
                <Anchor {...props}>{children}</Anchor>
-@@ -357,7 +349,7 @@ export function NativeChatMarkdown({
+@@ -359,7 +351,7 @@ export function NativeChatMarkdown({
    // A Slack message's drawn form has its tokens drawn already.
    const chatSlackPeople = useContext(NativeChatSlackPeopleContext)
    const slackPeople = slackMentions ? null : chatSlackPeople
@@ -3250,7 +3254,7 @@ index e2f5968db32e78192259af53673dddfe04cda1a6..ae050a2ec142376a6619a7c1aa034ddf
      () =>
        createNativeChatImageExtension(
          visualExtension,
-@@ -400,6 +392,7 @@ export function NativeChatMarkdown({
+@@ -402,6 +394,7 @@ export function NativeChatMarkdown({
      () => ({ rowKey, growing: contentGrowing }),
      [rowKey, contentGrowing]
    )
@@ -3634,7 +3638,7 @@ index 0000000000000000000000000000000000000000..d21952815d3b63821475c7087c85253f
 +  }
 +}
 diff --git a/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css b/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
-index 862b5fbee8424cefe243ce6334cc2606e872651c..6282e9894c916b532fa3e87a28c913ad75e51717 100644
+index 7400369d4df031ac855efe274bdad8ac7a3d7518..a28c123cf4b72dbfd15ca753041c08e0b4381acf 100644
 --- a/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
 +++ b/src/renderer/src/components/native-chat/markdown/native-chat-markdown.css
 @@ -52,6 +52,23 @@

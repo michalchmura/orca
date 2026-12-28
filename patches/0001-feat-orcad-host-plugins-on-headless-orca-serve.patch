@@ -1,4 +1,4 @@
-From 6337a6960d2499cd113a10bfe1a0f986595d7a87 Mon Sep 17 00:00:00 2001
+From e2080c335d7c040b7b3f9ac001b9f4aad6577295 Mon Sep 17 00:00:00 2001
 From: chuck <cblasek@gmail.com>
 Date: Sat, 19 Dec 2026 10:15:01 +0000
 Subject: [PATCH] feat(orcad): host plugins on headless orca serve
@@ -23,7 +23,7 @@ Refs: https://github.com/stablyai/orca/pull/54680
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../server-bundle/orcad-entry-build.mjs       |   4 +-
- .../orcad/host-runtime/orcad-plugin-host.ts   | 230 ++++++++++++++++++
+ .../orcad/host-runtime/orcad-plugin-host.ts   | 232 ++++++++++++++++++
  .../host-runtime/orcad-runtime-attachments.ts |   4 +
  .../events/plugin-worktree-lifecycle-event.ts |  37 +++
  .../plugins/hooks/plugin-hook-dispatch.ts     |   9 +
@@ -44,14 +44,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../pty-startup/main-process-pty-startup.ts   |  30 +--
  .../orcad-distribution/orcad-artifacts.ts     |   2 +
  .../orcad-standalone-artifacts.ts             |   1 +
- 22 files changed, 505 insertions(+), 69 deletions(-)
+ 22 files changed, 507 insertions(+), 69 deletions(-)
  create mode 100644 src/main/orcad/host-runtime/orcad-plugin-host.ts
  create mode 100644 src/main/plugins/events/plugin-worktree-lifecycle-event.ts
  create mode 100644 src/main/plugins/plugin-service-store-options.ts
  create mode 100644 src/main/runtime/rpc/methods/agent-launch/agent-launch-veto-replay.test.ts
 
 diff --git a/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs b/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
-index a561166e907aa7de46838812df2ce70ab64bcef2..d20e8e6015e2bcfb8f24b621ca5656cc078ccf77 100644
+index 1bb72f83acdfae30327f3644609946ab11b07263..e07e4678160caa3c5d7d91c9fcdd989fa75641d0 100644
 --- a/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
 +++ b/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
 @@ -76,7 +76,9 @@ export const ORCAD_CHILD_ENTRY_POINTS = {
@@ -67,10 +67,10 @@ index a561166e907aa7de46838812df2ce70ab64bcef2..d20e8e6015e2bcfb8f24b621ca5656cc
  /** Each child ships flat beside orcad.js under its source basename; the runtime resolvers look there. */
 diff --git a/src/main/orcad/host-runtime/orcad-plugin-host.ts b/src/main/orcad/host-runtime/orcad-plugin-host.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..1b63b4007c9f1e711679a5ff75a401455303ada8
+index 0000000000000000000000000000000000000000..adf359466bfb63c757155f8c8503c759183f2149
 --- /dev/null
 +++ b/src/main/orcad/host-runtime/orcad-plugin-host.ts
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,232 @@
 +import { join } from 'node:path'
 +import type { Store } from '../../persistence/loading-store/store'
 +import type { BackendServiceCleanup } from '../../backend/service-composition'
@@ -252,7 +252,9 @@ index 0000000000000000000000000000000000000000..1b63b4007c9f1e711679a5ff75a40145
 +      onStateWritten: (listener) => store.onStateWritten(listener)
 +    })
 +  )
-+  cleanups.push(runtime.onWorktreeLifecycle((event) => emitPluginWorktreeLifecycle(service, event)))
++  cleanups.push(
++    runtime.parts.events.onWorktreeLifecycle((event) => emitPluginWorktreeLifecycle(service, event))
++  )
 +
 +  // Hook dispatch reads discovery's result, so the host is not ready (and no launch starts) before it.
 +  const initialPolicySnapshot = teamPluginPolicySnapshot()
@@ -721,10 +723,10 @@ index 0000000000000000000000000000000000000000..c55697c203314d59b7e6975ef905d840
 +  })
 +})
 diff --git a/src/main/runtime/rpc/responses/rpc-response.ts b/src/main/runtime/rpc/responses/rpc-response.ts
-index 0686b91d45c266044e8f97f661a14bccada68245..ca94d61ee706ef119585837a422c02e685a3cf04 100644
+index 0b05eb734dc074c7f19ea888bda02611bef7d31e..e3b45cedb85c5a89e838d33a5b65f18435e89403 100644
 --- a/src/main/runtime/rpc/responses/rpc-response.ts
 +++ b/src/main/runtime/rpc/responses/rpc-response.ts
-@@ -103,6 +103,8 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
+@@ -105,6 +105,8 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
    WORKTREE_CREATE_EXACT_NAME_TAKEN_CODE,
    AGENT_LAUNCH_SURFACE_UNAVAILABLE_CODE,
    ACCOUNTS_MANAGED_BY_DESKTOP_ERROR_CODE,
@@ -840,7 +842,7 @@ index b85f9873505d3372debd6369b12e680ce653ca90..84556b12a536f83ff6c004fdd6680614
    ensureMarketplaceServices: () => Promise<PluginMarketplaceServicesPair>
  }): () => void {
 diff --git a/src/main/startup/plugin-startup/register-plugin-image-protocol.ts b/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
-index 888a39d0e94f35157a1f1132ed1fdf1a5cb1f200..ee2d68686c03c69f5929bca99f73a938859ca19b 100644
+index 8f04f4bfa56f2e282bdc8d6216c20a8ecc7b60f8..1d07b7f181a5c7ec715bc24ba625882c19c7cb8b 100644
 --- a/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
 +++ b/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
 @@ -22,7 +22,7 @@ import { mainWindow } from '../../window/app-window-registry'
@@ -888,7 +890,7 @@ index 888a39d0e94f35157a1f1132ed1fdf1a5cb1f200..ee2d68686c03c69f5929bca99f73a938
      setPluginFrameGuestLogSink(null)
      setPluginHostRendererRequest(null)
 diff --git a/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts b/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
-index 797819e36b53167270dd853b03cf5499a7c4ba07..927b18fc01635716b6f78d92dc4be3355127e8df 100644
+index 82513ac0fd222e6630efa22bd86215750ac8b218..1acdabb5029602e49c64474bb012d7456f5493c4 100644
 --- a/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
 +++ b/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
 @@ -10,7 +10,6 @@ import type {
@@ -899,7 +901,7 @@ index 797819e36b53167270dd853b03cf5499a7c4ba07..927b18fc01635716b6f78d92dc4be335
  import { recordRequiredPluginFailures } from '../../plugins/catalog/required-plugin-failures'
  import * as teamPolicy from '../../plugins/installation/plugin-team-install-policy'
  import type { Store } from '../../persistence/loading-store/store'
-@@ -50,6 +49,8 @@ export type WatchTeamPluginPolicyOptions = {
+@@ -48,6 +47,8 @@ export type WatchTeamPluginPolicyOptions = {
    /** Shared initial discovery promise so an immediate policy wake reuses it instead of queueing a second pass. */
    initialRefresh?: { snapshot: string | undefined; scanId: number; promise: Promise<void> }
    onPolicyChanged?: () => void
@@ -908,7 +910,7 @@ index 797819e36b53167270dd853b03cf5499a7c4ba07..927b18fc01635716b6f78d92dc4be335
  }
  
  export function watchTeamPluginPolicy(
-@@ -75,12 +76,7 @@ export function watchTeamPluginPolicy(
+@@ -73,12 +74,7 @@ export function watchTeamPluginPolicy(
    type TeamScope = ReturnType<typeof getActiveTeamProfileScope>
    const publish = (scope: TeamScope, failures?: readonly string[]): void => {
      if (recordRequiredPluginFailures(scope, failures)) {
@@ -923,18 +925,18 @@ index 797819e36b53167270dd853b03cf5499a7c4ba07..927b18fc01635716b6f78d92dc4be335
    }
  
 diff --git a/src/main/startup/pty-startup/main-process-pty-startup.ts b/src/main/startup/pty-startup/main-process-pty-startup.ts
-index 437c51027378fd52b40ff107bac2effc7fa473e6..b2d50f58ec3b3c163978e56ea5db8f41f10f7bc2 100644
+index de6534bed2655eea4d8bdf5d148dd43739d6d3d0..9db7667050b895086dd295df2212294505fd70f5 100644
 --- a/src/main/startup/pty-startup/main-process-pty-startup.ts
 +++ b/src/main/startup/pty-startup/main-process-pty-startup.ts
-@@ -2,7 +2,6 @@ import { scheduleRebootRecovery } from './reboot-recovery'
+@@ -3,7 +3,6 @@ import { scheduleRebootRecovery } from './reboot-recovery'
  import { initializeAppProviderOwnerScope } from '../../daemon/process-scopes/terminal-scopes-runtime'
  import { recordCodexMigrationPtySpawn } from '../../codex/history/backfill/desktop-codex-session-migration'
  import { app } from 'electron'
 -import { parseWorkspaceKey } from '../../../shared/workspace/identity/workspace-scope'
  import { isLocalExecutionHost } from '../../../shared/execution-host/execution-host'
- import { registerDesktopDaemonRetry, reportDaemonError } from './desktop-daemon-retry'
- import { track } from '../../telemetry/client'
-@@ -49,35 +48,10 @@ import { logStartupMilestone } from '../../diagnostics/startup-diagnostics'
+ import {
+   registerDesktopDaemonRetry,
+@@ -54,35 +53,10 @@ import { logStartupMilestone } from '../../diagnostics/startup-diagnostics'
  import type { WindowsDesktopStartupServices } from '../../shell-environment/windows-desktop-shell-path-startup'
  import type { RuntimeWorktreeLifecycleEvent } from '../../runtime/workspaces/lifecycle/worktree-lifecycle-event'
  import { mainProcessState as state } from '../main-process-state'
@@ -973,11 +975,11 @@ index 437c51027378fd52b40ff107bac2effc7fa473e6..b2d50f58ec3b3c163978e56ea5db8f41
  
  export function handleCodexHomePtySpawned(args: {
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-index 01cab4251a31e93663c2c554c54f4743ff3ce998..74be2e6223c6d0cad4828690ddf56f5bc9c6f29f 100644
+index 3eccf090e6351a7cb12ac3aadca440fbc222433d..c908a346a6a844dc8c6a608fdce6e9d4d68e9877 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 +++ b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-@@ -323,6 +323,8 @@ export const ORCAD_ARTIFACTS: readonly OrcadArtifact[] = [
-   { filename: 'google-pdf-text-worker-entry.js' },
+@@ -326,6 +326,8 @@ export const ORCAD_ARTIFACTS: readonly OrcadArtifact[] = [
+   { filename: ORCAD_PDF_CHARACTER_MAPS_FILENAME },
    // Lists sites with cookies in a source browser profile off the event loop.
    { filename: 'browser-cookie-source-sites-worker-entry.js' },
 +  // Each plugin worker is a fork of this host.
@@ -986,12 +988,12 @@ index 01cab4251a31e93663c2c554c54f4743ff3ce998..74be2e6223c6d0cad4828690ddf56f5b
    { filename: ORCAD_COMPUTER_SIDECAR_ENTRY },
    ...ORCAD_COMPUTER_USE_RUNTIME_ARTIFACTS.map((filename) => ({ filename })),
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts
-index b0cb397169ad71c2c0c04ac7fcb04d6d8faba824..7ed12511c30259290cb89a0f7dab0763c43c2256 100644
+index d424622b2636311da9c99bdecba0da14e478a902..ed2834a439ec83b097c8134ee3d7febeb921e107 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts
 +++ b/src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts
-@@ -42,6 +42,7 @@ const STANDALONE_COMMON_FILES: readonly string[] = [
-   'stt-worker.js',
+@@ -43,6 +43,7 @@ const STANDALONE_COMMON_FILES: readonly string[] = [
    'google-pdf-text-worker-entry.js',
+   'google-pdf-character-maps.br',
    'browser-cookie-source-sites-worker-entry.js',
 +  'plugin-host-entry.js',
    'computer-sidecar.js',

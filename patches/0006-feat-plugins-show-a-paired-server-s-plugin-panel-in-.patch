@@ -1,4 +1,4 @@
-From b76eed208cc31b18802b25b6d1521c0ff80bd750 Mon Sep 17 00:00:00 2001
+From b9084c82fc709e911eb359d26ec8b566b7919ad0 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 09:56:04 +0000
 Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
@@ -42,7 +42,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../callers/declared-rpc-callers.generated.ts |   3 +
  .../rpc/dispatch/rpc-params-type-parity.ts    |   9 +-
  .../rpc/methods/lazy-rpc-method-groups.ts     |   5 +
- .../plugin-paired-frame-methods.test.ts       | 217 +++++++++++++
+ .../plugin-paired-frame-methods.test.ts       | 223 +++++++++++++
  .../plugins/plugin-paired-frame-methods.ts    | 209 ++++++++++++
  src/preload/api/plugins/plugin-host-api.ts    |   3 +
  src/preload/api/plugins/plugins-bridge.ts     |   3 +
@@ -55,7 +55,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/frames/plugin-frame-bridge.ts     |   3 +
  .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
  .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
- 31 files changed, 1702 insertions(+), 52 deletions(-)
+ 31 files changed, 1708 insertions(+), 52 deletions(-)
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
@@ -1232,10 +1232,10 @@ index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58
              desktop: input.desktop,
              panels: input.panels,
 diff --git a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-index 050306762a57034dd432fd0667aa19538fedb359..f34d431f051bb1656d150d7cd3f35ab0d3e10c43 100644
+index 561876ce4879893a6cb62c17f38e884a0b6ba813..ddef8c7bb5f515b64f119d5eb1629a6566492483 100644
 --- a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
 +++ b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-@@ -2332,6 +2332,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
+@@ -2384,6 +2384,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
    'plugins.invokeCommand': { phone: 'refused', teammate: 'refused' },
    'plugins.list': { phone: 'refused', teammate: 'refused' },
    'plugins.open': { phone: 'refused', teammate: 'refused' },
@@ -1246,10 +1246,10 @@ index 050306762a57034dd432fd0667aa19538fedb359..f34d431f051bb1656d150d7cd3f35ab0
    'plugins.readPanelEntry': { phone: 'refused', teammate: 'refused' },
    'plugins.refresh': { phone: 'refused', teammate: 'refused' },
 diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
-index 31cc45aa8715f37ca9fd7f5666dad6fd2076202b..0a9a243137a9988aea8619090a72b4a7d4bb339a 100644
+index cc828f9f274c93c54668db3f3c8cd496d39f21d9..b23081e8386e96bf1141f78f722c0f81cef7e596 100644
 --- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
 +++ b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
-@@ -6,7 +6,14 @@ import type { RpcAnyMethodDeclaration } from '../core'
+@@ -3,7 +3,14 @@ import type { RpcAnyMethodDeclaration } from '../core'
  import type { RegisteredRpcMethod } from '../methods/rpc-method-registry'
  
  // These schemas reach into src/main and have no shared catalog entry.
@@ -1283,10 +1283,11 @@ index 0faa3bf7315192345d63b72eb9714da181b29c1b..2342f071418373bc15d96e2fc4d1be23
        import('./plugins/plugins'),
 diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..86c6fc03726b7f6074bd3e60d062fd92801e6cab
+index 0000000000000000000000000000000000000000..98dbc61c5d0d21dd89f36d530617f2ce5cd1c14e
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,223 @@
++import { noClientBrowserPages } from '../../testing/no-client-browser-pages.test-fixtures'
 +import { mkdtemp, rm } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -1339,9 +1340,14 @@ index 0000000000000000000000000000000000000000..86c6fc03726b7f6074bd3e60d062fd92
 +        getRuntimeId: () => 'runtime',
 +        registerSubscriptionCleanup: () => {},
 +        cleanupSubscription: () => {},
-+        showManagedWorktree: async (selector: string) => {
-+          shown.push(selector)
-+          return { id: 'repo::/srv/shop' }
++        parts: {
++          browser: noClientBrowserPages,
++          catalog: {
++            showManagedWorktree: async (selector: string) => {
++              shown.push(selector)
++              return { id: 'repo::/srv/shop' }
++            }
++          }
 +        }
 +      } as unknown as OrcaRuntimeService,
 +      methods: PLUGIN_PAIRED_FRAME_METHODS
@@ -1506,7 +1512,7 @@ index 0000000000000000000000000000000000000000..86c6fc03726b7f6074bd3e60d062fd92
 +})
 diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..962e5685f9e646c99ff599a5a86b956598d7c84c
+index 0000000000000000000000000000000000000000..7b92b67a73d1c5755d34243208b55c96dfae8c0a
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.ts
 @@ -0,0 +1,209 @@
@@ -1590,7 +1596,7 @@ index 0000000000000000000000000000000000000000..962e5685f9e646c99ff599a5a86b9565
 +    return refused('invalid_params', 'editor.open needs a workspace and a path inside it')
 +  }
 +  const { workspaceId, path } = params.data
-+  const worktree = await context.runtime.showManagedWorktree(
++  const worktree = await context.runtime.parts.catalog.showManagedWorktree(
 +    workspaceId.startsWith('identity:') ? workspaceId : `id:${workspaceId}`,
 +    undefined,
 +    { matchFolders: true }
@@ -1720,7 +1726,7 @@ index 0000000000000000000000000000000000000000..962e5685f9e646c99ff599a5a86b9565
 +  })
 +]
 diff --git a/src/preload/api/plugins/plugin-host-api.ts b/src/preload/api/plugins/plugin-host-api.ts
-index 2abad51e56242416ea257113ba9f5a8397880e52..756f0293137bc2880c5d82abc5075e87b0b53717 100644
+index a04ad3db34bca1b0b0577e8866d565e0178e998f..429f2b9f1c102793ae0bd60ad0cb6c410e45cbf8 100644
 --- a/src/preload/api/plugins/plugin-host-api.ts
 +++ b/src/preload/api/plugins/plugin-host-api.ts
 @@ -1,3 +1,4 @@
@@ -1770,10 +1776,10 @@ index 0613a690e51c28a21b084c2ef44f1dd5ba0822a8..ec3be7d56106d737ede56d74baab442f
    readNewFileTemplate: (args: { pluginKey: string; newFileId: string }): Promise<string | null> =>
      ipcRenderer.invoke('plugins:readNewFileTemplate', args),
 diff --git a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-index 468c6a6fdea7688761908ca6e205e9d4980aa3ce..a38e60709b8065c6eb41e12ae69e3f53ed50e57d 100644
+index c0c99883d05916ba702337f4eb0fa115c26cf7ef..119ad68af8fc894637d716e6808cd7b33b5c8fd0 100644
 --- a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
 +++ b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-@@ -313,6 +313,7 @@ export function EditorEditFileSurface({
+@@ -314,6 +314,7 @@ export function EditorEditFileSurface({
        fileId={activeFile.id}
        viewStateKey={`${editorViewStateKey}:plugin-editor:${customEditor.key}`}
        viewStateOwner={viewStateOwner}
