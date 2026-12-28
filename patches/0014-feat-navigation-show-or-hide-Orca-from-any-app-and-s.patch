@@ -1,4 +1,4 @@
-From 66cf1a6c32a5c0034531cdd029d722f3b59e6e0e Mon Sep 17 00:00:00 2001
+From a22b6d21116363412ed278227fa4388cc91965cc Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -44,12 +44,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../saved-screen-history.test.ts              |  60 +++++
  .../screen-history/saved-screen-history.ts    | 113 +++++++++
  .../screen-history/workspace-screen-layout.ts | 122 ++++++++++
- .../workspace-screen-recorder.ts              | 148 ++++++++++++
+ .../workspace-screen-recorder.ts              | 149 ++++++++++++
  .../slices/ui/app-rail-preview-history.ts     |  16 +-
- .../slices/ui/workspace-navigation-entry.ts   | 133 +++++++++++
- .../slices/ui/workspace-navigation-history.ts | 214 ++++++++---------
+ .../slices/ui/workspace-navigation-entry.ts   | 136 +++++++++++
+ .../slices/ui/workspace-navigation-history.ts | 225 ++++++++----------
  .../ui/workspace-navigation-live-entry.ts     |   4 +-
- .../slices/ui/workspace-screen-entry.test.ts  | 223 ++++++++++++++++++
+ .../slices/ui/workspace-screen-entry.test.ts  | 223 +++++++++++++++++
  .../store/slices/ui/workspace-screen-entry.ts | 135 +++++++++++
  src/shared/keybindings/definitions-core-2.ts  |  25 +-
  src/shared/keybindings/definitions-core-3.ts  |   4 +-
@@ -58,7 +58,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 40 files changed, 1587 insertions(+), 172 deletions(-)
+ 40 files changed, 1597 insertions(+), 177 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -74,12 +74,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/keybindings/history-shortcut-defaults.test.ts
 
 diff --git a/src/main/keybindings/keybindings-broadcast.ts b/src/main/keybindings/keybindings-broadcast.ts
-index 5b89f39543f843d6b078588e8fd6ff666056030f..4872fc595f917cae388463dcf33ad464fc12da73 100644
+index fa726a5d818db410b81ab92718a81b0e88fc92cb..ca8da23ca0764ac48311086f12eb778460e89fe2 100644
 --- a/src/main/keybindings/keybindings-broadcast.ts
 +++ b/src/main/keybindings/keybindings-broadcast.ts
 @@ -1,6 +1,7 @@
  import { BrowserWindow } from 'electron'
- import type { KeybindingFileSnapshot } from '../../shared/keybindings/types'
+ import type { KeybindingFileSnapshot } from '#shared/keybindings/types'
  import { refreshGrabShortcutPolicies } from '../browser/guest-lifecycle/input/shortcuts/browser-guest-grab-shortcuts'
 +import { registerAppVisibilityShortcut } from '../window/activation/app-visibility-shortcut'
  import { rebuildAppMenu } from '../menu/register-app-menu'
@@ -192,7 +192,7 @@ index 436ad462b6cf96673bd0ed0b765a4258bc00d700..54a8035150ee9d573347e0ad117df300
      // Repair rewrites renderer DACLs; second-click activation during a blank launch must wait for the gated opener.
      // A window opened after committed quit teardown binds to dying services and hangs the exit (#37625).
 diff --git a/src/main/startup/main-window/main-window-controller.ts b/src/main/startup/main-window/main-window-controller.ts
-index 56bedef33ff6979fb31896d0456a0bb7782c5f88..8fd5af6df48d81c106dda07be90a37bfd218009d 100644
+index c478057e57ac2442cbab5e3e0b6993efa7850323..0c03c92d71710e8e9084b5bafc84f20f314a0d94 100644
 --- a/src/main/startup/main-window/main-window-controller.ts
 +++ b/src/main/startup/main-window/main-window-controller.ts
 @@ -23,6 +23,7 @@ import {
@@ -203,7 +203,7 @@ index 56bedef33ff6979fb31896d0456a0bb7782c5f88..8fd5af6df48d81c106dda07be90a37bf
  import { showRendererRecoveryPrompt } from './main-window-renderer-recovery-prompt'
  import { installMainWindowAgentStatusListeners } from './main-window-agent-status'
  import { mainProcessState as state } from '../main-process-state'
-@@ -211,6 +212,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
+@@ -207,6 +208,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
    if (!state.hasOpenedMainWindow && !state.isServeMode && !isWindowlessLaunch()) {
      watchMainWindowLaunch(window, { isQuitting: () => state.isQuitting })
    }
@@ -509,27 +509,27 @@ index 7e84f44db16e030a12011fd54b882a28af91cf6a..630d88dafd5bf1fb2962abc268cc2d48
        {desktop && window.api?.platform?.get().platform === 'darwin' ? (
          <LazyBackgroundService boundaryId="app.background.macos-tcc-prompt-notice">
 diff --git a/src/renderer/src/app-shell/app-commands/app-command-handlers.ts b/src/renderer/src/app-shell/app-commands/app-command-handlers.ts
-index 8e12955b8cfe67b3f7c12572aad5c3506382c235..3157f825ce32eb7dce67cee23bc3256457efb960 100644
+index c229d4d9308647550541570f048e46b7ebe6c3f3..ff90ddb1f4c0f70cb1d34bcdf4ccfa684f9c7624 100644
 --- a/src/renderer/src/app-shell/app-commands/app-command-handlers.ts
 +++ b/src/renderer/src/app-shell/app-commands/app-command-handlers.ts
-@@ -112,7 +112,7 @@ export function createAppCommandHandlers(
-       'worktree.history.back',
-       () => {
-         const { activeModal } = useAppStore.getState()
--        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeView, activeModal })) {
-+        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeModal })) {
+@@ -117,7 +117,7 @@ export function createAppCommandHandlers(
+         const store = useAppStore.getState()
+         if (
+           selectPendingCreationShown(store) ||
+-          !canNavigateWorktreeHistory({ activeView, activeModal: store.activeModal })
++          !canNavigateWorktreeHistory({ activeModal: store.activeModal })
+         ) {
            return false
          }
-         return claim('worktree.history.back', () => useAppStore.getState().goBackWorktree())
-@@ -122,7 +122,7 @@ export function createAppCommandHandlers(
-       'worktree.history.forward',
-       () => {
-         const { activeModal } = useAppStore.getState()
--        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeView, activeModal })) {
-+        if (creationLayoutActive || !canNavigateWorktreeHistory({ activeModal })) {
+@@ -130,7 +130,7 @@ export function createAppCommandHandlers(
+         const store = useAppStore.getState()
+         if (
+           selectPendingCreationShown(store) ||
+-          !canNavigateWorktreeHistory({ activeView, activeModal: store.activeModal })
++          !canNavigateWorktreeHistory({ activeModal: store.activeModal })
+         ) {
            return false
          }
-         return claim('worktree.history.forward', () => useAppStore.getState().goForwardWorktree())
 diff --git a/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts b/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
 index 7fe26509fc17baa0113ca69d7cb81bb3cd133ff9..c98a55ae10b533146c3d306a3fdcbeef828a3e03 100644
 --- a/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
@@ -550,7 +550,7 @@ index 7fe26509fc17baa0113ca69d7cb81bb3cd133ff9..c98a55ae10b533146c3d306a3fdcbeef
 +  return state.activeModal !== 'bot-templates'
  }
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-walk.ts b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
-index f6aed30cd5c2bc336034e7713c006f929237119d..84dd0f807a9a445d2f0b87571589d9a79b01d4bf 100644
+index e78a0d8b9b1815cf034e15e806384fcc1d428301..52e892b98db3dbaa8fb1de0cdc7ccbea15ba1814 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 +++ b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 @@ -1,7 +1,7 @@
@@ -868,7 +868,7 @@ index 9cd2bd026e707fc3a719b05038d80272d967205e..44d142a75ddebb43a63bc920c59d90b5
    setWorktreeNavViewActivator(activateView)
  }
 diff --git a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
-index 829326f9b956b9663a633c9d5a5064a786184e35..8af6ebb49a52207bd5d759683c53b028d5c9f86d 100644
+index e5943f1e2958cb80fc90247bf41f4e2702f5abb8..488e088d53e24b9d220719b4826b1c5eb2143561 100644
 --- a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
 +++ b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
 @@ -1,3 +1,4 @@
@@ -876,7 +876,7 @@ index 829326f9b956b9663a633c9d5a5064a786184e35..8af6ebb49a52207bd5d759683c53b028
  import { useAppStore } from '@/store/index'
  import { nextGitHubItemOpenAct } from '@/lib/work-items/github/github-item-open-act'
  import type { WorktreeNavHistoryViewEntry } from '@/store/slices/ui/workspace-navigation-history'
-@@ -12,6 +13,13 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
+@@ -16,6 +17,13 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
      useAppStore.getState().setActiveView(entry)
      return
    }
@@ -1218,10 +1218,10 @@ index 0000000000000000000000000000000000000000..df6362e7a676cd6f0e950732b8f6fc04
 +}
 diff --git a/src/renderer/src/lib/workspace/screen-history/workspace-screen-recorder.ts b/src/renderer/src/lib/workspace/screen-history/workspace-screen-recorder.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c2b05ac8cecbc36e7f660e140a56172d02b03dab
+index 0000000000000000000000000000000000000000..25293da2cc9527999836965f728485c94e28ef67
 --- /dev/null
 +++ b/src/renderer/src/lib/workspace/screen-history/workspace-screen-recorder.ts
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,149 @@
 +import { subscribeOpenBotItems } from '@/components/bots/items/use-bot-item-walk'
 +import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
 +import { useAppStore } from '@/store/index'
@@ -1250,6 +1250,7 @@ index 0000000000000000000000000000000000000000..c2b05ac8cecbc36e7f660e140a56172d
 +
 +const SEAM_SCREEN_FIELDS: readonly AppStoreKey[] = [
 +  'activeView',
++  'startPages',
 +  'activeWorktreeId',
 +  'activeWorkspaceExecutionHostId',
 +  'activeGroupIdByWorktree',
@@ -1423,10 +1424,10 @@ index 7639e327a279b361727c9c8f79aed66d5ad961d0..d2ff159db0ad6977c9233cb156ebbe4a
    }
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..28b08665a979c587fd0dca39ee5c6cf62e37a5be
+index 0000000000000000000000000000000000000000..4add4dc6c444223f5db5beab09a0d52ff8d7717d
 --- /dev/null
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,136 @@
 +import type { GitHubWorkItem } from '../../../../../shared/github/work-items/work-item-types'
 +import type { JiraIssue } from '../../../../../shared/jira/jira-types'
 +import type { LinearIssue } from '../../../../../shared/linear/issue-types'
@@ -1489,6 +1490,7 @@ index 0000000000000000000000000000000000000000..28b08665a979c587fd0dca39ee5c6cf6
 +  pluginPage: string | null
 +}
 +export type WorktreeNavHistoryViewEntry =
++  | { kind: 'start-page'; id: number }
 +  | WorktreeNavHistorySimpleViewEntry
 +  | WorktreeNavHistoryTaskDetailEntry
 +  | WorktreeNavHistoryAutomationsPageEntry
@@ -1507,7 +1509,6 @@ index 0000000000000000000000000000000000000000..28b08665a979c587fd0dca39ee5c6cf6
 +  )
 +}
 +
-+// Why: view entries count as live unconditionally — findWorktreeById can't resolve page sentinels.
 +export function isViewEntry(entry: WorktreeNavHistoryEntry): entry is WorktreeNavHistoryViewEntry {
 +  return isSimpleViewEntry(entry) || (typeof entry === 'object' && !isScreenEntry(entry))
 +}
@@ -1526,6 +1527,9 @@ index 0000000000000000000000000000000000000000..28b08665a979c587fd0dca39ee5c6cf6
 +  }
 +  if (isScreenEntry(entry)) {
 +    return screenEntryKey(entry)
++  }
++  if (entry.kind === 'start-page') {
++    return `view:start-page:${entry.id}`
 +  }
 +  if (entry.kind === 'page') {
 +    return `view:page:${entry.view}:${entry.pluginPage ?? ''}`
@@ -1561,10 +1565,10 @@ index 0000000000000000000000000000000000000000..28b08665a979c587fd0dca39ee5c6cf6
 +  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 +}
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3c4511aa8 100644
+index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7d952de5e 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-@@ -1,71 +1,43 @@
+@@ -2,72 +2,43 @@ import { isStartPageHandingOver } from './start-page-state'
  import { previewWorkspaceHistory } from './app-rail-preview-history'
  import type { StateCreator } from 'zustand'
  import type { AppState } from '../../types'
@@ -1658,6 +1662,7 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
 -  location: AutomationsPageLocation
 -}
 -export type WorktreeNavHistoryViewEntry =
+-  | { kind: 'start-page'; id: number }
 -  | WorktreeNavHistorySimpleViewEntry
 -  | WorktreeNavHistoryTaskDetailEntry
 -  | WorktreeNavHistoryAutomationsPageEntry
@@ -1666,7 +1671,7 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
  export type WorktreeNavHistorySlice = {
    // Linear history, oldest -> newest.
    worktreeNavHistory: WorktreeNavHistoryEntry[]
-@@ -76,16 +48,28 @@ export type WorktreeNavHistorySlice = {
+@@ -78,16 +49,28 @@ export type WorktreeNavHistorySlice = {
  
    recordWorktreeVisit: (worktreeId: string) => void
    recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
@@ -1696,7 +1701,7 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
  
  export function setWorktreeNavActivator(fn: ActivateFn | null): void {
    activator = fn
-@@ -96,59 +80,14 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
+@@ -98,61 +81,14 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
    viewActivator = fn
  }
  
@@ -1709,7 +1714,6 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
 -  )
 -}
 -
--// Why: view entries count as live unconditionally — findWorktreeById can't resolve page sentinels.
 -export function isViewEntry(entry: WorktreeNavHistoryEntry): entry is WorktreeNavHistoryViewEntry {
 -  return isSimpleViewEntry(entry) || typeof entry === 'object'
 +export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null): void {
@@ -1723,6 +1727,9 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
 -export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
 -  if (typeof entry === 'string') {
 -    return isSimpleViewEntry(entry) ? `view:${entry}` : `worktree:${entry}`
+-  }
+-  if (entry.kind === 'start-page') {
+-    return `view:start-page:${entry.id}`
 -  }
 -  if (entry.kind === 'automations-page') {
 -    return `view:automations-page:${automationsPageLocationKey(entry.location)}`
@@ -1758,7 +1765,7 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
  function isSameHistoryEntry(
    a: WorktreeNavHistoryEntry | undefined,
    b: WorktreeNavHistoryEntry
-@@ -173,6 +112,19 @@ export function isLiveEntry(
+@@ -186,6 +122,19 @@ export function isLiveEntry(
    return isViewEntry(entry) || isLiveWorkspaceHistoryEntry(entry, state, snap)
  }
  
@@ -1778,7 +1785,7 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
  // A duplicate returns the whole state, which would overwrite the activation's other changes.
  export function appendWorkspaceVisit(state: AppState, id: string): Partial<AppState> | null {
    const next = appendHistoryEntry(state, id)
-@@ -185,11 +137,17 @@ export function appendHistoryEntry(
+@@ -198,11 +147,17 @@ export function appendHistoryEntry(
    s: { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number },
    entry: WorktreeNavHistoryEntry
  ): { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number } {
@@ -1798,7 +1805,7 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
      return s
    }
  
-@@ -210,19 +168,19 @@ export function findLastVisitedLiveWorkspaceId(
+@@ -223,19 +178,19 @@ export function findLastVisitedLiveWorkspaceId(
    catalog: WorkspaceCatalog
  ): string | null {
    for (let i = index; i >= 0; i--) {
@@ -1823,7 +1830,33 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
        return i
      }
    }
-@@ -282,10 +240,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
+@@ -255,6 +210,10 @@ export function findPrevLiveNonTaskStackHistoryIndex(
+   return null
+ }
+ 
++function isEntryOfView(entry: WorktreeNavHistoryEntry, view: AppState['activeView']): boolean {
++  return entry === view || (typeof entry === 'object' && 'view' in entry && entry.view === view)
++}
++
+ /** Escape reveals the opener, which may be ahead of the composer after Back. */
+ export function historyIndexAfterLeavingStartPage(
+   state: AppState,
+@@ -267,12 +226,12 @@ export function historyIndexAfterLeavingStartPage(
+   }
+   const matches = (entry: WorktreeNavHistoryEntry): boolean => {
+     if (view === 'terminal') {
+-      return entry === state.activeWorktreeId
++      return historyEntryWorkspaceId(entry) === state.activeWorktreeId
+     }
+     if (view === 'tasks') {
+       return isTaskStackEntry(entry)
+     }
+-    return view === 'automations' ? isAutomationsHistoryEntry(entry) : entry === view
++    return view === 'automations' ? isAutomationsHistoryEntry(entry) : isEntryOfView(entry, view)
+   }
+   for (let distance = 1; distance < history.length; distance++) {
+     if (cursor >= distance && matches(history[cursor - distance])) {
+@@ -325,10 +284,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
  
    recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
@@ -1853,7 +1886,7 @@ index bd84e73a9f9f22cf54b4554aa581fbafaf07d412..b0cbaaca46da927ea191a238f898e7d3
  function navigateToIndex(
    get: () => AppState,
    set: (partial: Partial<AppState>) => void,
-@@ -328,10 +303,15 @@ function navigateToIndex(
+@@ -371,10 +347,15 @@ function navigateToIndex(
          )
          return
        }

@@ -1,4 +1,4 @@
-From 573da66b6d61c1e950beeae19a2c20573117a4e2 Mon Sep 17 00:00:00 2001
+From ac2e6d873627f3a175ea3cb017afe32b489a1e18 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:48:39 +0000
 Subject: [PATCH] feat(cli): list each project's icon ready to draw with orca
@@ -18,18 +18,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/cli/discovery/root-help-text-secondary.ts |   2 +-
  src/cli/projects/repo-list-icons.test.ts      | 113 ++++++++++++++++++
  src/cli/projects/repo-list-icons.ts           |  99 +++++++++++++++
- src/cli/projects/repo.ts                      |   9 +-
+ src/cli/projects/repo.ts                      |  14 ++-
  src/cli/specs/repo.ts                         |   9 +-
  .../components/repo/repo-lucide-svg.test.ts   |  17 +++
  .../repository/appearance/repo-lucide-svg.ts  |  52 ++++++++
- 9 files changed, 309 insertions(+), 5 deletions(-)
+ 9 files changed, 312 insertions(+), 7 deletions(-)
  create mode 100644 src/cli/projects/repo-list-icons.test.ts
  create mode 100644 src/cli/projects/repo-list-icons.ts
  create mode 100644 src/renderer/src/components/repo/repo-lucide-svg.test.ts
  create mode 100644 src/shared/repository/appearance/repo-lucide-svg.ts
 
 diff --git a/docs/site/content/docs/cli/reference.mdx b/docs/site/content/docs/cli/reference.mdx
-index acc64f8f70ac1d318259efbf9d148fd8f941a23d..bab44476a8f893c143162bbbc5c63279f3e7cc3b 100644
+index 7af6742bf7c075f1d06aac4be78ae392d3a4f9dd..63ab06913881c3cd99470b60a26e393766a7c5b8 100644
 --- a/docs/site/content/docs/cli/reference.mdx
 +++ b/docs/site/content/docs/cli/reference.mdx
 @@ -103,6 +103,7 @@ Use `--bind <literal-ip>` to choose the listening interface; `--pairing-address`
@@ -40,7 +40,7 @@ index acc64f8f70ac1d318259efbf9d148fd8f941a23d..bab44476a8f893c143162bbbc5c63279
  orca repo add --path /abs/path/to/repo --json
  orca repo add --path /abs/path/to/folder --kind folder --json
  orca repo show --repo id:<repoId> --json
-@@ -116,6 +117,17 @@ Set the repo base ref before creating lots of worktrees so new tasks branch from
+@@ -118,6 +119,17 @@ Set the repo base ref before creating lots of worktrees so new tasks branch from
  
  `repo hide` takes a project out of the sidebar, project pickers and the workspace switcher without stopping anything: its terminals, agents and automations keep running, `repo list` still lists it with `hiddenAt` set, and commands that name it keep working. Hiding applies to one host's copy of a project; add `--host <host>` to pick which copy when it is set up on several. On a paired Orca server the setting lives on that server, so hiding a project there hides it for everyone connected to it. `repo unhide`, or the Hidden projects list at the bottom of the sidebar, shows it again.
  
@@ -308,32 +308,40 @@ index 0000000000000000000000000000000000000000..9b05c90122e48efce16722002a65bdc3
 +  }
 +}
 diff --git a/src/cli/projects/repo.ts b/src/cli/projects/repo.ts
-index b9261e4d3f3cf0f964859ec1770d48b5b943cb97..eb6312059d42fc8fbb2414a50f2658d3161081bb 100644
+index 61e150824f20fe608af03f97ee33d6acda9abc4a..fe6908907d28f2dc648a8edd09522a65be620fa8 100644
 --- a/src/cli/projects/repo.ts
 +++ b/src/cli/projects/repo.ts
-@@ -13,6 +13,7 @@ import {
+@@ -10,6 +10,7 @@ import {
    getOptionalStringFlagAllowingEmpty,
    getRequiredStringFlag
  } from '../arguments/flags'
 +import { withRepoListIcons } from './repo-list-icons'
  import { resolveRepoPathArgument } from './repo-path-arguments'
+ import { withWslProjectHostNextStep } from './wsl-project-host-next-step'
  import { RuntimeClientError } from '../runtime/connection/types'
- import { attachCliErrorData } from '../workspaces/worktree-setup-decision-recovery'
-@@ -52,8 +53,12 @@ async function setRepoHidden(
+@@ -50,13 +51,18 @@ async function setRepoHidden(
  }
  
  export const REPO_HANDLERS: Record<string, CommandHandler> = {
 -  'repo list': async ({ client, json }) => {
--    const result = await client.call<RuntimeRepoList>('repo.list')
 +  'repo list': async ({ flags, client, json }) => {
-+    const listed = await client.call<RuntimeRepoList>('repo.list')
-+    const result =
-+      json && flags.has('icons')
-+        ? { ...listed, result: await withRepoListIcons(client, listed.result) }
-+        : listed
-     printResult(result, json, formatRepoList)
+     const response =
+       await client.call<Extract<RpcResultByMethod['repo.list'], { repos: unknown }>>('repo.list')
+-    const result = json
+-      ? { ...response.result, repos: response.result.repos.map(withoutEmbeddedIconData) }
++    if (!json) {
++      printResult(response, json, formatRepoList)
++      return
++    }
++    const listed = flags.has('icons')
++      ? await withRepoListIcons(client, response.result)
+       : response.result
+-    printResult({ ...response, result }, json, formatRepoList)
++    const result = { ...listed, repos: listed.repos.map(withoutEmbeddedIconData) }
++    printResult({ ...response, result }, json, () => '')
    },
    'repo add': async ({ flags, client, cwd, json }) => {
+     const repoPath = getRequiredStringFlag(flags, 'path')
 diff --git a/src/cli/specs/repo.ts b/src/cli/specs/repo.ts
 index 3a6705be6d10544b283aa7a18ac5e8f3c758a458..ce7c35d6650b9dd74090186e8245b5569753b1c5 100644
 --- a/src/cli/specs/repo.ts
