@@ -599,7 +599,7 @@ everything, so from there only Ask counts as lower.
 | The mode a new chat, terminal agent or fork starts with | not above what is set for that agent |
 | Launch arguments for a new agent | refused: they can carry a permission flag |
 | The mode of a new automation | not above what is set for that agent |
-| The mode of a saved automation | lower only, also through another agent or cleared settings |
+| The mode of a saved automation | lower only, also through another agent or cleared settings; checked again as the edit is saved, in case a person lowered it meanwhile |
 | An automation's own launch arguments | refused; `--extra-agent-args` takes only model, effort and a few safe options |
 | The permission for new chats and terminals, for all agents or one | Ask only |
 | A project's source control actions (their agent, arguments and commands) | refused |
