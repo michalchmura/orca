@@ -559,11 +559,19 @@ page. An older client sees only extra fields.
 A plugin worker opens a chat with
 `orca.host.call('workspace.open', { workspaceId, sessionId, messageId })`. The answer's `message` is
 `shown` once the message is on screen, `not_found`, or `unknown` when Orca could not tell in time. It is
-also `unknown` when another Orca window holds a bot's chat: that window jumps to the message and does not
-report back. The call can take 45 seconds. This needs the desktop
-app; the server does not need patch 0010. Official Orca refuses the new fields with `invalid_params`.
-The patch calls itself host API 1.11, and official Orca may give that number to something else, so
-check for the error, not the number.
+also `unknown` when another Orca window holds the chat or room (for a bot's chat that window jumps to the
+message, but it does not report back), and for a removed group member's message that its room can't match.
+A message inside a collapsed turn opens the turn. A group member's session opens the group's room, at that
+member's message. The message gets a short ring, except a step inside a turn in a room. The call can take
+45 seconds.
+
+A chat that did not open is an error. `unavailable` (`retryable`) means try again later, such as while its
+paired computer is off. `action_failed` means the chat or its workspace is gone, and `not_permitted` that its
+host refuses or is too old. While a computer is off, a deleted chat on it is `unavailable` too.
+
+This needs the desktop app; the server does not need patch 0010. Official Orca refuses the new fields with
+`invalid_params`. The patch calls itself host API 1.11. Official Orca uses that number for something else
+from 1.4.328 on (stablyai/orca#91805), so check for the error, not the number.
 
 ## Who answers a prompt
 

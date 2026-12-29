@@ -1,4 +1,4 @@
-From 36f003f15a67eb42c221ecc4144391a708c62a60 Mon Sep 17 00:00:00 2001
+From 12c3ff3ae985469931a9f57dec4b5ddeaf7974a5 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 12:12:43 +0000
 Subject: [PATCH] feat(plugins): open a chat at a message with workspace.open
@@ -15,32 +15,46 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  resources/plugins/types/orca-host.d.ts        |   8 +-
  src/cli/skills/bundled-skill-guides.ts        |   8 +-
  .../references/host-api.md                    |   8 +-
- .../view/plugin-host-renderer-actions.ts      |  17 +-
- .../view/plugin-view-desktop-binding.test.ts  |  72 ++++++
+ .../view/plugin-host-renderer-actions.ts      |  31 +-
+ .../view/plugin-view-desktop-binding.test.ts  |  89 ++++++
  .../view/plugin-view-desktop-binding.ts       |  21 +-
  .../plugins/view/plugin-view-reply-schema.ts  |   8 +-
  .../plugin-host-workspace-method-bindings.ts  |  15 +-
- .../plugin-host-workspace-open-chat.test.ts   |  40 ++++
- .../components/bots/chats/bot-session-open.ts |  11 +-
+ .../plugin-host-workspace-open-chat.test.ts   |  40 +++
+ .../components/bots/chats/bot-session-open.ts |  22 +-
+ .../bots/chats/use-bot-transcript-follow.ts   |   7 +-
+ .../components/bots/groups/BotGroupChat.tsx   |  18 +-
+ .../bots/groups/BotGroupMessageList.tsx       |  20 +-
+ .../components/bots/groups/BotGroupTurn.tsx   |  14 +-
+ .../groups/use-bot-group-message-link.test.ts |  87 +++++
+ .../bots/groups/use-bot-group-message-link.ts | 198 ++++++++++++
  .../NativeChatStructuredSession.tsx           |   2 +-
  .../native-chat-rail-jump-in-view.ts          |  25 ++
- .../use-native-chat-bot-link-jump.ts          |   8 +-
- .../use-native-chat-history-jump.ts           |   2 +
- .../use-native-chat-rail-jump-landing.ts      |   9 +
- .../use-native-chat-transcript-navigation.ts  |   5 +-
- .../view/plugin-view-chat-open.test.ts        | 215 ++++++++++++++++++
- .../plugins/view/plugin-view-chat-open.ts     | 139 +++++++++++
+ .../use-native-chat-bot-link-jump.test.ts     |  90 ++++++
+ .../use-native-chat-bot-link-jump.ts          |   9 +-
+ .../use-native-chat-history-jump.ts           |   4 +
+ .../use-native-chat-rail-jump-landing.ts      |  13 +
+ .../use-native-chat-transcript-navigation.ts  |   6 +-
+ .../view/plugin-view-chat-open.test.ts        | 299 ++++++++++++++++++
+ .../plugins/view/plugin-view-chat-open.ts     | 244 ++++++++++++++
  .../plugins/view/plugin-view-host-actions.ts  |  12 +-
  .../view/plugin-view-request-handler.ts       |   3 +
- .../open/bot-link-item-outcome.ts             |  38 ++++
- .../plugins/view/plugin-view-protocol.ts      |  18 +-
+ .../activate-ai-vault-structured-session.ts   |  27 +-
+ .../open/bot-link-item-outcome.ts             |  38 +++
+ .../open/open-bot-group-member-room.ts        |  12 +-
+ .../live-scroll-adjustment.test.ts            |   6 +
+ .../live-scroll-adjustment.ts                 |   3 +-
+ .../plugins/view/plugin-view-protocol.ts      |  22 +-
  .../plugins/workers/plugin-host-api-1-11.ts   |   3 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../plugin-host-api-workspace-methods.ts      |  16 +-
- 27 files changed, 679 insertions(+), 40 deletions(-)
+ 38 files changed, 1384 insertions(+), 60 deletions(-)
  create mode 100644 src/main/plugins/view/plugin-view-desktop-binding.test.ts
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-workspace-open-chat.test.ts
+ create mode 100644 src/renderer/src/components/bots/groups/use-bot-group-message-link.test.ts
+ create mode 100644 src/renderer/src/components/bots/groups/use-bot-group-message-link.ts
  create mode 100644 src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts
+ create mode 100644 src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.test.ts
  create mode 100644 src/renderer/src/components/plugins/view/plugin-view-chat-open.test.ts
  create mode 100644 src/renderer/src/components/plugins/view/plugin-view-chat-open.ts
  create mode 100644 src/renderer/src/lib/agent-session/open/bot-link-item-outcome.ts
@@ -61,7 +75,7 @@ index 3c5474d30e2bd2dd84bb8a3cc725e9a93a2708f8..8f8791dc25ecef31944a86d6eb422be8
          ? []
          : [`deprecated ${hostVersion(sources, spec.deprecatedSince)}`]),
 diff --git a/docs/reference/plugin-host-api.md b/docs/reference/plugin-host-api.md
-index ffd1dae84cbd8e7980bd631ac6812eb2f6b0323c..f1ab831c635fd0d33d2aafb5cf43bd1743167c25 100644
+index ffd1dae84cbd8e7980bd631ac6812eb2f6b0323c..87b94a4eeb47295cae61a8ad05c41b9d9c81384d 100644
 --- a/docs/reference/plugin-host-api.md
 +++ b/docs/reference/plugin-host-api.md
 @@ -2,7 +2,7 @@
@@ -78,7 +92,7 @@ index ffd1dae84cbd8e7980bd631ac6812eb2f6b0323c..f1ab831c635fd0d33d2aafb5cf43bd17
  | [`workspace.list`](#workspacelist) | `workspace:read` | worker | no | 1.3 | Lists every workspace, Git worktrees and folders, on every host Orca reaches; `includeStatus` (host API 1.7) adds each one's agent status. `hostId` is the host a row records (`local`, `ssh:…`, `runtime:…`), or null when it records none, as for a project-group folder on this machine. |
  | [`project.list`](#projectlist) | `workspace:read` | worker | no | 1.7 | Lists your projects (repositories and folders) on every host; `id` is what `workspace.list` rows name as `projectId`. `hostId` is always named: `local`, `ssh:…` or `runtime:…`. |
 -| [`workspace.open`](#workspaceopen) | `workspace:write` | worker | yes | 1.3 | Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. |
-+| [`workspace.open`](#workspaceopen) | `workspace:write` | worker | yes | 1.3 (`sessionId`: 1.11) (`messageId`: 1.11) | Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it. |
++| [`workspace.open`](#workspaceopen) | `workspace:write` | worker | yes | 1.3 (`sessionId`: 1.11) (`messageId`: 1.11) | Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it. A chat that did not open fails with `unavailable` when trying again can help, such as while its paired computer is off, with `not_permitted` when that computer refuses or is too old, and with `action_failed` when the chat or its workspace is gone. |
  | [`workspace.rename`](#workspacerename) | `workspace:write` | worker | yes | 1.5 | Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again. |
  | [`terminal.create`](#terminalcreate) | `terminal:send` | worker | yes | 1.3 | Opens a terminal in a workspace, optionally running a command, in the background. |
  | [`terminal.read`](#terminalread) | `terminal:read` | worker | no | 1.3 | Reads a terminal's newest output as plain text, at most 2000 lines. |
@@ -87,7 +101,7 @@ index ffd1dae84cbd8e7980bd631ac6812eb2f6b0323c..f1ab831c635fd0d33d2aafb5cf43bd17
  ### `workspace.open`
  
 -Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app.
-+Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it.
++Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it. A chat that did not open fails with `unavailable` when trying again can help, such as while its paired computer is off, with `not_permitted` when that computer refuses or is too old, and with `action_failed` when the chat or its workspace is gone.
  
  ```ts
 -(params: { workspaceId: string }) => { opened: true }
@@ -101,7 +115,7 @@ index ffd1dae84cbd8e7980bd631ac6812eb2f6b0323c..f1ab831c635fd0d33d2aafb5cf43bd17
  | 1.10 | 1.4.260 |
 +| 1.11 | 1.4.317 |
 diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
-index bf540529376751b178cd805770963f7f15f77a39..3a2427fce7edc3a3677a980ef4c9ecc53cede0b1 100644
+index bf540529376751b178cd805770963f7f15f77a39..e31542651a921d32a48e45659f6e3a376bccb0cf 100644
 --- a/resources/plugins/types/orca-host.d.ts
 +++ b/resources/plugins/types/orca-host.d.ts
 @@ -1,5 +1,5 @@
@@ -116,7 +130,7 @@ index bf540529376751b178cd805770963f7f15f77a39..3a2427fce7edc3a3677a980ef4c9ecc5
        surfaces: "worker"
      }
 -    /** Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. Since host API 1.3. */
-+    /** Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it. Since host API 1.3; `sessionId` since 1.11; `messageId` since 1.11. */
++    /** Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it. A chat that did not open fails with `unavailable` when trying again can help, such as while its paired computer is off, with `not_permitted` when that computer refuses or is too old, and with `action_failed` when the chat or its workspace is gone. Since host API 1.3; `sessionId` since 1.11; `messageId` since 1.11. */
      "workspace.open": {
 -      params: { workspaceId: string }
 -      result: { opened: true }
@@ -126,7 +140,7 @@ index bf540529376751b178cd805770963f7f15f77a39..3a2427fce7edc3a3677a980ef4c9ecc5
      }
      /** Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again. Since host API 1.5. */
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index ddb4bf2112f3453affdf917bc48be5b4c4c2ba9c..b2f78fed736f20135cab66cdde9953b2068553ce 100644
+index ddb4bf2112f3453affdf917bc48be5b4c4c2ba9c..5cbacfd05ecb7a6664c9234ce07c927148d2e681 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -3938,7 +3938,7 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
@@ -153,13 +167,13 @@ index ddb4bf2112f3453affdf917bc48be5b4c4c2ba9c..b2f78fed736f20135cab66cdde9953b2
    "  `(params?: {}) => { projects: { id: string; name: string; kind: \"git\" | \"folder\"; hostId: string | null; path: string; hidden?: boolean }[]; truncated: boolean }`",
 -  "- `workspace.open` (capability `workspace:write`; worker; since 1.3): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app.",
 -  "  `(params: { workspaceId: string }) => { opened: true }`",
-+  "- `workspace.open` (capability `workspace:write`; worker; since 1.3; `sessionId` since 1.11; `messageId` since 1.11): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it.",
++  "- `workspace.open` (capability `workspace:write`; worker; since 1.3; `sessionId` since 1.11; `messageId` since 1.11): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it. A chat that did not open fails with `unavailable` when trying again can help, such as while its paired computer is off, with `not_permitted` when that computer refuses or is too old, and with `action_failed` when the chat or its workspace is gone.",
 +  "  `(params: { workspaceId: string; sessionId?: string; messageId?: string }) => { opened: true; message?: \"shown\" | \"not_found\" | \"unknown\" }`",
    "- `workspace.rename` (capability `workspace:write`; worker; since 1.5): Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again.",
    "  `(params: { workspaceId: string; name: string }) => { name: string }`",
    "- `terminal.create` (capability `terminal:send`; worker; since 1.3): Opens a terminal in a workspace, optionally running a command, in the background.",
 diff --git a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
-index 45a8a4573d990dc11bf8afc88b7d00f0e3fb94db..dc13c457f107f59d53b4cc8312203cae2d9da3d8 100644
+index 45a8a4573d990dc11bf8afc88b7d00f0e3fb94db..ebf17527600e2fc24933d00a77006803d1db1c4a 100644
 --- a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 +++ b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 @@ -2,7 +2,7 @@
@@ -186,23 +200,38 @@ index 45a8a4573d990dc11bf8afc88b7d00f0e3fb94db..dc13c457f107f59d53b4cc8312203cae
    `(params?: {}) => { projects: { id: string; name: string; kind: "git" | "folder"; hostId: string | null; path: string; hidden?: boolean }[]; truncated: boolean }`
 -- `workspace.open` (capability `workspace:write`; worker; since 1.3): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app.
 -  `(params: { workspaceId: string }) => { opened: true }`
-+- `workspace.open` (capability `workspace:write`; worker; since 1.3; `sessionId` since 1.11; `messageId` since 1.11): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it.
++- `workspace.open` (capability `workspace:write`; worker; since 1.3; `sessionId` since 1.11; `messageId` since 1.11): Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it. A chat that did not open fails with `unavailable` when trying again can help, such as while its paired computer is off, with `not_permitted` when that computer refuses or is too old, and with `action_failed` when the chat or its workspace is gone.
 +  `(params: { workspaceId: string; sessionId?: string; messageId?: string }) => { opened: true; message?: "shown" | "not_found" | "unknown" }`
  - `workspace.rename` (capability `workspace:write`; worker; since 1.5): Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again.
    `(params: { workspaceId: string; name: string }) => { name: string }`
  - `terminal.create` (capability `terminal:send`; worker; since 1.3): Opens a terminal in a workspace, optionally running a command, in the background.
 diff --git a/src/main/plugins/view/plugin-host-renderer-actions.ts b/src/main/plugins/view/plugin-host-renderer-actions.ts
-index 300f47c39199d16d22eea9473cb2aadd44d8c4b1..f4ea80e21aeeca9d9781cf6893c73fa5fcdc9238 100644
+index 300f47c39199d16d22eea9473cb2aadd44d8c4b1..a5b07cd97b08464a4c450da99a64c4f7db6f4517 100644
 --- a/src/main/plugins/view/plugin-host-renderer-actions.ts
 +++ b/src/main/plugins/view/plugin-host-renderer-actions.ts
-@@ -1,5 +1,6 @@
+@@ -1,17 +1,34 @@
  import {
++  PLUGIN_CHAT_REFUSED_CODE,
++  PLUGIN_CHAT_RETRY_CODE,
    PLUGIN_VIEW_NO_WORKSPACE_CODE,
 +  type PluginChatMessageOutcome,
    type PluginViewReply,
    type PluginViewRequestBody
  } from '../../../shared/plugins/view/plugin-view-protocol'
-@@ -12,6 +13,12 @@ export type PluginHostRendererActions = {
+ import type { PluginCommandAliasActionId } from '../../../shared/plugins/contributions/plugin-command-actions'
++import type { PluginErrorCode } from '#shared/plugins/frames/plugin-protocol'
+ import { errorMessage } from '../../../shared/errors/error-message'
+ import { PluginHostCallError } from '../workers/host-api/plugin-host-call-scope'
+ 
++const FAILURE_CODES: ReadonlyMap<string, PluginErrorCode> = new Map([
++  [PLUGIN_VIEW_NO_WORKSPACE_CODE, 'unavailable'],
++  ['action_unavailable', 'unavailable'],
++  [PLUGIN_CHAT_RETRY_CODE, 'unavailable'],
++  [PLUGIN_CHAT_REFUSED_CODE, 'not_permitted']
++])
++
+ /** What a worker's `editor.open` and `commands.run` ask of Orca's window. */
+ export type PluginHostRendererActions = {
    openFile(worktreeId: string, relativePath: string): Promise<void>
    runAction(action: PluginCommandAliasActionId): Promise<void>
    openFolderWorkspace(folderWorkspaceId: string): Promise<void>
@@ -215,7 +244,7 @@ index 300f47c39199d16d22eea9473cb2aadd44d8c4b1..f4ea80e21aeeca9d9781cf6893c73fa5
  }
  
  /** Sends one request to the main window's renderer; null when there is no window to ask. */
-@@ -26,7 +33,7 @@ export function setPluginHostRendererRequest(next: PluginHostRendererRequest | n
+@@ -26,7 +43,7 @@ export function setPluginHostRendererRequest(next: PluginHostRendererRequest | n
    request = next
  }
  
@@ -224,9 +253,14 @@ index 300f47c39199d16d22eea9473cb2aadd44d8c4b1..f4ea80e21aeeca9d9781cf6893c73fa5
    const pending = request?.(body) ?? null
    if (!pending) {
      throw new PluginHostCallError('unavailable', 'Orca has no window open to do this in')
-@@ -39,6 +46,11 @@ async function ask(body: PluginViewRequestBody): Promise<void> {
-       reply.code === PLUGIN_VIEW_NO_WORKSPACE_CODE || reply.code === 'action_unavailable'
-     throw new PluginHostCallError(unavailable ? 'unavailable' : 'action_failed', reply.message)
+@@ -35,10 +52,13 @@ async function ask(body: PluginViewRequestBody): Promise<void> {
+     throw new PluginHostCallError('unavailable', errorMessage(error))
+   })
+   if (!reply.ok) {
+-    const unavailable =
+-      reply.code === PLUGIN_VIEW_NO_WORKSPACE_CODE || reply.code === 'action_unavailable'
+-    throw new PluginHostCallError(unavailable ? 'unavailable' : 'action_failed', reply.message)
++    throw new PluginHostCallError(FAILURE_CODES.get(reply.code) ?? 'action_failed', reply.message)
    }
 +  return reply
 +}
@@ -236,7 +270,7 @@ index 300f47c39199d16d22eea9473cb2aadd44d8c4b1..f4ea80e21aeeca9d9781cf6893c73fa5
  }
  
  export function getPluginHostRendererActions(): PluginHostRendererActions | null {
-@@ -48,7 +60,8 @@ export function getPluginHostRendererActions(): PluginHostRendererActions | null
+@@ -48,7 +68,8 @@ export function getPluginHostRendererActions(): PluginHostRendererActions | null
            ask({ kind: 'open-file', worktreeId, relativePath }),
          runAction: (action) => ask({ kind: 'run-action', action }),
          openFolderWorkspace: (folderWorkspaceId) =>
@@ -248,12 +282,12 @@ index 300f47c39199d16d22eea9473cb2aadd44d8c4b1..f4ea80e21aeeca9d9781cf6893c73fa5
  }
 diff --git a/src/main/plugins/view/plugin-view-desktop-binding.test.ts b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9d0ae45551f73fcbe4f1178f8ad29c4fc5747255
+index 0000000000000000000000000000000000000000..3f75141652965d846f1ba924416a508781470caf
 --- /dev/null
 +++ b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,89 @@
 +import { afterEach, expect, it, vi } from 'vitest'
-+import { structuredAgentSessionTabId } from '../../../shared/agent-session/view/structured-agent-session-projection'
++import { structuredAgentSessionTabId } from '#shared/agent-session/view/structured-agent-session-projection'
 +import { partialRuntimeStore } from '../../runtime/construction/test-context/runtime-store-partial-fixture'
 +import { OrcaRuntimeService } from '../../runtime/orca-runtime'
 +import { setPluginViewForRpc } from '../../runtime/rpc/methods/plugins/plugin-rpc-slots'
@@ -280,6 +314,23 @@ index 0000000000000000000000000000000000000000..9d0ae45551f73fcbe4f1178f8ad29c4f
 +  setPluginViewForRpc(null)
 +  setPluginFrameGuestLogSink(null)
 +  vi.restoreAllMocks()
++})
++
++it('tells a plugin whether trying a failed chat again can help', async () => {
++  const runtime = new OrcaRuntimeService(partialRuntimeStore())
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: opening a chat calls no plugin service method.
++  bindPluginDesktopViews(false, {} as PluginService, () => null, runtime)
++  const failing = async (code: string) => {
++    const reply = { requestId: 'r', ok: false, code, message: 'why' } as const
++    vi.mocked(requestPluginViewFromRenderer).mockResolvedValueOnce(reply)
++    const chat = { workspaceId: 'repo-1::/work/a', sessionId: 'chat-1' }
++    return getPluginHostRendererActions()!
++      .openChat(chat)
++      .catch((error: unknown) => error)
++  }
++  expect(await failing('chat_retry')).toMatchObject({ code: 'unavailable' })
++  expect(await failing('chat_refused')).toMatchObject({ code: 'not_permitted' })
++  expect(await failing('chat_gone')).toMatchObject({ code: 'action_failed' })
 +})
 +
 +it('asks the window that holds the chat, for the workspace ids plugins are given', async () => {
@@ -325,16 +376,16 @@ index 0000000000000000000000000000000000000000..9d0ae45551f73fcbe4f1178f8ad29c4f
 +  expect(vi.mocked(requestPluginViewFromRenderer).mock.lastCall![0]).toEqual({ key: 'second' })
 +})
 diff --git a/src/main/plugins/view/plugin-view-desktop-binding.ts b/src/main/plugins/view/plugin-view-desktop-binding.ts
-index 4384e3e43dd01ad4f303daaa003a12c71576b2b3..544947f4a221cdb12b4604805ccb160cfa399d3a 100644
+index 4384e3e43dd01ad4f303daaa003a12c71576b2b3..a94671360ad2780a66a5f5a87c025a31e305320c 100644
 --- a/src/main/plugins/view/plugin-view-desktop-binding.ts
 +++ b/src/main/plugins/view/plugin-view-desktop-binding.ts
 @@ -12,7 +12,9 @@ import {
    livePluginFrameGuests,
    setPluginFrameGuestLogSink
  } from '../panels/guest-isolation/plugin-frame-guest-diagnostics'
-+import { structuredAgentSessionTabId } from '../../../shared/agent-session/view/structured-agent-session-projection'
++import { structuredAgentSessionTabId } from '#shared/agent-session/view/structured-agent-session-projection'
  import { setPluginHostRendererRequest } from './plugin-host-renderer-actions'
-+import { PLUGIN_OPEN_CHAT_TIMEOUT_MS } from '../../../shared/plugins/view/plugin-view-protocol'
++import { PLUGIN_OPEN_CHAT_TIMEOUT_MS } from '#shared/plugins/view/plugin-view-protocol'
  import { requestPluginViewFromRenderer } from './plugin-view-renderer-relay'
  
  const HOST_ACTION_TIMEOUT_MS = 10_000
@@ -470,10 +521,20 @@ index 0000000000000000000000000000000000000000..75e35c4cd96a43d09992bcf42d939013
 +  expect(runtimeRpc).not.toHaveBeenCalled()
 +})
 diff --git a/src/renderer/src/components/bots/chats/bot-session-open.ts b/src/renderer/src/components/bots/chats/bot-session-open.ts
-index 068d4c6929b4c2f181360d5947bb0965293b2cb7..570328d7209fbba28f721806ebf73b2ee6a7eefe 100644
+index 068d4c6929b4c2f181360d5947bb0965293b2cb7..abbd4770d2bf68d226d5434538df450cf1792bdb 100644
 --- a/src/renderer/src/components/bots/chats/bot-session-open.ts
 +++ b/src/renderer/src/components/bots/chats/bot-session-open.ts
-@@ -93,15 +93,15 @@ function clickBotOpen(): ChatOpenIntent {
+@@ -1,5 +1,8 @@
+ import { sessionOpenDeps } from '@/lib/agent-session/open/session-open-deps'
+-import { activateAiVaultStructuredSession } from '@/lib/agent-session/open/activate-ai-vault-structured-session'
++import {
++  activateAiVaultStructuredSession,
++  type ChatOpenReport
++} from '@/lib/agent-session/open/activate-ai-vault-structured-session'
+ import { focusOpenSessionInTwinRow } from '@/lib/agent-session/open/twin-row-session-focus'
+ import { cancelPendingBotThreadOpen } from '@/lib/agent-session/open/bot-thread-open-lifecycle'
+ import { targetBotChatLatest } from '@/lib/agent-session/open/bot-link-item-target'
+@@ -93,15 +96,16 @@ function clickBotOpen(): ChatOpenIntent {
   * Opens one of the bot's chats as a focused tab, on the host that runs the bot. `intent` starts at the
   * user's click (a new chat's starts before the host made it); absent, the click is now. Retry is a
   * new click that repeats both steps for this same chat, so a home that failed to load gets another
@@ -486,25 +547,519 @@ index 068d4c6929b4c2f181360d5947bb0965293b2cb7..570328d7209fbba28f721806ebf73b2e
    intent: ChatOpenIntent = clickBotOpen(),
 -  signal?: AbortSignal
 +  signal?: AbortSignal,
-+  retry: () => Promise<unknown> = () => openBotChatTab(bot, sessionId)
++  retry: () => Promise<unknown> = () => openBotChatTab(bot, sessionId),
++  report?: ChatOpenReport
  ): Promise<boolean> {
 -  const retry = (): Promise<boolean> => openBotChatTab(bot, sessionId)
    if (signal?.aborted) {
      intent.stop()
      return false
-@@ -173,9 +173,10 @@ export async function openBotChatTab(
+@@ -139,7 +143,7 @@ export async function openBotChatTab(
+     }
+     return activateAiVaultStructuredSession(
+       { structuredSession: { sessionId, workspaceId: folderWorkspaceKey(bot.folderWorkspaceId) } },
+-      { retry, deps: sessionOpenDeps(signal) },
++      { retry, deps: sessionOpenDeps(signal), report },
+       botTarget(bot)
+     )
+   }
+@@ -165,7 +169,7 @@ export async function openBotChatTab(
+   const workspaceId = folderWorkspaceKey(bot.folderWorkspaceId)
+   return activateAiVaultStructuredSession(
+     { structuredSession: { sessionId, workspaceId } },
+-    { retry, deps: sessionOpenDeps(signal) },
++    { retry, deps: sessionOpenDeps(signal), report },
+     target
+   )
+ }
+@@ -173,9 +177,11 @@ export async function openBotChatTab(
  export async function openReviewedBotChat(
    bot: Bot,
    sessionId: string,
 -  signal?: AbortSignal
 +  signal?: AbortSignal,
-+  retry?: () => Promise<unknown>
++  retry?: () => Promise<unknown>,
++  report?: ChatOpenReport
  ): Promise<boolean> {
 -  const opened = await openBotChatTab(bot, sessionId, undefined, signal)
-+  const opened = await openBotChatTab(bot, sessionId, undefined, signal, retry)
++  const opened = await openBotChatTab(bot, sessionId, undefined, signal, retry, report)
    if (opened && !signal?.aborted) {
      void markSeen(bot, [sessionId])
    }
+diff --git a/src/renderer/src/components/bots/chats/use-bot-transcript-follow.ts b/src/renderer/src/components/bots/chats/use-bot-transcript-follow.ts
+index 5ce5ea9e3e88788fddf6bb7d5f125ef7063ff370..df1b47fe4c9c70f416db7a601b80fc2569d88bb8 100644
+--- a/src/renderer/src/components/bots/chats/use-bot-transcript-follow.ts
++++ b/src/renderer/src/components/bots/chats/use-bot-transcript-follow.ts
+@@ -40,7 +40,7 @@ export function useBotTranscriptFollow({
+   preserveReaderOnViewportResize?: boolean
+   disableReaderAnchor?: boolean
+   rows?: BotGroupTranscriptRows
+-  /** Goes to a loaded message whose row is not drawn. */
++  /** Goes to a loaded message, whether or not its row is drawn. */
+   revealRow?: RefObject<((messageId: string) => boolean) | null>
+   onReaderScroll?: () => void
+ }) {
+@@ -146,13 +146,16 @@ export function useBotTranscriptFollow({
+   const { scrollMessageToTop } = scroll
+   const revealMessage = useCallback(
+     ({ messageId }: NativeChatRevealMessage, probe: boolean) => {
++      if (!probe && revealRow?.current?.(messageId)) {
++        return messageId
++      }
+       const row = contentRef.current?.querySelector<HTMLElement>(
+         `[data-native-chat-message-id="${CSS.escape(messageId)}"]`
+       )
+       if (row && !probe) {
+         scrollMessageToTop(row)
+       }
+-      return row || (!probe && revealRow?.current?.(messageId)) ? messageId : null
++      return row ? messageId : null
+     },
+     [revealRow, scrollMessageToTop]
+   )
+diff --git a/src/renderer/src/components/bots/groups/BotGroupChat.tsx b/src/renderer/src/components/bots/groups/BotGroupChat.tsx
+index c7414e96b7a19e3824e6a1b144ab9b0ff64dfc0b..92cafafb110d11d11459799763a84cd3a732d6ab 100644
+--- a/src/renderer/src/components/bots/groups/BotGroupChat.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupChat.tsx
+@@ -44,6 +44,7 @@ import { useBotGroupLinkContextFor, type BotGroupRoomLinks } from './use-bot-gro
+ import { MessageRow } from '../../native-chat/messages/rows/NativeChatMessageRow'
+ import { BotGroupSessionReader, useBotGroupSessions } from './BotGroupSessionReader'
+ import { useBotGroupReaders } from './use-bot-group-readers'
++import { dropBotGroupMessageLink, useBotGroupMessageLink } from './use-bot-group-message-link'
+ import { BotGroupMessageList } from './BotGroupMessageList'
+ import { botErrorText } from '../core/bot-presentation'
+ import { BotGroupTranscriptRows, useBotGroupTranscriptRows } from './bot-group-transcript-rows'
+@@ -149,10 +150,14 @@ export function BotGroupChat({
+   const ownerRowList = useMemo(() => [...ownerRows.values()], [ownerRows])
+   useBotGroupTranscriptRows(rows, 'room', ownerRowList)
+   const revealRow = useRef<((messageId: string) => boolean) | null>(null)
++  const onReaderScroll = useCallback(() => {
++    stopLoading()
++    dropBotGroupMessageLink()
++  }, [stopLoading])
+   const follow = useBotTranscriptFollow({
+     rows,
+     revealRow,
+-    onReaderScroll: stopLoading,
++    onReaderScroll,
+     itemCount: messages.reduce(
+       (count, message) =>
+         count +
+@@ -185,6 +190,17 @@ export function BotGroupChat({
+   })
+   const { onLinkClick } = surface
+   const { scrollRef } = follow
++  useBotGroupMessageLink({
++    roomId,
++    groups,
++    isVisible,
++    messages,
++    hasEarlier: data?.hasEarlier,
++    readers,
++    chats: sessions,
++    loadEarlier,
++    scrollRef
++  })
+   const openQuestion = useCallback(
+     (messageId: string, focus: boolean) =>
+       loadEarlierUntil(() =>
+diff --git a/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx b/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
+index fd5b903c8263ddfcf297235e20d72fe8b007de7c..0861b71f7ad9de0857e8e08e64b9a97c23bcdaaf 100644
+--- a/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
+@@ -29,6 +29,7 @@ import type { BotGroupTranscriptRows } from './bot-group-transcript-rows'
+ import { BotGroupPeerRequestLine } from './BotGroupPeerRequestLine'
+ import { useBotGroupMessageRange } from './use-bot-group-message-range'
+ import { BotGroupTurn } from './BotGroupTurn'
++import { botGroupMessageRow, botGroupRowHasItem } from './use-bot-group-message-link'
+ import { botGroupRowHolds, type BotGroupRoomRow } from '#shared/bots/groups/bot-group-room-order'
+ import { BotGroupQuotedQuestion } from './BotGroupQuotedQuestion'
+ import { BotGroupRemoteAsk } from './BotGroupRemoteAsk'
+@@ -267,18 +268,27 @@ export function BotGroupMessageList({
+   useImperativeHandle(
+     revealRef,
+     () => (messageId: string) => {
+-      const index = messages.findIndex((message) => botGroupRowHolds(message, messageId))
++      const index = messages.findIndex(
++        (message) =>
++          botGroupRowHolds(message, messageId) || botGroupRowHasItem(message, messageId, sessions)
++      )
+       if (index === -1) {
+         return false
+       }
++      // The restored position no longer holds the view, so its row counts like any other.
++      restoredAnchorKeyRef.current = null
++      const rowNow = () => scrollRef.current && botGroupMessageRow(scrollRef.current, messageId)
++      const drawn = rowNow()
++      if (drawn) {
++        scrollMessageToTop(drawn)
++        return true
++      }
+       leaveEnd()
+       virtualizer.scrollToIndex(index, {
+         align: 'start',
+         onSettled: (reached) => {
+           // Drawn after that scroll, the row itself knows the header it must clear.
+-          const row = scrollRef.current?.querySelector<HTMLElement>(
+-            `[data-native-chat-message-id="${CSS.escape(messageId)}"]`
+-          )
++          const row = rowNow()
+           if (reached && row) {
+             scrollMessageToTop(row)
+           }
+@@ -286,7 +296,7 @@ export function BotGroupMessageList({
+       })
+       return true
+     },
+-    [leaveEnd, messages, scrollMessageToTop, scrollRef, virtualizer]
++    [leaveEnd, messages, scrollMessageToTop, scrollRef, sessions, virtualizer]
+   )
+ 
+   return (
+diff --git a/src/renderer/src/components/bots/groups/BotGroupTurn.tsx b/src/renderer/src/components/bots/groups/BotGroupTurn.tsx
+index 80732df14b3f068dccbe8e837b22a09ddf7e6065..9ba104cdab7212dc33ed44bb402de4ecc4fc44ab 100644
+--- a/src/renderer/src/components/bots/groups/BotGroupTurn.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupTurn.tsx
+@@ -13,7 +13,7 @@ import type { NativeChatTranscriptRowContext } from '../../native-chat/messages/
+ import { NativeChatTranscriptRowStack } from '../../native-chat/viewport/virtualization/NativeChatTranscriptItems'
+ import { desktopStructuredTranscript } from '@/runtime/native-chat/session-read/structured-agent-session-message-projection'
+ import { createBotGroupTurnSlots } from './bot-group-turn-slots'
+-import { buildNativeChatTranscriptSlots } from '../../native-chat/conversation/slots/native-chat-transcript-slots'
++import { buildNativeChatTranscript } from '../../native-chat/conversation/slots/native-chat-transcript-slots'
+ import { useNativeChatSubagentView } from '../../native-chat/subagents/use-native-chat-subagent-scope'
+ import {
+   closeNativeChatSubagentOnEscape,
+@@ -50,6 +50,7 @@ import { NativeChatReplyBotContext } from '../../native-chat/composer/reply/nati
+ import type { CommentMarkdownLinkClickHandler } from '@/components/comment-markdown/comment-markdown-element-renderers'
+ import { routeNativeChatHref } from '../../../../../shared/native-chat/file-access/native-chat-href-routing'
+ import type { BotGroupRoomLinks } from './use-bot-group-room-links'
++import { useBotGroupTurnMessageLink } from './use-bot-group-message-link'
+ import { type BotGroupTranscriptRows, useBotGroupTranscriptRows } from './bot-group-transcript-rows'
+ import { botCodedText } from '../../../../../shared/bots/core/bot-failure-copy'
+ import { isQuietBotGroupWake } from '../../../../../shared/bots/groups/bot-group-quiet-wake'
+@@ -250,9 +251,9 @@ const BotGroupTurnContent = memo(function BotGroupTurnContent({
+     () => (expanded ? new Set([turn.operationId]) : new Set<string>()),
+     [expanded, turn.operationId]
+   )
+-  const slots = useMemo(
++  const { slots, foldedTurnOf } = useMemo(
+     () =>
+-      buildNativeChatTranscriptSlots({
++      buildNativeChatTranscript({
+         messages: scopeMessages,
+         // A subagent's own rows sit in no turn of the room's.
+         turnKeys: scopeMessages.map(() => (subagentOpen ? undefined : turn.operationId)),
+@@ -281,6 +282,13 @@ const BotGroupTurnContent = memo(function BotGroupTurnContent({
+       subagentHeads
+     ]
+   )
++  useBotGroupTurnMessageLink({
++    sessionId: turn.sessionId,
++    isFolded: (itemId) => foldedTurnOf(itemId) !== undefined,
++    open: toggleExpanded,
++    rootRef: roomLinks.rootRef,
++    scrollMessageToTop
++  })
+   const projectRows = useMemo(() => createBotGroupTurnSlots(), [])
+   const rows = useMemo(() => projectRows(slots), [projectRows, slots])
+   useRecheckNativeChatFileLinksWhenSettled(files?.existence ?? null, working)
+diff --git a/src/renderer/src/components/bots/groups/use-bot-group-message-link.test.ts b/src/renderer/src/components/bots/groups/use-bot-group-message-link.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e381cfb44c5814f33a7432a0574e630bb2c566c1
+--- /dev/null
++++ b/src/renderer/src/components/bots/groups/use-bot-group-message-link.test.ts
+@@ -0,0 +1,87 @@
++import { expect, it } from 'vitest'
++import type { AgentJournalRenderItem } from '#shared/agent-session/journal/agent-session-journal-types'
++import type { BotGroupMessage } from '#shared/bots/groups/bot-group'
++import { createBotGroupJournalIndexer } from '#shared/bots/groups/bot-group-journal'
++import { agentJournalSubmissionKey } from '#shared/agent-session/journal/agent-session-journal-item-key'
++import { findBotGroupMemberMessage } from './use-bot-group-message-link'
++
++const MEMBER = 'bot-group-member-1'
++
++function row(
++  itemId: string,
++  sequence: number,
++  body: AgentJournalRenderItem['body']
++): AgentJournalRenderItem {
++  const turnScope = { kind: 'turn', turnItemId: 'turn-1' } as const
++  return { itemId, sequence, revision: 1, observedAt: sequence, turnScope, body }
++}
++const asked = agentJournalSubmissionKey('op-1')
++const text = (words: string) => [{ type: 'text' as const, text: words }]
++const items = [
++  row(asked, 1, { kind: 'message', role: 'user', blocks: text('Which date?') }),
++  row('turn-1', 2, { kind: 'turn', turnId: '1', state: 'completed', userItemId: asked }),
++  row('answer', 3, { kind: 'message', role: 'assistant', blocks: text('The 3rd.') })
++]
++const chat = (loaded: AgentJournalRenderItem[], hasOlder: boolean) =>
++  new Map([
++    [
++      MEMBER,
++      {
++        groupTurnItems: createBotGroupJournalIndexer()({ items: loaded, submissions: [] }, [
++          'op-1'
++        ]),
++        readCurrent: true,
++        hasOlder
++      }
++    ]
++  ])
++const post: BotGroupMessage = {
++  id: 'post-1',
++  groupId: 'group',
++  sequence: 1,
++  createdAt: 1,
++  text: 'Which date?',
++  author: { kind: 'owner' },
++  turns: [
++    {
++      botId: 'bot-1',
++      botName: 'Bot',
++      avatar: null,
++      sessionId: MEMBER,
++      agent: 'claude',
++      operationId: 'op-1',
++      reply: null
++    }
++  ]
++}
++
++it("finds a message of a member's own chat where its room shows it", () => {
++  const room = { messages: [post], hasEarlier: false, isRead: true }
++  const find = (itemId: string, chats = chat(items, false)) =>
++    findBotGroupMemberMessage(room, chats, { sessionId: MEMBER, itemId })
++  expect(find('answer')).toEqual({ rowId: 'answer' })
++  expect(find(asked)).toEqual({ rowId: 'post-1' })
++  expect(find('nowhere')).toBe('missing')
++  // A real chat keeps the question outside its turn's rows.
++  expect(find(asked, chat(items.slice(1), false))).toEqual({ rowId: 'post-1' })
++  // Its turn's rows are older than what the member's chat has loaded so far.
++  expect(find('answer', chat([], true))).toBe('wait')
++  expect(find('answer', new Map())).toBe('wait')
++})
++
++it('reads the room back to its start before a message counts as missing', () => {
++  const room = { messages: [], hasEarlier: true, isRead: true }
++  const target = { sessionId: MEMBER, itemId: 'answer' }
++  expect(findBotGroupMemberMessage(room, chat([], false), target)).toBe('load-earlier')
++})
++
++it('does not wait for the chat of a removed member, which its room no longer reads', () => {
++  const find = (itemId: string, hasEarlier: boolean) =>
++    findBotGroupMemberMessage({ messages: [post], hasEarlier, isRead: false }, new Map(), {
++      sessionId: MEMBER,
++      itemId
++    })
++  expect(find('answer', true)).toBe('load-earlier')
++  expect(find('answer', false)).toBe('cannot-tell')
++  expect(find(asked, false)).toEqual({ rowId: 'post-1' })
++})
+diff --git a/src/renderer/src/components/bots/groups/use-bot-group-message-link.ts b/src/renderer/src/components/bots/groups/use-bot-group-message-link.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc7c66531f29cd4e4ac13bb8dd33d2ca05f08bbf
+--- /dev/null
++++ b/src/renderer/src/components/bots/groups/use-bot-group-message-link.ts
+@@ -0,0 +1,198 @@
++import { useEffect, useEffectEvent, useRef, type RefObject } from 'react'
++import { toast } from 'sonner'
++import { translate } from '@/i18n/i18n'
++import {
++  consumeBotLinkItem,
++  useBotLinkItemTarget
++} from '@/lib/agent-session/open/bot-link-item-target'
++import { tellBotLinkItem } from '@/lib/agent-session/open/bot-link-item-outcome'
++import { agentJournalSubmissionKey } from '#shared/agent-session/journal/agent-session-journal-item-key'
++import type { AgentJournalRenderItem } from '#shared/agent-session/journal/agent-session-journal-types'
++import {
++  findBotGroupRoomOfSession,
++  isBotGroupMemberSession,
++  type BotGroup,
++  type BotGroupMessage,
++  type BotGroupTurn
++} from '#shared/bots/groups/bot-group'
++import { requestNativeChatMessageReveal } from '../../native-chat/composer/reply/native-chat-reply-context'
++import { tellOnceInView } from '../../native-chat/viewport/navigation/native-chat-rail-jump-in-view'
++import type { BotGroupSession } from './BotGroupSessionReader'
++
++export type BotGroupMemberChats = ReadonlyMap<
++  string,
++  Pick<BotGroupSession, 'groupTurnItems' | 'readCurrent' | 'hasOlder'>
++>
++
++function turnItems(
++  turn: BotGroupTurn,
++  chats: BotGroupMemberChats
++): readonly AgentJournalRenderItem[] {
++  return turn.frozenItems ?? chats.get(turn.sessionId)?.groupTurnItems(turn.operationId) ?? []
++}
++
++/** Whether one of the row's turns has this item of its member's own chat. */
++export function botGroupRowHasItem(
++  row: BotGroupMessage,
++  itemId: string,
++  chats: BotGroupMemberChats
++): boolean {
++  return row.turns.some((turn) => turnItems(turn, chats).some((item) => item.itemId === itemId))
++}
++
++/** Where a room draws a message of a member's own chat: the id of its row, or `wait` while the
++ *  member's chat is still being read. A room reads no chat of a removed member (`isRead`), so it can't
++ *  tell which rows that one's turns have. */
++export function findBotGroupMemberMessage(
++  room: { messages: readonly BotGroupMessage[]; hasEarlier: boolean; isRead: boolean },
++  chats: BotGroupMemberChats,
++  { sessionId, itemId }: { sessionId: string; itemId: string }
++): { rowId: string } | 'load-earlier' | 'wait' | 'missing' | 'cannot-tell' {
++  const chat = chats.get(sessionId)
++  const chatRead = chat?.readCurrent === true && !chat.hasOlder
++  let unread = !chat?.readCurrent
++  for (const message of room.messages) {
++    for (const turn of message.turns) {
++      if (turn.sessionId !== sessionId) {
++        continue
++      }
++      const items = turnItems(turn, chats)
++      const item = items.find((entry) => entry.itemId === itemId)
++      // The room draws what the member was asked as the person's post, not as its chat's row.
++      if (
++        itemId === agentJournalSubmissionKey(turn.operationId) ||
++        (item?.body.kind === 'message' && item.body.role === 'user')
++      ) {
++        return { rowId: message.author.kind === 'owner' ? message.id : turn.operationId }
++      }
++      if (item) {
++        return { rowId: itemId }
++      }
++      unread ||= items.length === 0 && turn.error === undefined && !chatRead
++    }
++  }
++  if (unread && room.isRead) {
++    return 'wait'
++  }
++  return room.hasEarlier ? 'load-earlier' : unread ? 'cannot-tell' : 'missing'
++}
++
++/** A step inside a turn has only its row's key; the rows that offer Copy name their message. */
++export function botGroupMessageRow(root: HTMLElement, id: string): HTMLElement | null {
++  const named = CSS.escape(id)
++  return (
++    root.querySelector<HTMLElement>(`[data-native-chat-message-id="${named}"]`) ??
++    root.querySelector<HTMLElement>(`[data-native-chat-row-key="${named}"]`)
++  )
++}
++
++/** The reader took over, so a message still being looked for must not pull them away. */
++export function dropBotGroupMessageLink(): void {
++  const { target } = useBotLinkItemTarget.getState()
++  if (target && isBotGroupMemberSession(target.sessionId)) {
++    consumeBotLinkItem(target)
++    tellBotLinkItem(target, 'unknown')
++  }
++}
++
++/** Goes to a linked message of a member's own chat, which only its room shows. */
++export function useBotGroupMessageLink({
++  roomId,
++  groups,
++  isVisible,
++  messages,
++  hasEarlier,
++  readers,
++  chats,
++  loadEarlier,
++  scrollRef
++}: {
++  roomId: string
++  groups: readonly BotGroup[]
++  isVisible: boolean
++  messages: readonly BotGroupMessage[]
++  /** Undefined until the room is read. */
++  hasEarlier: boolean | undefined
++  readers: readonly { sessionId: string }[]
++  chats: BotGroupMemberChats
++  loadEarlier: () => void
++  scrollRef: RefObject<HTMLElement | null>
++}): void {
++  const linked = useBotLinkItemTarget(({ target }) => {
++    if (!isVisible || !target?.itemId || !isBotGroupMemberSession(target.sessionId)) {
++      return null
++    }
++    const room = findBotGroupRoomOfSession(groups, target.sessionId)
++    return room && (room.threadId ?? room.group.id) === roomId ? target : null
++  })
++  const loadMore = useEffectEvent(() => loadEarlier())
++  const revealed = useRef<typeof linked>(null)
++  useEffect(() => {
++    if (!linked?.itemId || hasEarlier === undefined || revealed.current === linked) {
++      return
++    }
++    const { sessionId, itemId } = linked
++    const isRead = readers.some((reader) => reader.sessionId === sessionId)
++    const room = { messages, hasEarlier, isRead }
++    const found = findBotGroupMemberMessage(room, chats, { sessionId, itemId })
++    if (found === 'wait') {
++      return
++    }
++    if (found === 'load-earlier') {
++      loadMore()
++      return
++    }
++    if (found === 'missing' || found === 'cannot-tell') {
++      consumeBotLinkItem(linked)
++      tellBotLinkItem(linked, found === 'missing' ? 'not_found' : 'unknown')
++      toast.info(translate('nativeChat.linkedMessageMissing', "Couldn't find that message."))
++      return
++    }
++    const root = scrollRef.current
++    const { rowId } = found
++    if (root) {
++      revealed.current = linked
++      requestNativeChatMessageReveal(root, { messageId: rowId }, { probe: false })
++      const row = () => botGroupMessageRow(root, rowId)
++      // The turn that hides the message reads the link too, so it stays until the row is drawn.
++      tellOnceInView(root, row, (inView) => {
++        consumeBotLinkItem(linked)
++        tellBotLinkItem(linked, inView ? 'shown' : 'unknown')
++      })
++    }
++  }, [linked, messages, hasEarlier, readers, chats, scrollRef])
++}
++
++/** Opens a closed turn that hides the linked message, then goes to the message. */
++export function useBotGroupTurnMessageLink({
++  sessionId,
++  isFolded,
++  open,
++  rootRef,
++  scrollMessageToTop
++}: {
++  sessionId: string
++  isFolded: (itemId: string) => boolean
++  open: () => void
++  rootRef: RefObject<HTMLElement | null>
++  scrollMessageToTop: (row: HTMLElement) => void
++}): void {
++  const itemId = useBotLinkItemTarget(({ target }) =>
++    target?.sessionId === sessionId ? target.itemId : undefined
++  )
++  const folded = itemId !== undefined && isFolded(itemId)
++  const opened = useRef<string | undefined>(undefined)
++  const onFolded = useEffectEvent(() => open())
++  useEffect(() => {
++    if (folded) {
++      opened.current = itemId
++      onFolded()
++    } else if (itemId !== undefined && opened.current === itemId) {
++      opened.current = undefined
++      const row = rootRef.current && botGroupMessageRow(rootRef.current, itemId)
++      if (row) {
++        scrollMessageToTop(row)
++      }
++    }
++  }, [folded, itemId, rootRef, scrollMessageToTop])
++}
 diff --git a/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx b/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
 index a39cb637a59361f3517e4d2092ea6449ce08aec1..bab2ee1d5aba7f19a893d002cc03b9b297ddf155 100644
 --- a/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
@@ -519,7 +1074,7 @@ index a39cb637a59361f3517e4d2092ea6449ce08aec1..bab2ee1d5aba7f19a893d002cc03b9b2
  import { NativeChatStructuredDockFooter } from './pane/dock/NativeChatStructuredDockFooter'
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts b/src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb42c1c053f5806d2f2f0f99288ebbe19ca8f670
+index 0000000000000000000000000000000000000000..fe641ffa9e9cb2fd7ff16893ddbba0b99729c3c3
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/native-chat-rail-jump-in-view.ts
 @@ -0,0 +1,25 @@
@@ -528,28 +1083,124 @@ index 0000000000000000000000000000000000000000..eb42c1c053f5806d2f2f0f99288ebbe1
 +// A virtualized jump re-measures its rows over a few frames; a slow window gets more time, not frames.
 +const IN_VIEW_WAIT_MS = 2_000
 +
-+/** Tells once the landed row is drawn inside the transcript's viewport; never when it doesn't get there. */
++/** Tells once whether the landed row came to be drawn inside the transcript's viewport. */
 +export function tellOnceInView(
 +  root: HTMLElement,
-+  landed: HTMLElement,
 +  find: () => HTMLElement | null,
-+  tell: () => void
++  tell: (inView: boolean) => void
 +): void {
 +  const giveUpAt = performance.now() + IN_VIEW_WAIT_MS
 +  const check = (): void => {
-+    const row = landed.isConnected ? landed : find()
 +    const view = root.getBoundingClientRect()
-+    const drawn = row?.getBoundingClientRect()
++    const drawn = find()?.getBoundingClientRect()
 +    if (drawn && drawn.height > 0 && drawn.bottom > view.top && drawn.top < view.bottom) {
-+      tell()
++      tell(true)
 +    } else if (performance.now() < giveUpAt && root.isConnected) {
 +      requestAnimationFrame(check)
++    } else {
++      tell(false)
 +    }
 +  }
 +  requestAnimationFrame(check)
 +}
+diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.test.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b8a536ae6ed5040af4d98c42e76d65d1293af6d
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.test.ts
+@@ -0,0 +1,90 @@
++// @vitest-environment happy-dom
++import { act, cleanup, renderHook } from '@testing-library/react'
++import { afterEach, expect, it, vi } from 'vitest'
++import { useBotLinkItemTarget } from '@/lib/agent-session/open/bot-link-item-target'
++import { targetBotLinkItemAndTell } from '@/lib/agent-session/open/bot-link-item-outcome'
++import type { NativeChatMessage } from '#shared/native-chat/native-chat-types'
++import {
++  buildNativeChatTranscriptSlots,
++  type NativeChatTranscriptSlot
++} from '../../conversation/slots/native-chat-transcript-slots'
++import {
++  useNativeChatNavigation,
++  useNativeChatNavigationRequest
++} from './use-native-chat-transcript-navigation'
++
++const NOOP = (): void => {}
++
++afterEach(() => {
++  cleanup()
++  useBotLinkItemTarget.setState({ target: null, prompt: null })
++})
++
++// `workspace.open` told plugins `not_found` for a message that is in the chat (#75139).
++it('opens the closed turn that hides a linked message instead of reporting it gone', async () => {
++  const message: NativeChatMessage = {
++    id: 'folded',
++    role: 'assistant',
++    blocks: [{ type: 'text', text: 'Decided.' }],
++    timestamp: 1,
++    source: 'transcript'
++  }
++  const shown = buildNativeChatTranscriptSlots({
++    messages: [message],
++    turnKeys: ['turn'],
++    liveTurnKey: undefined,
++    receipts: new Map(),
++    turnStatuses: { active: null, completedByTurn: {} },
++    expandedTurnKeys: new Set(['turn']),
++    turnDiffs: new Map(),
++    isWorking: false,
++    lifecycleWorking: false
++  })
++  const loadEarlier = vi.fn(async () => 'exhausted' as const)
++  const scrollRef = { current: document.createElement('div') }
++  const folded: readonly NativeChatTranscriptSlot[] = []
++  let open: () => void = NOOP
++  const view = renderHook(
++    ({ slots }: { slots: readonly NativeChatTranscriptSlot[] }) => {
++      const request = useNativeChatNavigationRequest(slots, 'transcript', true)
++      useNativeChatNavigation({
++        request,
++        rail: { items: [], onActivate: NOOP },
++        slots,
++        waitingSlots: [],
++        conversation: [message],
++        subagentRows: new Map(),
++        roster: undefined,
++        journalItems: [],
++        subagentId: null,
++        transcriptKey: 'transcript',
++        session: { sessionId: 'chat', readPhase: 'ready', readCurrent: true },
++        catchUp: null,
++        isVisible: true,
++        loadEarlier,
++        holdHistory: NOOP,
++        releaseHistory: NOOP,
++        scrollRef,
++        scrollMessageToTop: NOOP,
++        readerLeavesEnd: NOOP,
++        readerAtEnd: () => true,
++        scrollToBottom: NOOP,
++        expandFoldedItem: () => {
++          if (slots.length > 0) {
++            return false
++          }
++          open()
++          return true
++        }
++      })
++      return request.railJump?.messageId
++    },
++    { initialProps: { slots: folded } }
++  )
++  open = () => view.rerender({ slots: shown })
++  const told = vi.fn()
++  await act(async () => targetBotLinkItemAndTell('chat', 'folded', told))
++  expect(told).not.toHaveBeenCalledWith('not_found')
++  expect(view.result.current).toBe('folded')
++  expect(loadEarlier).not.toHaveBeenCalled()
++})
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.ts
-index e6a2c8be2907b01ebd95a5c581d5debe95e7275a..29ec5d9e38eec67bb24e352baa29f19debe8d3ac 100644
+index e6a2c8be2907b01ebd95a5c581d5debe95e7275a..65f8cccff9c48aced592301480bbf7f48d2cf649 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-bot-link-jump.ts
 @@ -5,6 +5,7 @@ import {
@@ -560,13 +1211,14 @@ index e6a2c8be2907b01ebd95a5c581d5debe95e7275a..29ec5d9e38eec67bb24e352baa29f19d
  import type { HistoryJumpResult, NativeChatHistoryJumpTarget } from './use-native-chat-history-jump'
  
  /** Opens the message a bot link names once this chat is shown and read: its row, or the live end
-@@ -49,7 +50,12 @@ export function useNativeChatBotLinkJump({
+@@ -49,7 +50,13 @@ export function useNativeChatBotLinkJump({
          scrollToBottom()
          return
        }
 -      startHistoryJump({ kind: 'item', id: itemId }, (result) => {
 +      const onShown = () => tellBotLinkItem(linkTarget, 'shown')
-+      startHistoryJump({ kind: 'item', id: itemId, onShown }, (result) => {
++      const target = { kind: 'item', id: itemId, unfold: true, highlight: true, onShown } as const
++      startHistoryJump(target, (result) => {
 +        // Found is not shown yet: a folded row still has to mount, and the person may scroll away first.
 +        if (result !== 'landed') {
 +          tellBotLinkItem(linkTarget, result === 'missing' ? 'not_found' : 'unknown')
@@ -575,20 +1227,22 @@ index e6a2c8be2907b01ebd95a5c581d5debe95e7275a..29ec5d9e38eec67bb24e352baa29f19d
            return
          }
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-history-jump.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-history-jump.ts
-index e97cddd16878a51efb012026f506e2fff04ce113..8f10b0c70eabab0c0890dc93e79d63a26623f287 100644
+index e97cddd16878a51efb012026f506e2fff04ce113..01f207a22d5dcfeb10872cdde32a4855488d1139 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-history-jump.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-history-jump.ts
-@@ -20,6 +20,8 @@ export type NativeChatHistoryJumpTarget =
+@@ -20,6 +20,10 @@ export type NativeChatHistoryJumpTarget =
        budget?: { pages: number }
        /** Open the closed turn that hides the message. */
        unfold?: true
++      /** Ring the row once it is in view. */
++      highlight?: true
 +      /** `landed` only finds the row; this tells once the row is in view. */
 +      onShown?: () => void
      }
    | { kind: 'subagent'; agentId: string }
  
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
-index 22149625c5e32942282b1a998c4f4e6207d1da80..51c5ed9ebfdb8d5a2b24f99f061c78294c057c7c 100644
+index 22149625c5e32942282b1a998c4f4e6207d1da80..d2943f175c3d2bf0b6ce80f1326e869999a8eac3 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-rail-jump-landing.ts
 @@ -4,10 +4,13 @@ import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
@@ -613,20 +1267,24 @@ index 22149625c5e32942282b1a998c4f4e6207d1da80..51c5ed9ebfdb8d5a2b24f99f061c7829
    const notifyScroll = useEffectEvent(() => onScroll?.())
    const complete = useEffectEvent((jump: NativeChatRailJump, landed: boolean) => {
      servicedRef.current = jump.requestId
-@@ -180,6 +184,11 @@ export function useNativeChatRailJumpLanding({
+@@ -180,6 +184,15 @@ export function useNativeChatRailJumpLanding({
          )
        }
        complete(railJump, target !== null)
-+      if (target && railJump.onLanded) {
++      const { onLanded } = railJump
++      if (target && onLanded) {
 +        // Read again: rows can move between the landing and the check that it is in view.
-+        const rowNow = () => nativeChatTranscriptSlotRow(root, slotIndexNow(railJump.messageId))
-+        tellOnceInView(root, target, rowNow, railJump.onLanded)
++        const row = (): HTMLElement | null =>
++          target.isConnected
++            ? target
++            : nativeChatTranscriptSlotRow(root, slotIndexNow(railJump.messageId))
++        tellOnceInView(root, row, (inView) => inView && onLanded())
 +      }
      }
      let cancelFoldLanding: (() => void) | undefined
      const align = (target: HTMLElement): void =>
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
-index c7c388db8c89a3e4775738654dc38be20904fead..a35d8a09a0ae2350de51302c80719985e0a10453 100644
+index c7c388db8c89a3e4775738654dc38be20904fead..962462fcbd6ea717a1e9c3260b6d883c755eda02 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-transcript-navigation.ts
 @@ -120,6 +120,7 @@ export function useNativeChatNavigation({
@@ -645,22 +1303,23 @@ index c7c388db8c89a3e4775738654dc38be20904fead..a35d8a09a0ae2350de51302c80719985
            return 'landed'
          }
          // A returning reader's row inside a collapsed turn is loaded but drawn by nothing; don't page for it.
-@@ -158,7 +160,8 @@ export function useNativeChatNavigation({
+@@ -158,7 +160,9 @@ export function useNativeChatNavigation({
            messageId: target.id,
            requestId: nextRequestId(),
            fromLink: true,
 -          offset: target.offset
 +          offset: target.offset,
++          highlight: target.highlight,
 +          onLanded: target.onShown
          })
          return 'landed'
        }
 diff --git a/src/renderer/src/components/plugins/view/plugin-view-chat-open.test.ts b/src/renderer/src/components/plugins/view/plugin-view-chat-open.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ecf628465662356c37d7f9e118bad7ffc4409c6e
+index 0000000000000000000000000000000000000000..56d25d24dcdd476471f50740b72238fe9e557710
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/view/plugin-view-chat-open.test.ts
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,299 @@
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 +import { useAppStore } from '@/store'
 +import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
@@ -672,13 +1331,19 @@ index 0000000000000000000000000000000000000000..ecf628465662356c37d7f9e118bad7ff
 +  openDesktopStructuredSession
 +} from '@/lib/agent-session/open/activate-ai-vault-structured-session'
 +import { readBotsEnabled } from '@/lib/bot-catalog'
++import { publishBotGroups } from '@/lib/bot-group-catalog-snapshot'
 +import { routeBotOpen } from '@/lib/workspace/ownership/route-bot-open'
 +import { tellBotLinkItem } from '@/lib/agent-session/open/bot-link-item-outcome'
 +import { useBotLinkItemTarget } from '@/lib/agent-session/open/bot-link-item-target'
 +import { focusTerminal } from '@/lib/agent-session/open/open-located-agent-message-sender'
-+import { PLUGIN_OPEN_CHAT_TIMEOUT_MS } from '../../../../../shared/plugins/view/plugin-view-protocol'
-+import { folderWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
++import {
++  PLUGIN_CHAT_REFUSED_CODE,
++  PLUGIN_CHAT_RETRY_CODE,
++  PLUGIN_OPEN_CHAT_TIMEOUT_MS
++} from '#shared/plugins/view/plugin-view-protocol'
++import { folderWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
 +import { makeTestBot } from '#shared/bots/core/bot.test-fixture'
++import { runtimeEnvironment } from '@/runtime/workspace-layout/server/testing/server-layout-frames.test-fixture'
 +import { openPluginChat } from './plugin-view-chat-open'
 +
 +vi.mock('@/lib/agent-session/open/activate-ai-vault-structured-session', () => ({
@@ -700,7 +1365,9 @@ index 0000000000000000000000000000000000000000..ecf628465662356c37d7f9e118bad7ff
 +const LOCAL = 'repo-1::/work/a'
 +const PAIRED = 'repo-2::/work/b'
 +const open = (workspaceId: string, messageId?: string) =>
-+  openPluginChat({ kind: 'open-chat', requestId: 'r', workspaceId, sessionId: 'root', messageId })
++  openChat({ workspaceId, sessionId: 'root', messageId })
++const openChat = (chat: { workspaceId: string; sessionId: string; messageId?: string }) =>
++  openPluginChat({ kind: 'open-chat', requestId: 'r', ...chat })
 +const hostAsked = () => vi.mocked(openDesktopStructuredSession).mock.lastCall?.[1]?.target
 +
 +beforeEach(() => {
@@ -763,6 +1430,25 @@ index 0000000000000000000000000000000000000000..ecf628465662356c37d7f9e118bad7ff
 +  expect(await open(LOCAL, 'm-1')).toMatchObject({ ok: false })
 +  expect(await open('repo-9::/gone', 'm-1')).toMatchObject({ ok: false })
 +  expect(useBotLinkItemTarget.getState().target).toBeNull()
++})
++
++it('tells a chat that is gone from one whose computer is off', async () => {
++  const failing = async (reason: 'gone' | 'unknown' | 'unreachable' | 'unsupported') => {
++    vi.mocked(openDesktopStructuredSession).mockResolvedValueOnce({
++      kind: 'failed',
++      failure: { reason, beforeEffects: true }
++    })
++    const reply = await open(PAIRED, 'm-1')
++    return reply.ok ? null : reply.code
++  }
++  expect(await failing('gone')).toBe('chat_gone')
++  expect(await failing('unknown')).toBe('chat_gone')
++  expect(await failing('unreachable')).toBe(PLUGIN_CHAT_RETRY_CODE)
++  expect(await failing('unsupported')).toBe(PLUGIN_CHAT_REFUSED_CODE)
++
++  expect(await open('repo-9::/gone')).toMatchObject({ code: 'workspace_not_found' })
++  useAppStore.setState({ runtimeEnvironments: [runtimeEnvironment('env-1', 'r1', 1)] })
++  expect(await open('repo-9::/gone')).toMatchObject({ code: PLUGIN_CHAT_RETRY_CODE })
 +})
 +
 +it("keeps the message for the desktop's Retry of a failed open", async () => {
@@ -846,7 +1532,64 @@ index 0000000000000000000000000000000000000000..ecf628465662356c37d7f9e118bad7ff
 +
 +    vi.mocked(openReviewedBotChat).mockResolvedValueOnce(true)
 +    const retry = vi.mocked(openReviewedBotChat).mock.lastCall![3]
-+    expect(await retry!()).toMatchObject({ ok: true, message: 'not_found' })
++    void retry!()
++    await vi.waitFor(() =>
++      expect(useBotLinkItemTarget.getState().target).toMatchObject({
++        sessionId: 'root',
++        itemId: 'm-1'
++      })
++    )
++  })
++
++  it("asks a group member's chat for its message, although its room opens instead", async () => {
++    const sessionId = 'bot-group-member-1'
++    vi.mocked(openReviewedBotChat).mockResolvedValueOnce(true)
++    const reply = openChat({ workspaceId: home, sessionId, messageId: 'm-1' })
++    await vi.waitFor(() => expect(useBotLinkItemTarget.getState().target).not.toBeNull())
++    const { target } = useBotLinkItemTarget.getState()
++    expect(target).toMatchObject({ sessionId, itemId: 'm-1' })
++    tellBotLinkItem(target!, 'shown')
++    expect(await reply).toEqual({ requestId: 'r', ok: true, message: 'shown' })
++  })
++
++  it('leaves no jump behind for a room that another window shows', async () => {
++    const sessionId = 'bot-group-member-1'
++    publishBotGroups([
++      {
++        id: 'group-1',
++        hostId: 'local',
++        name: 'Room',
++        folderWorkspaceId: 'group-home',
++        revision: 1,
++        createdAt: 1,
++        folder: '/room',
++        replyMode: { kind: 'all' },
++        members: [{ botId: bot.id, sessionId }]
++      }
++    ])
++    vi.mocked(openReviewedBotChat).mockResolvedValueOnce(true)
++    const reply = await openChat({ workspaceId: home, sessionId, messageId: 'm-1' })
++    publishBotGroups([])
++    expect(reply).toEqual({ requestId: 'r', ok: true, message: 'unknown' })
++    expect(useBotLinkItemTarget.getState().target).toBeNull()
++  })
++
++  it('follows the chat that opened, and says why one did not', async () => {
++    vi.mocked(openReviewedBotChat).mockImplementationOnce(async (...args) => {
++      args[4]?.shown('after-clear')
++      return true
++    })
++    void open(home, 'm-1')
++    await vi.waitFor(() =>
++      expect(useBotLinkItemTarget.getState().target).toMatchObject({ sessionId: 'after-clear' })
++    )
++    vi.mocked(openReviewedBotChat).mockImplementationOnce(async (...args) => {
++      args[4]?.failed('gone')
++      return false
++    })
++    expect(await open(home)).toMatchObject({ code: 'chat_gone' })
++    vi.mocked(openReviewedBotChat).mockResolvedValueOnce(false)
++    expect(await open(home)).toMatchObject({ code: PLUGIN_CHAT_RETRY_CODE })
 +  })
 +
 +  it('sends the message along to the window that holds the chat, and waits for its answer', async () => {
@@ -878,24 +1621,36 @@ index 0000000000000000000000000000000000000000..ecf628465662356c37d7f9e118bad7ff
 +})
 diff --git a/src/renderer/src/components/plugins/view/plugin-view-chat-open.ts b/src/renderer/src/components/plugins/view/plugin-view-chat-open.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..45f9c661960868c61d0b4145e935be7436386e3c
+index 0000000000000000000000000000000000000000..070c25d1c8ed1830c9a3055e9b5106145a4780cc
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/view/plugin-view-chat-open.ts
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,244 @@
 +import {
++  PLUGIN_CHAT_REFUSED_CODE,
++  PLUGIN_CHAT_RETRY_CODE,
 +  PLUGIN_OPEN_CHAT_TIMEOUT_MS,
 +  type PluginChatMessageOutcome,
 +  type PluginViewReply,
 +  type PluginViewRequest
-+} from '../../../../../shared/plugins/view/plugin-view-protocol'
-+import type { Bot } from '../../../../../shared/bot-types'
-+import { canonicalExecutionHostId } from '../../../../../shared/execution-host/execution-host'
++} from '#shared/plugins/view/plugin-view-protocol'
++import type { Bot } from '#shared/bot-types'
++import {
++  LOCAL_EXECUTION_HOST_ID,
++  canonicalExecutionHostId,
++  type ExecutionHostId
++} from '#shared/execution-host/execution-host'
++import { getExecutionHostIdForWorktree } from '@/lib/workspace/ownership/worktree-runtime-owner'
++import { findBotGroupRoomOfSession, isBotGroupMemberSession } from '#shared/bots/groups/bot-group'
++import { selectActiveBotGroupRoomId } from '@/lib/bot-group-catalog'
++import { readBotGroupsOnHost } from '@/lib/bot-group-catalog-snapshot'
++import type { StructuredSessionOpenFailure } from '#shared/agent-session/view/open-structured-agent-session'
 +import { findBotByWorkspace } from '@/lib/bots/workspaces/bot-workspace'
 +import { openReviewedBotChat } from '@/components/bots/chats/bot-session-open'
 +import { resolveWorkspaceAction } from '@/components/bots/work/workspace-agent-target'
 +import {
 +  activateAiVaultStructuredSession,
-+  openDesktopStructuredSession
++  openDesktopStructuredSession,
++  type ChatOpenReport
 +} from '@/lib/agent-session/open/activate-ai-vault-structured-session'
 +import { targetBotLinkItemAndTell } from '@/lib/agent-session/open/bot-link-item-outcome'
 +import {
@@ -904,18 +1659,22 @@ index 0000000000000000000000000000000000000000..45f9c661960868c61d0b4145e935be74
 +} from '@/lib/agent-session/open/open-located-agent-message-sender'
 +import { terminalEnvironmentId } from '@/lib/agent-session/open/paired-server-open'
 +import { readBots, readBotsEnabled } from '@/lib/bot-catalog'
-+import { selectFocusedChatTab } from '@/lib/focused-chat-workers'
 +import { routeBotOpen } from '@/lib/workspace/ownership/route-bot-open'
-+import { getExecutionHostIdForWorktree } from '@/lib/workspace/ownership/worktree-runtime-owner'
++import {
++  isConnectedRuntimeHostState,
++  runtimeHostConnectionStateForEntry
++} from '#shared/remote-runtime/host-status/runtime-host-connection-state'
 +import { ipcOrRuntimeTargetForHostId } from '@/runtime/rpc/targets/runtime-client-target'
 +import { useAppStore } from '@/store'
++import { readAppRuntimeStatuses } from '@/store/slices/runtime-status/views/app-runtime-status-binding'
 +import { fail, resolveWorkspace } from './plugin-view-host-actions'
 +
 +type OpenChatRequest = Extract<PluginViewRequest, { kind: 'open-chat' }>
 +
-+/** The chat now shown, which after a `/clear` can be another session than the asked one; a terminal
-+ *  agent shows no chat. */
++/** The chat now shown, or null for a terminal agent, which shows no chat. */
 +type Shown = { chatSessionId: string | null } | 'in-another-window'
++/** Why nothing opened; `interrupted` when something newer took over. */
++type NotOpened = StructuredSessionOpenFailure['reason'] | 'interrupted'
 +
 +/** A jump through a long history can take longer; it goes on after the plugin has its answer. */
 +const JUMP_REPLY_MS = 10_000
@@ -927,10 +1686,20 @@ index 0000000000000000000000000000000000000000..45f9c661960868c61d0b4145e935be74
 +export async function openPluginChat(request: OpenChatRequest): Promise<PluginViewReply> {
 +  const answerBy = Date.now() + PLUGIN_OPEN_CHAT_TIMEOUT_MS - REPLY_RESERVE_MS
 +  const { requestId, workspaceId, messageId } = request
-+  const bot = readBotsEnabled() ? findBotByWorkspace(readBots(), workspaceId) : null
-+  const shown = await (bot ? openAgentChat(bot, request) : openWorkspaceAgent(request))
-+  if (!shown) {
-+    return fail(requestId, 'chat_not_opened', 'Orca could not open that chat.')
++  const listed = resolveWorkspace(workspaceId)
++  const bot = readBotsEnabled() ? findBotByWorkspace(readBots(), listed?.id ?? workspaceId) : null
++  if (!listed && !bot) {
++    return someHostIsAway()
++      ? fail(requestId, PLUGIN_CHAT_RETRY_CODE, 'a paired computer that may have this is off')
++      : fail(requestId, 'workspace_not_found', `This window does not list ${workspaceId}.`)
++  }
++  const shown = await (bot
++    ? openAgentChat(bot, listed?.id ?? workspaceId, request)
++    : listed
++      ? openWorkspaceAgent(listed, request)
++      : 'unreachable')
++  if (typeof shown === 'string' && shown !== 'in-another-window') {
++    return notOpened(requestId, shown)
 +  }
 +  return {
 +    requestId,
@@ -939,20 +1708,86 @@ index 0000000000000000000000000000000000000000..45f9c661960868c61d0b4145e935be74
 +  }
 +}
 +
++function notOpened(requestId: string, reason: NotOpened): PluginViewReply {
++  switch (reason) {
++    case 'gone':
++    case 'unknown':
++      return fail(requestId, 'chat_gone', 'no chat has this id')
++    case 'workspace-missing':
++      return fail(requestId, 'chat_gone', "the chat's workspace was removed")
++    case 'unsupported':
++      return fail(requestId, PLUGIN_CHAT_REFUSED_CODE, 'the host of this chat refuses to open it')
++    case 'unreachable':
++      return fail(requestId, PLUGIN_CHAT_RETRY_CODE, 'the host of this chat cannot be reached')
++    case 'interrupted':
++      return fail(requestId, PLUGIN_CHAT_RETRY_CODE, 'something else was opened first')
++  }
++}
++
++/** A paired computer that is off can own a workspace this window does not list. */
++function someHostIsAway(): boolean {
++  const statuses = readAppRuntimeStatuses()
++  return useAppStore
++    .getState()
++    .runtimeEnvironments.some(
++      ({ id }) => !isConnectedRuntimeHostState(runtimeHostConnectionStateForEntry(statuses.get(id)))
++    )
++}
++
++/** Runs one of the lists' own opens, which answers only whether it opened. */
++async function reported(
++  { sessionId }: OpenChatRequest,
++  hostId: ExecutionHostId,
++  open: (report: ChatOpenReport) => Promise<boolean>
++): Promise<Shown | NotOpened> {
++  let chatSessionId = sessionId
++  let failure: NotOpened = 'interrupted'
++  const opened = await open({
++    shown: (shownId) => {
++      chatSessionId = shownId
++    },
++    failed: (reason) => {
++      failure = reason
++    }
++  })
++  if (!opened) {
++    return failure
++  }
++  return isRoomElsewhere(sessionId, hostId) ? 'in-another-window' : { chatSessionId }
++}
++
++/** A group's room opens in the window that holds it, which this one's jump can't reach. */
++function isRoomElsewhere(sessionId: string, hostId: ExecutionHostId): boolean {
++  if (!isBotGroupMemberSession(sessionId)) {
++    return false
++  }
++  const room = findBotGroupRoomOfSession(readBotGroupsOnHost(hostId) ?? [], sessionId)
++  const shown = selectActiveBotGroupRoomId(useAppStore.getState())
++  return room !== null && shown !== (room.threadId ?? room.group.id)
++}
++
 +/** One of an agent's chats, in the workspace asked for: a viewed teammate's stays in their view, and a
 + *  chat another window holds opens there, taking its message along. */
-+async function openAgentChat(bot: Bot, request: OpenChatRequest): Promise<Shown | null> {
-+  const { workspaceId, sessionId, messageId } = request
++async function openAgentChat(
++  bot: Bot,
++  workspaceId: string,
++  request: OpenChatRequest
++): Promise<Shown | NotOpened> {
++  const { sessionId, messageId } = request
++  const { hostId } = bot
 +  const resolved = resolveWorkspaceAction(bot, workspaceId)
++  const retry = () => openPluginChat(request)
 +  if (!resolved.isOwnWorkspace) {
-+    const opened =
-+      resolved.target !== null &&
-+      (await activateAiVaultStructuredSession(
++    if (resolved.target === null) {
++      return 'unreachable'
++    }
++    return reported(request, hostId, (report) =>
++      activateAiVaultStructuredSession(
 +        { structuredSession: { sessionId, workspaceId: resolved.workspaceId } },
-+        { retry: () => openPluginChat(request) },
++        { retry, report },
 +        resolved.activationTarget
-+      ))
-+    return opened ? focusedChat() : null
++      )
++    )
 +  }
 +  const taken = await new Promise<boolean | null>((resolve) => {
 +    const target = { kind: 'chat', sessionId, ...(messageId ? { itemId: messageId } : {}) } as const
@@ -961,42 +1796,55 @@ index 0000000000000000000000000000000000000000..45f9c661960868c61d0b4145e935be74
 +    }
 +  })
 +  if (taken !== null) {
-+    return taken ? 'in-another-window' : null
++    return taken ? 'in-another-window' : 'unreachable'
 +  }
-+  const retry = () => openPluginChat(request)
-+  return (await openReviewedBotChat(bot, sessionId, undefined, retry)) ? focusedChat() : null
++  return reported(request, hostId, (report) =>
++    openReviewedBotChat(bot, sessionId, undefined, retry, report)
++  )
 +}
 +
-+function focusedChat(): Shown {
-+  const state = useAppStore.getState()
-+  return { chatSessionId: selectFocusedChatTab(state, state.activeWorktreeId)?.entityId ?? null }
-+}
-+
-+async function openWorkspaceAgent(request: OpenChatRequest): Promise<Shown | null> {
-+  const { workspaceId, sessionId } = request
-+  const workspace = resolveWorkspace(workspaceId)
-+  const host =
-+    workspace &&
-+    ipcOrRuntimeTargetForHostId(
-+      canonicalExecutionHostId(workspace.hostId) ??
-+        getExecutionHostIdForWorktree(useAppStore.getState(), workspace.id)
-+    )
++async function openWorkspaceAgent(
++  workspace: NonNullable<ReturnType<typeof resolveWorkspace>>,
++  request: OpenChatRequest
++): Promise<Shown | NotOpened> {
++  const { sessionId } = request
++  const hostId =
++    canonicalExecutionHostId(workspace.hostId) ??
++    getExecutionHostIdForWorktree(useAppStore.getState(), workspace.id) ??
++    LOCAL_EXECUTION_HOST_ID
++  const host = ipcOrRuntimeTargetForHostId(hostId)
 +  if (!host) {
-+    return null
++    return 'unreachable'
++  }
++  const session = { workspaceId: workspace.id, sessionId }
++  const retry = () => openPluginChat(request)
++  if (isBotGroupMemberSession(sessionId)) {
++    return reported(request, hostId, (report) =>
++      activateAiVaultStructuredSession({ structuredSession: session }, { retry, report }, host)
++    )
 +  }
 +  const result = await openDesktopStructuredSession(
-+    { kind: 'history', structuredSession: { workspaceId: workspace.id, sessionId } },
-+    { target: host, retry: () => openPluginChat(request) }
++    { kind: 'history', structuredSession: session },
++    { target: host, retry }
 +  )
-+  if (result.kind === 'opened') {
-+    return { chatSessionId: result.target.sessionId }
++  switch (result.kind) {
++    case 'opened':
++      return { chatSessionId: result.target.sessionId }
++    case 'superseded':
++      return 'interrupted'
++    case 'failed':
++      return result.failure.reason
++    case 'terminal': {
++      let failure: NotOpened = 'gone'
++      const focused = await focusTerminal(result.handle, terminalEnvironmentId(host, result), {
++        lookupFailure: (reason) => {
++          failure = reason === 'unreachable' ? 'unreachable' : 'unsupported'
++          showLookupFailure(reason, undefined)
++        }
++      })
++      return focused ? { chatSessionId: null } : failure
++    }
 +  }
-+  return result.kind === 'terminal' &&
-+    (await focusTerminal(result.handle, terminalEnvironmentId(host, result), {
-+      lookupFailure: (failure) => showLookupFailure(failure, undefined)
-+    }))
-+    ? { chatSessionId: null }
-+    : null
 +}
 +
 +function messageOutcome(
@@ -1085,6 +1933,79 @@ index 2ab9582b960be447cd182b19e9194a674f8c44ec..2a2036af7d40d4dc230e18106807bad0
        case 'end-capture': {
          endPluginShotReplay()
          usePluginViewCaptureStore.getState().end(request.captureId)
+diff --git a/src/renderer/src/lib/agent-session/open/activate-ai-vault-structured-session.ts b/src/renderer/src/lib/agent-session/open/activate-ai-vault-structured-session.ts
+index 608d439f1a1c18b7944ce64d3090726c0c4a3577..6fbfd2e8f8a56173a187bc3262d9667ec9e640da 100644
+--- a/src/renderer/src/lib/agent-session/open/activate-ai-vault-structured-session.ts
++++ b/src/renderer/src/lib/agent-session/open/activate-ai-vault-structured-session.ts
+@@ -15,6 +15,7 @@ import type { AiVaultSession } from '../../../../../shared/ai-vault/contracts/ai
+ import type {
+   StructuredSessionOpenSource,
+   StructuredSessionOpenResult,
++  StructuredSessionOpenFailure,
+   StructuredSessionOpenDeps
+ } from '../../../../../shared/agent-session/view/open-structured-agent-session'
+ import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
+@@ -61,6 +62,26 @@ export const structuredSessionOpenFeedback: StructuredSessionOpenFeedback = {
+   hostCannotOpen: () => toast.error(structuredSessionOpenFeedbackText.hostCannotOpen())
+ }
+ 
++/** What a history open came to, for a caller that needs more than whether it opened. */
++export type ChatOpenReport = {
++  /** The chat now shown: another than the asked one after a `/clear`. */
++  shown: (sessionId: string) => void
++  failed: (reason: StructuredSessionOpenFailure['reason']) => void
++}
++
++function reportChatOpen(
++  report: ChatOpenReport | undefined,
++  result: StructuredSessionOpenResult
++): void {
++  if (result.kind === 'opened') {
++    report?.shown(result.target.sessionId)
++  } else if (result.kind === 'failed') {
++    report?.failed(result.failure.reason)
++  } else if (result.kind === 'terminal') {
++    report?.failed('unknown')
++  }
++}
++
+ /** History clicks and drag payloads follow the same reveal path. */
+ export async function activateAiVaultStructuredSession(
+   session: Pick<AiVaultSession, 'structuredSession'> & {
+@@ -74,6 +95,7 @@ export async function activateAiVaultStructuredSession(
+     retry: () => Promise<unknown>
+     current?: () => boolean
+     onSuperseded?: () => void
++    report?: ChatOpenReport
+   },
+   target?: RuntimeClientTarget
+ ): Promise<boolean> {
+@@ -86,6 +108,7 @@ export async function activateAiVaultStructuredSession(
+   const owner = target ?? ipcOrRuntimeTargetForHostId(session.executionHostId) ?? undefined
+   const retry =
+     options?.retry ?? (() => activateAiVaultStructuredSession(session, undefined, owner))
++  const report = options?.report
+   const source = {
+     kind: 'history',
+     structuredSession: session.structuredSession,
+@@ -113,7 +136,8 @@ export async function activateAiVaultStructuredSession(
+         current: () => current() && options?.deps?.current?.() !== false,
+         feedback: options?.feedback ?? options?.deps ?? structuredSessionOpenFeedback,
+         retry,
+-        signal: options?.deps?.signal
++        signal: options?.deps?.signal,
++        onGone: report && (() => report.failed('gone'))
+       })
+       if (outcome === 'superseded') {
+         options?.onSuperseded?.()
+@@ -128,6 +152,7 @@ export async function activateAiVaultStructuredSession(
+     if (result.kind === 'superseded') {
+       options?.onSuperseded?.()
+     }
++    reportChatOpen(report, result)
+     // A failed or superseded open placed nothing, so its chat is not opened.
+     return result.kind === 'opened'
+   } finally {
 diff --git a/src/renderer/src/lib/agent-session/open/bot-link-item-outcome.ts b/src/renderer/src/lib/agent-session/open/bot-link-item-outcome.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..dbb9873f6f91c1607a982a56b8361efa8b68d429
@@ -1129,8 +2050,84 @@ index 0000000000000000000000000000000000000000..dbb9873f6f91c1607a982a56b8361efa
 +  useEffect(() => settled?.('shown'), [settled])
 +  return prompt
 +}
+diff --git a/src/renderer/src/lib/agent-session/open/open-bot-group-member-room.ts b/src/renderer/src/lib/agent-session/open/open-bot-group-member-room.ts
+index 73b80dec6431291e571b338d67ed49c721b3dae1..c2f2a6c7b170d9c19888feb94770194906ff2311 100644
+--- a/src/renderer/src/lib/agent-session/open/open-bot-group-member-room.ts
++++ b/src/renderer/src/lib/agent-session/open/open-bot-group-member-room.ts
+@@ -116,6 +116,8 @@ export function openBotGroupMemberRoom(
+     feedback: StructuredSessionOpenFeedback
+     signal?: AbortSignal
+     onOpenedRoom?: (room: { worktreeId: string; roomId: string }) => void
++    /** The host's list has no room with this member. */
++    onGone?: () => void
+   }
+ ): Promise<BotGroupMemberRoomOpenOutcome> {
+   const { current, signal } = options
+@@ -124,7 +126,10 @@ export function openBotGroupMemberRoom(
+     return Promise.resolve('superseded')
+   }
+   const sessionId = session.structuredSession?.sessionId
+-  const key = !signal && !options.onOpenedRoom && sessionId ? `${host}\0${sessionId}` : undefined
++  const key =
++    !signal && !options.onOpenedRoom && !options.onGone && sessionId
++      ? `${host}\0${sessionId}`
++      : undefined
+   const pending = key === undefined ? undefined : roomOpensInFlight.get(key)
+   if (pending?.current()) {
+     return pending.result
+@@ -148,6 +153,8 @@ async function executeBotGroupMemberRoomOpen(
+     feedback: StructuredSessionOpenFeedback
+     signal?: AbortSignal
+     onOpenedRoom?: (room: { worktreeId: string; roomId: string }) => void
++    /** The host's list has no room with this member. */
++    onGone?: () => void
+   },
+   isCurrent: () => boolean
+ ): Promise<BotGroupMemberRoomOpenOutcome> {
+@@ -214,6 +221,9 @@ async function executeBotGroupMemberRoomOpen(
+       return retryAttempt.kind === 'revalidate' ? 'unavailable' : retryAttempt.kind
+     }
+   }
++  if (groups) {
++    options.onGone?.()
++  }
+   feedback.unavailable(session.agent, {
+     detail: groups ? 'Group room not found.' : 'Group list not loaded.',
+     retry: onRetry
+diff --git a/src/renderer/src/lib/list-interaction/virtualized-scrolling/live-scroll-adjustment.test.ts b/src/renderer/src/lib/list-interaction/virtualized-scrolling/live-scroll-adjustment.test.ts
+index 476d1c85eaed11970781e6d4afcdb5dc950c2297..a9e3ce8750d4deba3e8064d2fb1fd94fdd6a38b9 100644
+--- a/src/renderer/src/lib/list-interaction/virtualized-scrolling/live-scroll-adjustment.test.ts
++++ b/src/renderer/src/lib/list-interaction/virtualized-scrolling/live-scroll-adjustment.test.ts
+@@ -105,6 +105,12 @@ describe('scroll compensation while the reader is moving', () => {
+     expect(chat.scroller.scrollTop).toBe(2470)
+   })
+ 
++  it('counts a row as above when the browser rounded away the last fraction of it', () => {
++    const chat = transcript({ scrollTop: 299.625 })
++    chat.resize('row-2', 900)
++    expect(chat.scroller.scrollTop).toBe(1099.625)
++  })
++
+   it('does not subtract a shrink again once the browser clamped to the new end', () => {
+     const chat = transcript({ scrollTop: 600 })
+     chat.resize('row-0', 20, { measure: false })
+diff --git a/src/renderer/src/lib/list-interaction/virtualized-scrolling/live-scroll-adjustment.ts b/src/renderer/src/lib/list-interaction/virtualized-scrolling/live-scroll-adjustment.ts
+index 4855ac7e02a03701cea3f899cfca85c89d855dc1..5afe16c0cc72eabe732418e7ec4c2def867e436b 100644
+--- a/src/renderer/src/lib/list-interaction/virtualized-scrolling/live-scroll-adjustment.ts
++++ b/src/renderer/src/lib/list-interaction/virtualized-scrolling/live-scroll-adjustment.ts
+@@ -72,8 +72,9 @@ export function readerScrollOffset(instance: ScrollVirtualizer): number {
+ 
+ /** Whether a resize of this row moves everything the reader sees, and nothing scrolled for it yet. */
+ export function isRowAboveReader(item: VirtualItem, instance: ScrollVirtualizer): boolean {
++  // The browser can round the offset down, so a row aligned to the top leaves a fraction of the one above.
+   return (
+-    item.end <= readerScrollOffset(instance) && unmeasuredInnerGrowth(instance)?.key !== item.key
++    item.end < readerScrollOffset(instance) + 1 && unmeasuredInnerGrowth(instance)?.key !== item.key
+   )
+ }
+ 
 diff --git a/src/shared/plugins/view/plugin-view-protocol.ts b/src/shared/plugins/view/plugin-view-protocol.ts
-index 4e6df3352615551464f47dcb8fff3064a64c4a71..e7a6bca14e6e46a2ed6412dbb1c8b9ee0e08c837 100644
+index 4e6df3352615551464f47dcb8fff3064a64c4a71..bb15b0f14d45c167243e7c77ab905b4500512159 100644
 --- a/src/shared/plugins/view/plugin-view-protocol.ts
 +++ b/src/shared/plugins/view/plugin-view-protocol.ts
 @@ -86,6 +86,8 @@ export type PluginViewRequestBody =
@@ -1142,13 +2139,17 @@ index 4e6df3352615551464f47dcb8fff3064a64c4a71..e7a6bca14e6e46a2ed6412dbb1c8b9ee
  
  export type PluginViewReplay = {
    tree: PluginDeclarativeNode | null
-@@ -120,9 +122,23 @@ export type PluginViewDrawnPanel = {
+@@ -120,9 +122,27 @@ export type PluginViewDrawnPanel = {
    guestContentsId?: number
  }
  
 +/** How long main waits for an `open-chat`. Opening a closed chat on a paired host is up to five steps
 + *  of 5 s; the window keeps its last step, the wait for the message, inside what is left. */
 +export const PLUGIN_OPEN_CHAT_TIMEOUT_MS = 45_000
++
++/** Why a chat did not open, where the plugin gets a code of its own; any other failure is final. */
++export const PLUGIN_CHAT_RETRY_CODE = 'chat_retry'
++export const PLUGIN_CHAT_REFUSED_CODE = 'chat_refused'
 +
 +/** What became of the message an `open-chat` named. */
 +export const PLUGIN_CHAT_MESSAGE_OUTCOMES = ['shown', 'not_found', 'unknown'] as const
@@ -1199,7 +2200,7 @@ index b3017fbae2ad7075a86ea0efdedd22e3e17f2da1..5ec72335d9068ca290c4db725e0ddb44
  
  /** `orca.host.has` arrived with manifest format 2; on older Orca a guard throws instead of answering. */
 diff --git a/src/shared/plugins/workers/plugin-host-api-workspace-methods.ts b/src/shared/plugins/workers/plugin-host-api-workspace-methods.ts
-index eeff146c1587d7789a63a5e34000b41d94a60ac6..9f1dbdebb53ef5f0fb1742580ca161a3f7d78d35 100644
+index eeff146c1587d7789a63a5e34000b41d94a60ac6..9bb42c45ea2b0b0b11d208ed06914c51924f89ff 100644
 --- a/src/shared/plugins/workers/plugin-host-api-workspace-methods.ts
 +++ b/src/shared/plugins/workers/plugin-host-api-workspace-methods.ts
 @@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../schema/lazy-zod-schema'
@@ -1234,7 +2235,7 @@ index eeff146c1587d7789a63a5e34000b41d94a60ac6..9f1dbdebb53ef5f0fb1742580ca161a3
    'workspace.open': spec({
      summary:
 -      'Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app.',
-+      "Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it.",
++      "Shows a workspace in Orca, as clicking it in the sidebar does; a folder workspace needs the desktop app. `sessionId` (an agent's Orca session ID) shows that chat's tab instead, opening it if it is closed, and `messageId` (an entry `id` from `orca agent read --json`) jumps to that message; both need the desktop app. `message` then says whether the message was `shown`, `not_found`, or `unknown` when Orca could not tell in time or another Orca window took the chat. The session picks the chat; the workspace only says which host has it. A chat that did not open fails with `unavailable` when trying again can help, such as while its paired computer is off, with `not_permitted` when that computer refuses or is too old, and with `action_failed` when the chat or its workspace is gone.",
      since: 3,
 +    paramsSince: { sessionId: 11, messageId: 11 },
      scope: 'any-workspace',
