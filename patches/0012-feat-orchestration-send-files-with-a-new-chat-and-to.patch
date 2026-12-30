@@ -1,4 +1,4 @@
-From 988b4190254ea7f37483da780f35b0d51f52b3f2 Mon Sep 17 00:00:00 2001
+From 6d64002c272a80d6774f39e4c67f7afbddcd4604 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 13:47:44 +0000
 Subject: [PATCH] feat(orchestration): send files with a new chat, and to a
@@ -30,8 +30,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../team-share/mail-files-new-chat.test.ts    | 314 ++++++++++++++++++
  ...agent-session-attachment-store-registry.ts |  18 +-
  .../journal-writer-effects.ts                 |  11 +
- .../view/plugin-view-desktop-binding.test.ts  |  18 +-
- .../view/plugin-view-desktop-binding.ts       |  11 +-
  ...uctured-agent-session-attachment-wiring.ts |  21 +-
  .../peer-mail/peer-mail-delivery.ts           |  17 +-
  .../mailbox/formatting/message-formatting.ts  |   7 +-
@@ -59,7 +57,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../orchestration-runtime-capabilities.ts     |   5 +
  .../orchestration-peer-mail-params.ts         |  10 +-
  .../agent-session-attachment-params.ts        |   9 +-
- 40 files changed, 790 insertions(+), 139 deletions(-)
+ 38 files changed, 773 insertions(+), 127 deletions(-)
  create mode 100644 src/main/bots/requests/bot-request-payload.ts
  create mode 100644 src/main/bots/team-share/mail-files-new-chat.test.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-no-reply.ts
@@ -94,7 +92,7 @@ index 16766a0161fbf368f1894ba9b866a820adf12758..28613e26b35c01573e2e401de92704d7
        subject: getRequiredStringFlag(flags, 'subject'),
        body,
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 0f502470f0d7b40b8be246dfd599917d21e92cd5..419b985fcdb0924f5db6c4d4cae4cf21b132ea9a 100644
+index cc12efd29701478a4d0a09ba77ce75cd662d30f4..84ef32d73331fa1b28f3244a067f8141089a3552 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -5234,6 +5234,11 @@ const ORCHESTRATION_MESSAGING_AND_GATES_REFERENCE_MARKDOWN = [
@@ -239,7 +237,7 @@ index 0000000000000000000000000000000000000000..85ed5823e7c6ff2908a8c5977166520d
 +  }
 +}
 diff --git a/src/main/bots/requests/bot-request-view.ts b/src/main/bots/requests/bot-request-view.ts
-index 660286da0047a51f5b8007b6044c92e3fbf46ce0..9296f2a29918d09b6cf4037cf649957c2103db54 100644
+index 3cf3ce9d9d36dca9508afce8d9395e2b1b9af76d..2c8844d2e016662f3f1e0780411f7fed9ffa2eee 100644
 --- a/src/main/bots/requests/bot-request-view.ts
 +++ b/src/main/bots/requests/bot-request-view.ts
 @@ -44,6 +44,8 @@ export type BotRequestRecord = BotRequestCommandOrigin & {
@@ -251,7 +249,7 @@ index 660286da0047a51f5b8007b6044c92e3fbf46ce0..9296f2a29918d09b6cf4037cf649957c
    toBotId: string
    toBotName: string
    purpose: BotRequestPurpose
-@@ -216,6 +218,9 @@ export function botRequestView(
+@@ -221,6 +223,9 @@ export function botRequestView(
        ? 'handoff: the job is yours now'
        : 'question: answer it; the job stays theirs'
    const base = { ...origin, kind }
@@ -261,7 +259,7 @@ index 660286da0047a51f5b8007b6044c92e3fbf46ce0..9296f2a29918d09b6cf4037cf649957c
    if (!offersReplyHint(from, record.purpose)) {
      return base
    }
-@@ -353,29 +358,3 @@ export function botRequestUnansweredText(
+@@ -358,29 +363,3 @@ export function botRequestUnansweredText(
      ? `${what}, so do it yourself or tell ${record.fromBotName} that ${bot} couldn't take it.`
      : `${what}, so do it yourself or tell ${askersOf(record)} that ${bot} couldn't take it.`
  }
@@ -689,65 +687,6 @@ index a35567051e39239188e5bee97336c75159ed6823..f62341bbc1d5ee596ecda105ef25cd59
      case 'queue-delete': {
        const remove = db.prepare('DELETE FROM queued_messages WHERE session_id=? AND message_id=?')
        for (const messageId of effect.messageIds) {
-diff --git a/src/main/plugins/view/plugin-view-desktop-binding.test.ts b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
-index 7b35998230ee1bf00ea43752f18ecacdbd5fc11f..7134c5aa80c666589f7b9c895841f172d02cac2a 100644
---- a/src/main/plugins/view/plugin-view-desktop-binding.test.ts
-+++ b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
-@@ -59,17 +59,17 @@ it('asks the window that holds the chat, for the workspace ids plugins are given
-   )
-   let published = true
-   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the binding reads only these fields of a listed workspace.
--  vi.spyOn(runtime, 'peekPublishedWorkspaceFileTarget').mockImplementation(((request: {
--    workspaceId?: string
--  }) =>
--    !published
--      ? undefined
--      : request.workspaceId === 'identity:wt2:env-1:uuid-1'
--        ? { worktree: { id: listed.id }, executionHostId: listed.host, relativePath: '' }
--        : null) as never)
-+  vi.spyOn(runtime.parts.catalog, 'peekPublishedWorkspaceFileTarget').mockImplementation(
-+    ((request: { workspaceId?: string }) =>
-+      !published
-+        ? undefined
-+        : request.workspaceId === 'identity:wt2:env-1:uuid-1'
-+          ? { worktree: { id: listed.id }, executionHostId: listed.host, relativePath: '' }
-+          : null) as never
-+  )
-   // A change while it looks can drop the list again, so its own answer is what counts.
-   const lookUp = vi
--    .spyOn(runtime, 'showManagedWorktree')
-+    .spyOn(runtime.parts.catalog, 'showManagedWorktree')
-     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the binding reads only the id and host.
-     .mockResolvedValue({ id: listed.id, hostId: listed.host } as never)
-   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: opening a chat calls no plugin service method.
-diff --git a/src/main/plugins/view/plugin-view-desktop-binding.ts b/src/main/plugins/view/plugin-view-desktop-binding.ts
-index 027a92f5c2ff2c6b91426838a5aec7c7181a0182..0e72cb547c5f2110139224d259f8fe7c3e00f10d 100644
---- a/src/main/plugins/view/plugin-view-desktop-binding.ts
-+++ b/src/main/plugins/view/plugin-view-desktop-binding.ts
-@@ -55,15 +55,20 @@ export function bindPluginDesktopViews(
-         // A listed id (`identity:...`) and a folder on a paired host name their window's workspace only
-         // through the catalog; one it doesn't list keeps its plain id.
-         const { workspaceId } = body
--        const listed = runtime.peekPublishedWorkspaceFileTarget({ workspaceId, relativePath: '' })
-+        const listed = runtime.parts.catalog.peekPublishedWorkspaceFileTarget({
-+          workspaceId,
-+          relativePath: ''
-+        })
-         let [id, hostId] = [listed?.worktree.id, listed?.executionHostId]
-         if (listed === undefined && workspaceId.startsWith('identity:')) {
-           // No list is published right now, and this id names nothing without one.
--          const found = await runtime.showManagedWorktree(workspaceId).catch(() => null)
-+          const found = await runtime.parts.catalog
-+            .showManagedWorktree(workspaceId)
-+            .catch(() => null)
-           ;[id, hostId] = [found?.id, found?.hostId]
-         }
-         key = ownership.groups.ownerOfTab(
--          runtime.resolveWorkspaceIdentity(id ?? workspaceId, hostId),
-+          runtime.parts.catalog.resolveWorkspaceIdentity(id ?? workspaceId, hostId),
-           structuredAgentSessionTabId(body.sessionId)
-         )
-       } else if (body.kind === 'open-file') {
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts b/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts
 index 1e23b2a528c4192d35c4cf3cc77cf6bd492211b4..fc45bc19a04a7bb90397ad8178b3e4763433be74 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-attachment-wiring.ts
@@ -784,7 +723,7 @@ index 1e23b2a528c4192d35c4cf3cc77cf6bd492211b4..fc45bc19a04a7bb90397ad8178b3e476
    sweeper = startAgentSessionAttachmentSweeps(
      attachments,
 diff --git a/src/main/runtime/orchestration/federation/peer-mail/peer-mail-delivery.ts b/src/main/runtime/orchestration/federation/peer-mail/peer-mail-delivery.ts
-index e12cc460334aa61587c5d75aa117419fb15e0b50..e42fe0e83f4c7851d15fbbde08494587277b2c49 100644
+index d229812a34fb30290e2349866f94ea7101595a24..69f51582e26bcc9bfe61c55e10283154c532176a 100644
 --- a/src/main/runtime/orchestration/federation/peer-mail/peer-mail-delivery.ts
 +++ b/src/main/runtime/orchestration/federation/peer-mail/peer-mail-delivery.ts
 @@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
@@ -821,20 +760,20 @@ index e12cc460334aa61587c5d75aa117419fb15e0b50..e42fe0e83f4c7851d15fbbde08494587
  }
  
  /** The pairing credential the server knows this Orca by; a re-pair starts new conversations under it. */
-@@ -196,6 +201,7 @@ export async function deliverPeerMail(
-     attachments?: readonly string[]
+@@ -197,6 +202,7 @@ export async function deliverPeerMail(
      sender: PeerMailSender
      askers?: readonly BotRequestAsker[]
+     isFor?: readonly BotRequestAsker[]
 +    noReply?: true
    }
  ): Promise<z.infer<typeof PeerMailDeliveryHeld>[]> {
    const result = await runtime.parts.orchestration.callOrchestrationWorkerServer(
-@@ -217,7 +223,8 @@ export async function deliverPeerMail(
-       ...(message.item ? { item: message.item } : {}),
+@@ -219,7 +225,8 @@ export async function deliverPeerMail(
        ...(message.attachments?.length ? { attachments: message.attachments } : {}),
        sender: message.sender,
--      ...(message.askers ? { askers: message.askers } : {})
-+      ...(message.askers ? { askers: message.askers } : {}),
+       ...(message.askers ? { askers: message.askers } : {}),
+-      ...(message.isFor ? { isFor: message.isFor } : {})
++      ...(message.isFor ? { isFor: message.isFor } : {}),
 +      ...(message.noReply ? { noReply: true } : {})
      },
      DELIVER_TIMEOUT_MS,
@@ -882,10 +821,10 @@ index 35348966778e5432ef36a04c28920b81c7c26d41..33708fc159285e027fbc3cc0dbe7dab3
  
  const ASKER_SESSION = testOrcaSessionId('00000000-0000-4000-8000-000000000201')
 diff --git a/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts b/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts
-index 0e32b31c1f1ee71b5222eed23508a79be0ef0b2b..597af0df04439118fae3c63a68c57b865eb0d1cd 100644
+index 9044b627a2751ada9d146e8397f220a9c5e461ca..292a2c92a1ecc3d86ccb5c71d1da2824c7c8e96f 100644
 --- a/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/federation/peer-mail-bot-delivery.ts
-@@ -106,7 +106,8 @@ export async function deliverPeerMailToBot(
+@@ -107,7 +107,8 @@ export async function deliverPeerMailToBot(
                ''),
            botName: agentMessageSenderName(params.sender?.bot?.name),
            // `send --on` leaves the asking chat no card, unlike `send --on-client`, whose ask is pulled.
@@ -1097,10 +1036,10 @@ index 50d9eb82b40e70062ba731287ccc6299d1421bc2..3f0992a364f47d461f8af01f7d776170
  }
  
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
-index e668f859cabf9058710bdf59efe82a94004a682d..dce01fb9a9a1177a75688c6e70024af7cbe9763d 100644
+index 62ad26e40c16946d0f4afcb32db7070ffa0e41e0..a920d52a676c6ed6c4793c4d7691902112dbabaf 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-recipient.ts
-@@ -181,8 +181,9 @@ export type ActingMail = {
+@@ -182,8 +182,9 @@ export type ActingMail = {
    /** The declared sender; a background-wake name here marks a job's exit wake. */
    from?: string
    /** Set when the mail came from an agent on a paired computer, or over a paired device's connection;
@@ -1133,10 +1072,10 @@ index a0f2210af643436f8dd2953b50d5e0febbbfaa7c..40d3418e17e678f2577207a6b3160aa1
    } catch (error) {
      reservation.release()
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
-index 2b8d9cac52ef309ed52d866473dd34d246abbbef..d2e8272260fc826c05c1f64bb4cad21ee78e8bd0 100644
+index 2deb77471046bcbb5fca4fadf2e7083eb6f9bb6d..10c3cd3cb9683caf250277d3b2403312f3194e07 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-record.ts
-@@ -119,14 +119,15 @@ export function botRequestSender(
+@@ -149,14 +149,15 @@ export function botRequestSender(
    }: Pick<SendBotRequestArgs, 'from' | 'pairedSender' | 'pairedDevice'>
  ): Pick<
    BotRequestRecord,
@@ -1187,7 +1126,7 @@ index 4d3cd180144a12a23742a25c2314eef4d0c6346d..a83013b0300160d2d74509b22c242697
 +  | 'homeOnceClosed'
 +>
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
-index 1631fbee2ffd923a0a5da3e78aa413338aa6360f..b68ae7a965529a6cb9fc17c6d5f60c6f5700ff67 100644
+index 959d9f8ada75295e0f8e33736e7e96abce2b4b8c..32a04b6daeff6453e8890618a0dcdcdce114cb3c 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
 @@ -15,8 +15,8 @@ import {
@@ -1197,10 +1136,10 @@ index 1631fbee2ffd923a0a5da3e78aa413338aa6360f..b68ae7a965529a6cb9fc17c6d5f60c6f
 -import { botRequestPayload } from '../../../../../bots/requests/bot-request-view'
  import type { BotRequestRecord } from '../../../../../bots/requests/bot-request-view'
 +import { botRequestPayload } from '../../../../../bots/requests/bot-request-payload'
- import { requestAskersOf } from '../../../../../bots/access/bot-request-askers-of'
+ import { peopleTurnIsFor } from '../../../../../bots/turns/bot-turn-for'
+ import { requestAskedBy, requestAskersOf } from '../../../../../bots/access/bot-request-askers-of'
  import type { BotRequestAdmission } from '../../../../orchestration/db/bot-requests/bot-request-store'
- import {
-@@ -48,7 +48,7 @@ import { sessionCallerOf } from '../../../../orchestration/addressing/orchestrat
+@@ -49,7 +49,7 @@ import { sessionCallerOf } from '../../../../orchestration/addressing/orchestrat
  import { handoffMailbox } from '../../../../orchestration/dock/worker-dock-delegations'
  import { statusNoteInstead } from './bot-status-note'
  import { assertOwnGroupSeat, groupRequestChat } from './bot-group-request-chat'
@@ -1209,7 +1148,7 @@ index 1631fbee2ffd923a0a5da3e78aa413338aa6360f..b68ae7a965529a6cb9fc17c6d5f60c6f
  
  export type BotSendReceipt = OrchestrationSendResult | OrchestrationUnsentResult
  
-@@ -66,10 +66,7 @@ export async function sendToBot(
+@@ -67,10 +67,7 @@ export async function sendToBot(
      messageId?: string
      /** The recipient isn't woken until the caller runs `nudge`: an item it names is made first. */
      holdNudge?: boolean
@@ -1221,7 +1160,7 @@ index 1631fbee2ffd923a0a5da3e78aa413338aa6360f..b68ae7a965529a6cb9fc17c6d5f60c6f
  ): Promise<{ receipt: BotSendReceipt; nudge: () => void } | null> {
    const { runtime } = context
    const db = runtime.parts.orchestration.getOrchestrationDb()
-@@ -312,6 +309,7 @@ async function admitBotRequestMail(
+@@ -314,6 +311,7 @@ async function admitBotRequestMail(
        return Promise.resolve(blockedReceipt(reservation).receipt)
      }
      return admitInNewChat(runtime, target, record, args.from, params.subject, teammate, {
@@ -1524,7 +1463,7 @@ index 9eb53c423e04c61b7d935cfd946a2872a91ecbb5..85cd89c78422f740ad4955c389b93160
    const id = peerMailMessageId(args.orchestrationMutation)
    const subject = replySubject(original.subject)
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
-index 5ec084c3480d4341f5bc7a1943f37d987b9ffcd9..e3e8d36b1e718ac1a370f07e1043b62e08d64686 100644
+index e25f77db0e8674fd96a3e8db1063a139b32f6a41..0444b3727332ce07f0340379290e06479be1e23c 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/peer-mail-send.ts
 @@ -26,7 +26,8 @@ import {
@@ -1537,7 +1476,7 @@ index 5ec084c3480d4341f5bc7a1943f37d987b9ffcd9..e3e8d36b1e718ac1a370f07e1043b62e
  import { PeerMailMessageType } from '../../../../../../shared/rpc-contract/orchestration/orchestration-peer-mail-params'
  import {
    forgetPeerQuestionOut,
-@@ -74,6 +75,10 @@ export async function sendPeerMail(args: {
+@@ -84,6 +85,10 @@ export async function sendPeerMail(args: {
    const toBot =
      parseBotAddress(to) !== null || params.chat !== undefined || params.item !== undefined
    const server = await requirePeerMailServer(runtime, params.on, toBot, type)
@@ -1545,20 +1484,20 @@ index 5ec084c3480d4341f5bc7a1943f37d987b9ffcd9..e3e8d36b1e718ac1a370f07e1043b62e
 +  if (params.noReply) {
 +    requireNoReplyTaken(server)
 +  }
-   const askers = await peerMailSendingAskers(runtime, args.orchestrationCaller, caller, {
-     ...params,
-     to
-@@ -129,7 +134,8 @@ export async function sendPeerMail(args: {
+   const { sendingFor, recordAsk } = await peerMailSendingAskers(
+     runtime,
+     args.orchestrationCaller,
+@@ -145,7 +150,8 @@ export async function sendPeerMail(args: {
        item: params.item,
        attachments,
        sender: peerMailSender(runtime, caller.address),
--      ...(askers ? { askers } : {})
-+      ...(askers ? { askers } : {}),
+-      ...sendingFor
++      ...sendingFor,
 +      ...(params.noReply ? { noReply: true } : {})
      })
      warnings.push(...held)
    } catch (error) {
-@@ -143,7 +149,9 @@ export async function sendPeerMail(args: {
+@@ -163,7 +169,9 @@ export async function sendPeerMail(args: {
      {
        message: { id, to },
        server: server.name,
@@ -1569,7 +1508,7 @@ index 5ec084c3480d4341f5bc7a1943f37d987b9ffcd9..e3e8d36b1e718ac1a370f07e1043b62e
        ...(warnings.length > 0 ? { warnings } : {})
      },
      () => runtime.parts.mail.ensureOrchestrationPeerMailRelay(server.environmentId),
-@@ -167,6 +175,7 @@ export function withPeerMailSend<R>(
+@@ -187,6 +195,7 @@ export function withPeerMailSend<R>(
        return notice
      }
      const { on, onClient } = params
@@ -1596,20 +1535,20 @@ index 7304130e0a2b5dabd848f6bd13b61fd2201088eb..1264814148fa6b5efbf643958ea6c24c
        // Supplied but empty is refused, never read as a local send.
        onClient: z.string().trim().min(1, 'Missing --on-client computer').optional(),
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts b/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
-index fe7ca447b72d74b871657d581e71d05e985d1ede..9c811f4e84d614cfbb43dc74fdb6ea646c90195b 100644
+index 70c8ff9c67a5103bf9355dc9d0de7091db4e36b1..34a400f17a676cd81163b337d72cc480a4e70d86 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
 +++ b/src/main/runtime/rpc/methods/structured-sessions/attachments/structured-agent-session-attachments.ts
-@@ -26,6 +26,9 @@ import { AGENT_SESSION_ATTACHMENT_STREAM_METHOD } from '../../../../../../shared
- import { ownerActor } from '../../bots/items/owner-person'
+@@ -27,6 +27,9 @@ import { ownerActor } from '../../bots/items/owner-person'
  import { resolveItem } from '../../bots/items/write-support'
  import type { RpcResultByMethod } from '#shared/rpc-contract/rpc-result-by-method'
+ import { MEMBER_OWN, MEMBER_SCOPED } from '../../../callers/rpc-method-callers'
 +import { botOfAddress } from '../../../../../../shared/bot-roster'
 +import { botNotFound } from '../../../../../bots/requests/bot-request-policy'
 +import { refuse } from '../../orchestration/messaging/bot-recipient'
  
  async function requireStore(
    ctx: RpcContext
-@@ -74,6 +77,15 @@ export const STRUCTURED_AGENT_SESSION_ATTACHMENT_METHODS = [
+@@ -75,6 +78,15 @@ export const STRUCTURED_AGENT_SESSION_ATTACHMENT_METHODS = [
          const { store, callerKey } = await requireStore(ctx)
          return store.stageUpload({ callerKey, name: params.name, byteLength: params.byteLength })
        }
@@ -1720,10 +1659,10 @@ index e39c089f56fb9ad86dde69324bf0dcb1e68794e1..4c688f8cb3f2b0a11623ac6672445e1f
    ORCHESTRATION_CHAT_LINEAGE_RUNTIME_CAPABILITY
  ] as const
 diff --git a/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts b/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts
-index 11a37a4b48848d59dc31815693659260cecafe1b..ad8789f427c4e55b0deae9d5839f1417eb90a747 100644
+index 34d78b047964d39fa8182eebe21ab57334d5b116..45ef39c1b6d7ee7f7af52cd83093018dc0465a8f 100644
 --- a/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts
 +++ b/src/shared/rpc-contract/orchestration/orchestration-peer-mail-params.ts
-@@ -46,12 +46,15 @@ export const PeerMailDeliverParams = lazyZodSchema(() =>
+@@ -46,14 +46,17 @@ export const PeerMailDeliverParams = lazyZodSchema(() =>
      homeOnceClosed: z.literal(true).optional(),
      /** With a `bot:` address: an item number of that bot's. */
      item: OptionalString,
@@ -1733,15 +1672,17 @@ index 11a37a4b48848d59dc31815693659260cecafe1b..ad8789f427c4e55b0deae9d5839f1417
      sender: PeerMailSender.optional(),
      /** Whom the sending turn acts for, read by the receiver one by one so it drops a kind it doesn't
       *  know; an older Orca omits it. */
--    askers: z.array(z.unknown()).max(100).optional()
-+    askers: z.array(z.unknown()).max(100).optional(),
+     askers: z.array(z.unknown()).max(100).optional(),
+     /** Whom the sending turn is for, of `askers`, read the same way; an older Orca omits it. */
+-    isFor: z.array(z.unknown()).max(100).optional()
++    isFor: z.array(z.unknown()).max(100).optional(),
 +    /** The sender is a plugin or script that reads no replies: its bot is offered none, and none is
 +     *  queued. Sent only to an Orca that advertises it. */
 +    noReply: z.literal(true).optional()
    })
  )
  
-@@ -173,7 +176,8 @@ export const ClientAskPayload = lazyZodSchema(() =>
+@@ -175,7 +178,8 @@ export const ClientAskPayload = lazyZodSchema(() =>
    PeerMailDeliverParams.omit({
      conversationId: true,
      messageId: true,

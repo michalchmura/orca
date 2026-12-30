@@ -1,4 +1,4 @@
-From 741dbe22e7860c08bfb658e21ded340eeed46026 Mon Sep 17 00:00:00 2001
+From 35d35ab9e7fd7c58aa29350e647ddc1840ebc718 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 20:55:12 +0000
 Subject: [PATCH] feat(native-chat): show chat links to issues, agents, bots
@@ -69,7 +69,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../NativeChatReferencePills.fixture.tsx      | 145 +++++++++++++
  .../references/NativeChatWorkspacePill.tsx    |  79 +++++++
  .../links/references/OrcaReferenceLink.tsx    |  83 ++++++++
- .../native-chat-chat-message-open.ts          |  64 ++++++
+ .../native-chat-chat-message-open.ts          |  69 +++++++
  .../links/references/native-chat-link-text.ts |  16 ++
  .../references/native-chat-reference-load.ts  |  32 +++
  .../references/orca-reference-state-tone.ts   |  30 +++
@@ -92,7 +92,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../references/orca-reference-links.ts        |  91 +++++++++
  .../source-control/gitlab-params.ts           |   4 +-
  .../source-control-runtime-capabilities.ts    |   4 +
- 66 files changed, 2848 insertions(+), 179 deletions(-)
+ 66 files changed, 2853 insertions(+), 179 deletions(-)
  create mode 100644 src/renderer/src/components/bots/items/BotItemGitLabChip.tsx
  create mode 100644 src/renderer/src/components/bots/items/bot-item-linked-comment.ts
  create mode 100644 src/renderer/src/components/forge-state/ForgeState.tsx
@@ -308,10 +308,10 @@ index ed5c81b13d485a76924d6ff727206637c8230550..dfd8f0a2056174092f4601bead0d8893
      }
      return result
 diff --git a/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts b/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
-index f89bd8ebbb4e45c11e3633b573a65e2c99d60a5c..0fd373b4f42e7acac2d6f0d9fe386b45b38c7044 100644
+index 572970032e14f0164403f3ad4582550ac4161215..eda306c60febe5f65e2235cefd166bed8f41ca9a 100644
 --- a/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
 +++ b/src/main/runtime/rpc/methods/source-control/gitlab/gitlab.ts
-@@ -293,7 +293,8 @@ export const GITLAB_METHODS = [
+@@ -265,7 +265,8 @@ export const GITLAB_METHODS = [
          params.repo,
          { host: params.host, path: params.path },
          params.iid,
@@ -322,15 +322,15 @@ index f89bd8ebbb4e45c11e3633b573a65e2c99d60a5c..0fd373b4f42e7acac2d6f0d9fe386b45
    })
  ]
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index b847fc8f7975b34875b684c14515d8ee75718093..a3caef08fb40a3ff1a9abaca1107e3d2fe467f0c 100644
+index 46d2aaebaa9a0cf5b10c9953b4c4fbc52cacf577..9f4c7c74483560fe33fb4314826a3ff157c888b6 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
 @@ -1,3 +1,4 @@
 +import type { BotDeepLink, BotDeepLinkOutcome } from '../../shared/bot-deep-link'
- import { ipcMain } from 'electron'
- import { logStartupMilestone } from '../diagnostics/startup-diagnostics'
- import { mainProcessState as state } from './main-process-state'
-@@ -99,6 +100,17 @@ export function registerMainProcessIpcHandlers(): void {
+ import type { TerminalRestoreStep } from '#shared/backend/backend-desktop-core-contract'
+ import { ipcMain, type WebContents } from 'electron'
+ import { abortWhenRendererGone } from '../ipc/renderer-requests/renderer-lifetime-abort'
+@@ -92,6 +93,17 @@ export function registerMainProcessIpcHandlers(): void {
      return consumePendingOpenMainView(event.sender.id)
    })
    ipcMain.handle('ui:consumePendingSkillShare', () => state.deepLinks.consumeSkillShare())
@@ -348,7 +348,7 @@ index b847fc8f7975b34875b684c14515d8ee75718093..a3caef08fb40a3ff1a9abaca1107e3d2
    ipcMain.handle('ui:consumePendingBotLink', async () => {
      const { areHostBotsEnabled } = await import('../bots/access/bot-team-policy')
      // Bots off: the link only brings Orca forward.
-@@ -131,15 +143,20 @@ export function registerMainProcessIpcHandlers(): void {
+@@ -124,15 +136,20 @@ export function registerMainProcessIpcHandlers(): void {
      if (!state.store) {
        return { kind: 'missing' }
      }
@@ -390,10 +390,10 @@ index f45194952c9a21712ae46e96ac636206bb2b50aa..5e741fc35a0424d97f04562e16266672
 +  resolveBotLink: (url: string) => Promise<BotDeepLinkOutcome | null>
  }
 diff --git a/src/preload/api/gitlab/gitlab-api.ts b/src/preload/api/gitlab/gitlab-api.ts
-index a4181d0fdf4a67f72a20db57406418e09cf146c1..399d17dd10b25d416221bc42b8af5b8b7d8ab90a 100644
+index 862ed6e649940013cdbe1bb974672f4e668489db..8c5d243adf427da70cda1e5f0ca87483c01b7a74 100644
 --- a/src/preload/api/gitlab/gitlab-api.ts
 +++ b/src/preload/api/gitlab/gitlab-api.ts
-@@ -193,6 +193,7 @@ export type GitLabApi = {
+@@ -194,6 +194,7 @@ export type GitLabApi = {
        path: string
        iid: number
        type: 'issue' | 'mr'
@@ -402,10 +402,10 @@ index a4181d0fdf4a67f72a20db57406418e09cf146c1..399d17dd10b25d416221bc42b8af5b8b
    ) => Promise<Omit<GitLabWorkItem, 'repoId'> | null>
  }
 diff --git a/src/preload/api/gitlab/gitlab.ts b/src/preload/api/gitlab/gitlab.ts
-index 96f061c31516af5b3793c61c893497083b6f43b8..ac70e9f58fe7d6b3bb89f6791acfc9bc2fc4d7c7 100644
+index d91decba438ffd1189ef5d920d8255d6f8748552..696143d1e110dd77be0b994ace0471884e3613a0 100644
 --- a/src/preload/api/gitlab/gitlab.ts
 +++ b/src/preload/api/gitlab/gitlab.ts
-@@ -184,6 +184,7 @@ export const glApi = {
+@@ -187,6 +187,7 @@ export const glApi = {
        path: string
        iid: number
        type: 'issue' | 'mr'
@@ -414,10 +414,10 @@ index 96f061c31516af5b3793c61c893497083b6f43b8..ac70e9f58fe7d6b3bb89f6791acfc9bc
    ) => ipcRenderer.invoke('gitlab:workItemByPath', args)
  }
 diff --git a/src/preload/api/window-ui/ui-bridge-state-and-menu-commands.ts b/src/preload/api/window-ui/ui-bridge-state-and-menu-commands.ts
-index 6dd9a3a1a10520ebe0fd7efffad616fee459bf2b..2633211239950a5a34b9d4e26ed69a181ca14273 100644
+index e9a2c6d090009a2635041e8a528d18f628813c26..c2848adad0c75ff425c7a80e988a2f0491cf4bab 100644
 --- a/src/preload/api/window-ui/ui-bridge-state-and-menu-commands.ts
 +++ b/src/preload/api/window-ui/ui-bridge-state-and-menu-commands.ts
-@@ -68,6 +68,8 @@ export const uiStateAndMenuCommandsApi = {
+@@ -73,6 +73,8 @@ export const uiStateAndMenuCommandsApi = {
    },
    consumePendingBotLink: (): Promise<BotDeepLinkOutcome | null> =>
      ipcRenderer.invoke('ui:consumePendingBotLink'),
@@ -702,10 +702,10 @@ index c21e0cee469747649ac3ee086cb160e9c946a3a6..a0f3218dc99bf504a46d981b0c97efab
    // Declared first: layout effects run in order, and the scroll below reads this padding.
    const headerRef = useScrollPaddingBelow(scrollRef, view.item)
 diff --git a/src/renderer/src/components/bots/items/links/BotItemLinkChips.tsx b/src/renderer/src/components/bots/items/links/BotItemLinkChips.tsx
-index 66a4c67aa40a56717635a97cd356591ad85e23b7..89cfd77c9cf98d00977e302d1b2bbb676c6921bf 100644
+index e71a60d2a75d32eb973af80af12a68a16529bed1..61587f93259d5da8ef56f205ea9c3616dfeec5bb 100644
 --- a/src/renderer/src/components/bots/items/links/BotItemLinkChips.tsx
 +++ b/src/renderer/src/components/bots/items/links/BotItemLinkChips.tsx
-@@ -19,6 +19,7 @@ import {
+@@ -20,6 +20,7 @@ import {
    botItemWorkerRow,
    type BotItemLinkRow
  } from '../../../../../../shared/bots/items/bot-item-link-rows'
@@ -713,7 +713,7 @@ index 66a4c67aa40a56717635a97cd356591ad85e23b7..89cfd77c9cf98d00977e302d1b2bbb67
  import { botItemLinkChipOrder } from '../../../../../../shared/bots/items/bot-item-link-order'
  import { BotAppBrandLogo } from '../../apps/BotAppBrandLogo'
  import {
-@@ -32,6 +33,7 @@ import { useBotItemFileContext } from './bot-item-link-context'
+@@ -33,6 +34,7 @@ import { useBotItemFileContext } from './bot-item-link-context'
  import { useBotItemLinkOpened } from './bot-item-link-opened'
  import { BotItemChipButton as ChipButton } from './BotItemChipButton'
  import { BotItemGitHubChip as GitHubChip } from './BotItemGitHubChip'
@@ -721,7 +721,7 @@ index 66a4c67aa40a56717635a97cd356591ad85e23b7..89cfd77c9cf98d00977e302d1b2bbb67
  import { BotItemLinkRowList, useLinearTitle, useOpenBotItemFile, useOpenWeb } from './BotItemLinks'
  import { useBotItemPrWorkspacesVisible } from './use-bot-item-live-pr'
  import { ItemAutomationChip } from './ItemAutomationChip'
-@@ -262,7 +264,11 @@ function Chip({
+@@ -264,7 +266,11 @@ function Chip({
          />
        )
      case 'web':
@@ -1460,10 +1460,10 @@ index 2b4bff052b84e42f3ec0d76d16a692064c6eee78..0396edb855f08e822f715e688291ee2f
  /** Repo ids repeat across hosts, and each host answers with its own GitHub account. */
  export function githubLinkPreviewKey(repo: Repo, link: GitHubIssueOrPRLink): string {
 diff --git a/src/renderer/src/components/native-chat/links/previews/native-chat-github-repo.ts b/src/renderer/src/components/native-chat/links/previews/native-chat-github-repo.ts
-index 454743b0b84e64014a71e9665bbfea506e1ad743..01b7b3dd56656e7b4af1e5ef63d62f3127a167c4 100644
+index 7d151efec9c05b2aa597cc19aef42b70f2511edb..d37ae683a97b2b791defa9880ed033850f950d41 100644
 --- a/src/renderer/src/components/native-chat/links/previews/native-chat-github-repo.ts
 +++ b/src/renderer/src/components/native-chat/links/previews/native-chat-github-repo.ts
-@@ -21,6 +21,8 @@ import {
+@@ -22,6 +22,8 @@ import {
  } from '../../../../../../shared/execution-host/host-authority'
  import { githubPreviewRepoAuthorityKey } from './native-chat-github-route-repo'
  import type { Repo } from '../../../../../../shared/repository/repo-types'
@@ -1472,7 +1472,7 @@ index 454743b0b84e64014a71e9665bbfea506e1ad743..01b7b3dd56656e7b4af1e5ef63d62f31
  import {
    isUnresolvedOwnerHostId,
    type ExecutionHostId
-@@ -151,17 +153,34 @@ export function createNativeChatRepoSelector(
+@@ -152,17 +154,34 @@ export function createNativeChatRepoSelector(
    }
  }
  
@@ -2892,10 +2892,10 @@ index 0000000000000000000000000000000000000000..545067cdd9309fafc0d3210341baa2ca
 +}
 diff --git a/src/renderer/src/components/native-chat/links/references/native-chat-chat-message-open.ts b/src/renderer/src/components/native-chat/links/references/native-chat-chat-message-open.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..4114073f1d5bc72bdb5cb47f1e4fcd8f783e7b08
+index 0000000000000000000000000000000000000000..9d896953c5a7ee51666fb49465631bbb363fffb1
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/links/references/native-chat-chat-message-open.ts
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,69 @@
 +import { toast } from 'sonner'
 +import { translate } from '@/i18n/i18n'
 +import { resolveAgentMessageSenderTarget } from '@/lib/agent-session/senders/native-chat-agent-message-sender-target'
@@ -2938,7 +2938,12 @@ index 0000000000000000000000000000000000000000..4114073f1d5bc72bdb5cb47f1e4fcd8f
 +      requestId: 'chat-link',
 +      workspaceId: located.worktreeId,
 +      sessionId: located.sessionId,
-+      messageId
++      messageId,
++      // The person's own click, so a WSL host's chat may open.
++      wslHosts:
++        target?.kind === 'environment'
++          ? [{ environmentId: target.environmentId, running: true }]
++          : null
 +    })
 +    if (reply.ok && 'message' in reply && reply.message === 'not_found') {
 +      sayMessageGone()
@@ -3158,7 +3163,7 @@ index 0000000000000000000000000000000000000000..dc28e1d05d78175e02fe77243655e4e5
 +  }
 +}
 diff --git a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
-index 91b5517bb3e95c751ddd9a7daab86cbf78993390..992d770552408abe599b2fc7ee03d4a81739504e 100644
+index 43111c9bb45edf01aaede30da6f253813bd4866b..c003d0195a1057e01d49657ad727728e93bacc51 100644
 --- a/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
 +++ b/src/renderer/src/components/native-chat/markdown/NativeChatMarkdown.tsx
 @@ -3,9 +3,7 @@ import {
@@ -3171,7 +3176,7 @@ index 91b5517bb3e95c751ddd9a7daab86cbf78993390..992d770552408abe599b2fc7ee03d4a8
    type ComponentProps,
    type ReactNode
  } from 'react'
-@@ -46,7 +44,10 @@ import {
+@@ -47,7 +45,10 @@ import {
  import { isBoldOnlyParagraph } from './native-chat-bold-paragraph'
  import { useNativeChatInsightQuotes, withInsightCallouts } from './native-chat-insight-callout'
  import { remarkNativeChatListItemNumbers } from './native-chat-markdown-list-item-numbers'
@@ -3183,8 +3188,8 @@ index 91b5517bb3e95c751ddd9a7daab86cbf78993390..992d770552408abe599b2fc7ee03d4a8
  import { NativeChatLinkPeek } from '../links/previews/NativeChatLinkPeek'
  import {
    createNativeChatMentionExtension,
-@@ -61,20 +62,6 @@ import { useNativeChatLinkClick } from '../links/actions/native-chat-link-click-
- import { renderNativeChatFindDrawnSource } from '../viewport/find/NativeChatFindDrawnSource'
+@@ -63,20 +64,6 @@ import { renderNativeChatFindDrawnSource } from '../viewport/find/NativeChatFind
+ import { withImageTags } from './native-chat-image-tags'
  import './native-chat-markdown.css'
  
 -/** Existing words stay opaque when a reply first starts growing. */
@@ -3204,7 +3209,7 @@ index 91b5517bb3e95c751ddd9a7daab86cbf78993390..992d770552408abe599b2fc7ee03d4a8
  type NativeChatMarkdownProps = Omit<
    ComponentProps<typeof CommentMarkdown>,
    | 'fileLinkExists'
-@@ -123,7 +110,7 @@ function withFileDestinations(
+@@ -126,7 +113,7 @@ function withFileDestinations(
        )
      : null
    // Mentions draw their spans over a visual's, as the merge below already lets them.
@@ -3213,16 +3218,16 @@ index 91b5517bb3e95c751ddd9a7daab86cbf78993390..992d770552408abe599b2fc7ee03d4a8
      mentions?.components.span ?? visualExtension?.components.span
    )
    return {
-@@ -132,7 +119,7 @@ function withFileDestinations(
+@@ -135,7 +122,7 @@ function withFileDestinations(
        remarkCodexFileCitations,
        remarkNativeChatFileDestinations,
        ...(mentions?.remarkPlugins ?? []),
 -      ...items.remarkPlugins
 +      ...orcaLinks.remarkPlugins
      ],
+     rehypePlugins: [...(visualExtension?.rehypePlugins ?? []), rehypeChatEmojiShortcodes],
      extraFlowSyntaxMarkers: visualExtension?.remarkPlugins.length
-       ? visualExtension.extraFlowSyntaxMarkers
-@@ -145,10 +132,14 @@ function withFileDestinations(
+@@ -149,10 +136,14 @@ function withFileDestinations(
          'dataNativeChatFileText',
          ...(visualExtension?.sanitizeAttributes.span ?? []),
          ...(mentions?.sanitizeAttributes.span ?? []),
@@ -3239,7 +3244,7 @@ index 91b5517bb3e95c751ddd9a7daab86cbf78993390..992d770552408abe599b2fc7ee03d4a8
    }
  }
  
-@@ -290,7 +281,8 @@ function createNativeChatImageExtension(
+@@ -294,7 +285,8 @@ function createNativeChatImageExtension(
            <NativeChatMarkdownImageFallback src={src} alt={alt} Anchor={Anchor} />
          ),
        a: (props) => {
@@ -3249,16 +3254,16 @@ index 91b5517bb3e95c751ddd9a7daab86cbf78993390..992d770552408abe599b2fc7ee03d4a8
            const anchor =
              typeof Anchor === 'function' ? (
                <Anchor {...props}>{children}</Anchor>
-@@ -360,7 +352,7 @@ export function NativeChatMarkdown({
+@@ -365,7 +357,7 @@ export function NativeChatMarkdown({
    // A Slack message's drawn form has its tokens drawn already.
    const chatSlackPeople = useContext(NativeChatSlackPeopleContext)
    const slackPeople = slackMentions ? null : chatSlackPeople
--  const extension = useMemo(
-+  const baseExtension = useMemo(
-     () =>
-       createNativeChatImageExtension(
-         visualExtension,
-@@ -403,6 +395,7 @@ export function NativeChatMarkdown({
+-  const extension = useMemo(() => {
++  const baseExtension = useMemo(() => {
+     const base = createNativeChatImageExtension(
+       visualExtension,
+       onLinkClick,
+@@ -408,6 +400,7 @@ export function NativeChatMarkdown({
      () => ({ rowKey, growing: contentGrowing }),
      [rowKey, contentGrowing]
    )
@@ -4184,10 +4189,10 @@ index 0000000000000000000000000000000000000000..3b54f66e3f47556b2b963fdb4a212a12
 +  return parts
 +}
 diff --git a/src/shared/rpc-contract/source-control/gitlab-params.ts b/src/shared/rpc-contract/source-control/gitlab-params.ts
-index a16ea43ae8cc80a06058814e91bfa17c3b71867f..c8bf5eaef291208467f1a65bbd7e36dac7702f52 100644
+index 9a5d3e764d758f371c632c4cbe5dc627d7d96543..8183e1451309ae1ae3f7ef3a744a10bc7172ff89 100644
 --- a/src/shared/rpc-contract/source-control/gitlab-params.ts
 +++ b/src/shared/rpc-contract/source-control/gitlab-params.ts
-@@ -220,6 +220,8 @@ export const WorkItemByPath = lazyZodSchema(() =>
+@@ -225,6 +225,8 @@ export const WorkItemByPath = lazyZodSchema(() =>
      host: requiredString('Missing GitLab host'),
      path: requiredString('Missing GitLab project path'),
      iid: z.number().int().positive(),

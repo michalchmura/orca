@@ -1,4 +1,4 @@
-From ea39c6f7c02c3a101539ca1b1fb2ed4cf5d03af2 Mon Sep 17 00:00:00 2001
+From 3e2eee1386030b00126095bba48f0ad27c1d9664 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 09:56:04 +0000
 Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
@@ -39,9 +39,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/panels/plugin-panel-bridge.ts     |  24 +-
  .../plugins/panels/plugin-panel-controller.ts |  27 +-
  .../runtime/plugin-service-host-call.ts       |   3 +-
- .../callers/declared-rpc-callers.generated.ts |   3 +
+ .../callers/declared-rpc-callers.generated.ts |   4 +
  .../rpc/dispatch/rpc-params-type-parity.ts    |   9 +-
- .../rpc/methods/lazy-rpc-method-groups.ts     |   5 +
+ .../rpc/methods/lazy-rpc-method-groups.ts     |   4 +
  .../plugin-paired-frame-methods.test.ts       | 222 +++++++++++++
  .../plugins/plugin-paired-frame-methods.ts    | 209 ++++++++++++
  src/preload/api/plugins/plugin-host-api.ts    |   3 +
@@ -49,13 +49,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../editor/panel/EditorEditFileSurface.tsx    |   1 +
  .../PluginCustomEditorFrame.tsx               |  18 +-
  .../frames/PluginPairedFrameNotice.tsx        |  67 ++++
- .../plugins/frames/use-paired-frame.ts        | 118 +++++++
+ .../plugins/frames/use-paired-frame.ts        | 120 +++++++
  .../plugins/frames/use-plugin-frame-entry.ts  |  74 ++++-
  .../plugin-panels/PluginPanel.tsx             |  32 +-
  .../plugins/frames/plugin-frame-bridge.ts     |   3 +
  .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
  .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
- 31 files changed, 1707 insertions(+), 52 deletions(-)
+ 31 files changed, 1709 insertions(+), 52 deletions(-)
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
@@ -1211,7 +1211,7 @@ index 3bc18035cac20dae2cdef00efe686435abf24a37..b64f9d0f856250171c0338b76dd6d830
  
  function findFrameContribution(
 diff --git a/src/main/plugins/runtime/plugin-service-host-call.ts b/src/main/plugins/runtime/plugin-service-host-call.ts
-index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58b7642f21 100644
+index 46b00fbfe3808b618d6626578a7a290b262074eb..4dcc19ce118cc8ff768a624a8273e64e00ea9a77 100644
 --- a/src/main/plugins/runtime/plugin-service-host-call.ts
 +++ b/src/main/plugins/runtime/plugin-service-host-call.ts
 @@ -17,6 +17,7 @@ import {
@@ -1222,7 +1222,7 @@ index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58
  import type { PluginPanelBridge } from '../panels/plugin-panel-bridge'
  import { pluginStatusBarRevision } from '../status-bar/plugin-status-bar-state'
  import type {
-@@ -126,7 +127,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
+@@ -127,7 +128,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
      services:
        input.runtimeDelegate && hostCallRuntime
          ? hostCallRuntime.bindPluginHostServices({
@@ -1232,10 +1232,10 @@ index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58
              desktop: input.desktop,
              panels: input.panels,
 diff --git a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-index 34634d8f37aac67cf637662d793d41f256a565ec..95a1d12e5de119a21adf9bd1bf182a52d82a742a 100644
+index 6057668cc25dba798f8cc695a91b64ed5701324d..5d527880e792ac0daaca457db3b1586ecd01d42a 100644
 --- a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
 +++ b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-@@ -1222,6 +1222,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
+@@ -1274,6 +1274,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
    'plugins.invokeCommand': CALLERS_0,
    'plugins.list': CALLERS_0,
    'plugins.open': CALLERS_0,
@@ -1245,6 +1245,14 @@ index 34634d8f37aac67cf637662d793d41f256a565ec..95a1d12e5de119a21adf9bd1bf182a52
    'plugins.panelAction': CALLERS_0,
    'plugins.readPanelEntry': CALLERS_0,
    'plugins.refresh': CALLERS_0,
+@@ -1623,6 +1626,7 @@ export const STREAMING_RPC_METHODS: readonly string[] = [
+   'orcaAccount.subscribe',
+   'orchestration.workerApprovalsSubscribe',
+   'orchestration.workerDockSubscribe',
++  'plugins.pairedFrame.open',
+   'runtime.clientEvents.subscribe',
+   'session.tabs.subscribe',
+   'session.tabs.subscribeAll',
 diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
 index cc828f9f274c93c54668db3f3c8cd496d39f21d9..b23081e8386e96bf1141f78f722c0f81cef7e596 100644
 --- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
@@ -1266,17 +1274,16 @@ index cc828f9f274c93c54668db3f3c8cd496d39f21d9..b23081e8386e96bf1141f78f722c0f81
  type IsAny<T> = 0 extends 1 & T ? true : false
  
 diff --git a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-index 0faa3bf7315192345d63b72eb9714da181b29c1b..2342f071418373bc15d96e2fc4d1be23d17bedc8 100644
+index 132bc3b8836c29642f780ab5e21c20a03bd84543..1510e4c6bf1b29c089cfda10d67bb07edd91b35e 100644
 --- a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
 +++ b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-@@ -18,6 +18,11 @@ const SERVICE_GROUPS = [
+@@ -18,6 +18,10 @@ const SERVICE_GROUPS = [
    group([], async () => (await import('./plugins/plugin-list-rpc')).PLUGIN_LIST_METHODS, {
      exactNames: ['plugins.list']
    }),
 +  group(
 +    ['plugins.pairedFrame.'],
-+    async () => (await import('./plugins/plugin-paired-frame-methods')).PLUGIN_PAIRED_FRAME_METHODS,
-+    { streamingNames: ['plugins.pairedFrame.open'] }
++    async () => (await import('./plugins/plugin-paired-frame-methods')).PLUGIN_PAIRED_FRAME_METHODS
 +  ),
    group(['plugins.'], async () => {
      const [a, b, c, d, e] = await Promise.all([
@@ -1775,10 +1782,10 @@ index 0613a690e51c28a21b084c2ef44f1dd5ba0822a8..ec3be7d56106d737ede56d74baab442f
    readNewFileTemplate: (args: { pluginKey: string; newFileId: string }): Promise<string | null> =>
      ipcRenderer.invoke('plugins:readNewFileTemplate', args),
 diff --git a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-index d092ad5688104210c12e59c137ebea055ee177e7..2cfa64c109a204c5b872f246e5cc58ab9656b2f9 100644
+index 266a5782801d0daea0c0846f1c2892a0187231ae..cbc7f583418bafd1bba8b7c8ed11698a316d9edc 100644
 --- a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
 +++ b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-@@ -318,6 +318,7 @@ export function EditorEditFileSurface({
+@@ -330,6 +330,7 @@ export function EditorEditFileSurface({
        fileId={activeFile.id}
        viewStateKey={`${editorViewStateKey}:plugin-editor:${customEditor.key}`}
        viewStateOwner={viewStateOwner}
@@ -1927,10 +1934,10 @@ index 0000000000000000000000000000000000000000..933404804ab7a720c0d8a2ebcffe7f79
 +}
 diff --git a/src/renderer/src/components/plugins/frames/use-paired-frame.ts b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..148f6b6c2a0b39b17f5792289b91b7880972125c
+index 0000000000000000000000000000000000000000..9c9ed61390c3aa6d7f7eabd57f589137b5240a04
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,120 @@
 +import { useEffect } from 'react'
 +import type { z } from 'zod'
 +import { parseExecutionHostId } from '../../../../../shared/execution-host/execution-host'
@@ -1995,7 +2002,9 @@ index 0000000000000000000000000000000000000000..148f6b6c2a0b39b17f5792289b91b788
 +      kind: 'open-file',
 +      requestId: 'paired-frame',
 +      worktreeId,
-+      relativePath
++      relativePath,
++      // The person is looking at this server's workspace, so its host runs.
++      wslHosts: [{ environmentId, running: true }]
 +    })
 +  }
 +}

@@ -1,4 +1,4 @@
-From ab50d486c4044edd18e653da7d028e090e7abb98 Mon Sep 17 00:00:00 2001
+From 1aa53b025dd8391507bc29445abb5fdedf63b4c7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -29,7 +29,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/preload/api/preferences/settings-api.ts   |   2 +
  .../src/app-shell/AppBackgroundServices.tsx   |  10 +
  .../app-commands/app-command-handlers.ts      |   4 +-
- .../titlebar-worktree-history-controls.ts     |  10 +-
+ .../titlebar-worktree-history-controls.ts     |   8 +-
  .../routed-group-room-open.ts                 |  24 +-
  .../bots/items/use-bot-item-walk.ts           |  52 +++-
  .../shortcuts/keybinding-title-copy.ts        |   2 +
@@ -60,7 +60,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 42 files changed, 1631 insertions(+), 182 deletions(-)
+ 42 files changed, 1631 insertions(+), 180 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -166,10 +166,10 @@ index 0000000000000000000000000000000000000000..7cc984477367921fb4066fc90b59a070
 +  })
 +}
 diff --git a/src/main/startup/main-window/main-window-actions.ts b/src/main/startup/main-window/main-window-actions.ts
-index 436ad462b6cf96673bd0ed0b765a4258bc00d700..54a8035150ee9d573347e0ad117df30032ca3869 100644
+index 7a8c438a1bd1d3e4ec88038d4da886335fb28e14..2984fdac28a9b843c5699cd949e6f9bcca0a2335 100644
 --- a/src/main/startup/main-window/main-window-actions.ts
 +++ b/src/main/startup/main-window/main-window-actions.ts
-@@ -53,17 +53,20 @@ export function setMainWindowOpener(
+@@ -55,17 +55,20 @@ export function setMainWindowOpener(
  }
  
  // Not isQuittingForUpdate: preflight and deferred staging can abort or stall with the app still in use.
@@ -194,7 +194,7 @@ index 436ad462b6cf96673bd0ed0b765a4258bc00d700..54a8035150ee9d573347e0ad117df300
      // Repair rewrites renderer DACLs; second-click activation during a blank launch must wait for the gated opener.
      // A window opened after committed quit teardown binds to dying services and hangs the exit (#37625).
 diff --git a/src/main/startup/main-window/main-window-controller.ts b/src/main/startup/main-window/main-window-controller.ts
-index c478057e57ac2442cbab5e3e0b6993efa7850323..0c03c92d71710e8e9084b5bafc84f20f314a0d94 100644
+index 441205cc78e4c32ac73c0690609fa4ad296052fc..4f0a46cee6e2196ada7aeaa4b8d6cc768ad3df4a 100644
 --- a/src/main/startup/main-window/main-window-controller.ts
 +++ b/src/main/startup/main-window/main-window-controller.ts
 @@ -23,6 +23,7 @@ import {
@@ -205,7 +205,7 @@ index c478057e57ac2442cbab5e3e0b6993efa7850323..0c03c92d71710e8e9084b5bafc84f20f
  import { showRendererRecoveryPrompt } from './main-window-renderer-recovery-prompt'
  import { installMainWindowAgentStatusListeners } from './main-window-agent-status'
  import { mainProcessState as state } from '../main-process-state'
-@@ -207,6 +208,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
+@@ -216,6 +217,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
    if (!state.hasOpenedMainWindow && !state.isServeMode && !isWindowlessLaunch()) {
      watchMainWindowLaunch(window, { isQuitting: () => state.isQuitting })
    }
@@ -470,10 +470,10 @@ index febe0fd03fc3897c4e96be1807dfec20d13fea98..daa4e48cbaccb222d159b9643975110d
    onChanged: (callback: (snapshot: KeybindingFileSnapshot) => void): (() => void) => {
      const listener = (_event: Electron.IpcRendererEvent, snapshot: KeybindingFileSnapshot): void =>
 diff --git a/src/preload/api/preferences/settings-api.ts b/src/preload/api/preferences/settings-api.ts
-index 661be1faa1424d0b09d566dab32388381f972f4f..3f2c6866e93182027b869406c34b9f5d6308e9aa 100644
+index 17e4eade4a5820ccf623b81e67160f14d79b2cac..95a696782fdabdcced585a0a8bf172d5ccfc8827 100644
 --- a/src/preload/api/preferences/settings-api.ts
 +++ b/src/preload/api/preferences/settings-api.ts
-@@ -48,6 +48,8 @@ export type SettingsApi = {
+@@ -50,6 +50,8 @@ export type SettingsApi = {
  }
  
  export type KeybindingsApi = {
@@ -533,23 +533,21 @@ index c229d4d9308647550541570f048e46b7ebe6c3f3..ff90ddb1f4c0f70cb1d34bcdf4ccfa68
            return false
          }
 diff --git a/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts b/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
-index 7fe26509fc17baa0113ca69d7cb81bb3cd133ff9..c98a55ae10b533146c3d306a3fdcbeef828a3e03 100644
+index a53ac32661e5d43fa37a0b0e7fe88297f3fdf920..0801ea8a482506c7e7b8e1411680f88593f89079 100644
 --- a/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
 +++ b/src/renderer/src/app-shell/chrome/titlebar-worktree-history-controls.ts
-@@ -10,11 +10,7 @@ export function shouldShowWorktreeHistoryControls(activeView: UISlice['activeVie
+@@ -10,9 +10,7 @@ export function shouldShowWorktreeHistoryControls(activeView: UISlice['activeVie
    )
  }
  
--/** Back/forward act on the view behind; not while Bot templates is open over it. */
+-/** Back/forward act on the view behind; not while a modal is open over it. */
 -export function canNavigateWorktreeHistory(
 -  state: Pick<UISlice, 'activeView' | 'activeModal'>
 -): boolean {
--  return (
--    state.activeModal !== 'bot-templates' && shouldShowWorktreeHistoryControls(state.activeView)
--  )
-+/** Back/forward work on every page, also those without the arrows; not while Bot templates is open over one. */
+-  return state.activeModal === 'none' && shouldShowWorktreeHistoryControls(state.activeView)
++/** Back/forward work on every page, also those without the arrows; not while a modal is open over one. */
 +export function canNavigateWorktreeHistory(state: Pick<UISlice, 'activeModal'>): boolean {
-+  return state.activeModal !== 'bot-templates'
++  return state.activeModal === 'none'
  }
 diff --git a/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts b/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
 index f2e997fdac93e3ac50140ce78617e8f6a3b24b2b..5fc482594fa1b0f480fc5d2531febfed21d5372f 100644
@@ -710,7 +708,7 @@ index 62523c9607648d9e36c06fcf59743fd0ac62f91e..13379134b3d477e602b6b4e028eea1d5
    'worktree.history.forward': () =>
      translate('keybindings.title.57c4fb0edd', 'Worktree history forward'),
 diff --git a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
-index bdef1a2dda224864c48db5cc85295e64523d0704..b64aca86300f12c036b5cac09f74f45ce4a139ec 100644
+index c388d09ee7c3c0c25a638092c9a55d61dad8bc4f..7a4d10b1193cc348d936763e4af5d4e0a9d57210 100644
 --- a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
 +++ b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
 @@ -43,6 +43,8 @@ export function buildShortcutDefinitionCatalog(
@@ -732,7 +730,7 @@ index bdef1a2dda224864c48db5cc85295e64523d0704..b64aca86300f12c036b5cac09f74f45c
    ]
    // Rows, conflicts and the live map agree: an inactive action is neither listed nor checked.
    const groups = groupDefinitions(pluginDefinitions, inactiveActionIds)
-@@ -116,6 +119,16 @@ export function buildShortcutDefinitionCatalog(
+@@ -117,6 +120,16 @@ export function buildShortcutDefinitionCatalog(
        options.missionControlConflictMessage
      ])
    }
@@ -750,7 +748,7 @@ index bdef1a2dda224864c48db5cc85295e64523d0704..b64aca86300f12c036b5cac09f74f45c
      groups,
      definitions,
 diff --git a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
-index b28cd51ac0eca675b307f787070e3893dd16d0b4..141526377c770c53ee43c4624118774ca4ed6c49 100644
+index 8efed25a234c9c9e52f65fe64cdc70093ffd2711..d1ce044dede63aaf3897eecd116c8c5ce8c8658b 100644
 --- a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
 +++ b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
 @@ -30,6 +30,7 @@ import { useTranslate } from '@/i18n/use-translate'
@@ -2609,7 +2607,7 @@ index 0000000000000000000000000000000000000000..4678a6e21fdaae203b2504bff99777f8
 +  })
 +})
 diff --git a/src/shared/keybindings/types.ts b/src/shared/keybindings/types.ts
-index 8a9b22a0655aec756612999a9436fee68fa834d6..a0ae1dba8185219d6199cd539d559dfcfc89bf6c 100644
+index 11dd714366656520081d55ed5977226e4239897e..c222ae6975ab02179f04b9692735b84b315a5da7 100644
 --- a/src/shared/keybindings/types.ts
 +++ b/src/shared/keybindings/types.ts
 @@ -34,6 +34,7 @@ export type KeybindingActionId =

@@ -1,4 +1,4 @@
-From 3ab0f067a36d1c25e257c1447c46182eead91d42 Mon Sep 17 00:00:00 2001
+From 30b375dcee2673a05ca6fff2427bc60af2071c71 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 20:53:31 +0000
 Subject: [PATCH] fix(plugins): let a replaced worker finish its accepted
@@ -18,15 +18,16 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../plugin-worker-host-call-grant.test.ts     |  35 ++++
  .../plugin-host-process-types.ts              |   2 +
  .../plugin-host-process.test.ts               |  43 +++++
- .../parent-process/plugin-host-process.ts     |  46 ++---
+ .../parent-process/plugin-host-process.ts     |  47 ++---
  .../parent-process/plugin-worker-in-flight.ts |  56 ++++++
  .../parent-process/plugin-worker-requests.ts  |   2 +
  .../workers/plugin-worker-controller.test.ts  | 175 ++++++++++++++++++
  .../workers/plugin-worker-controller.ts       |  45 +++--
- .../plugins/workers/plugin-worker-manager.ts  |  55 +++---
- .../plugin-worker-drains.ts                   |  39 ++++
+ .../workers/plugin-worker-manager.test.ts     |   1 +
+ .../plugins/workers/plugin-worker-manager.ts  |  56 +++---
+ .../plugin-worker-drains.ts                   |  51 +++++
  .../plugin-worker-manager-options.ts          |  18 ++
- 14 files changed, 457 insertions(+), 78 deletions(-)
+ 15 files changed, 471 insertions(+), 79 deletions(-)
  create mode 100644 src/main/plugins/runtime/plugin-worker-host-call-grant.test.ts
  create mode 100644 src/main/plugins/workers/parent-process/plugin-worker-in-flight.ts
  create mode 100644 src/main/plugins/workers/plugin-worker-controller.test.ts
@@ -46,10 +47,10 @@ index 5b8d169aaf4086acfcee4c2a4885a6ab9f5ec139..c3a7bd18879799805a89c2ea68825310
      kill: () => undefined,
      onExit: (exit) => void exits.push(exit)
 diff --git a/src/main/plugins/plugin-service.ts b/src/main/plugins/plugin-service.ts
-index 0f450196854661c7303794fb9519040c75019bff..59d4927a3bb7b155b8d2d50ded5ca9c67258be93 100644
+index 5964753cfb4564588dab52ca2e31ceae57d82f25..7229eab430974fc8ac83d03206327cf6ef7d246d 100644
 --- a/src/main/plugins/plugin-service.ts
 +++ b/src/main/plugins/plugin-service.ts
-@@ -121,8 +121,8 @@ export class PluginService {
+@@ -125,8 +125,8 @@ export class PluginService {
        capabilities: (pluginKey) => this.getGrantedCapabilities(pluginKey),
        isCurrentApproved: (spec) => isApprovedWorkerSpec(spec, resolveApproved(spec.pluginKey)),
        isApprovalKept: (spec) => isApprovedWorkerSpec(spec, resolveApproved(spec.pluginKey, true)),
@@ -61,7 +62,7 @@ index 0f450196854661c7303794fb9519040c75019bff..59d4927a3bb7b155b8d2d50ded5ca9c6
        log: (pluginKey) => this.installed.logs.capture(pluginKey),
        onStateChanged: () => this.notifyChanged(false)
 diff --git a/src/main/plugins/runtime/plugin-service-host-call.ts b/src/main/plugins/runtime/plugin-service-host-call.ts
-index 9a360d686e309f0650f16139bf195e10d2096beb..efa1edf275fbc28afdc0002f2aba62e9cab735f8 100644
+index 297711c7eb7ab3c7f6116d998f0702b874ebd3e7..6164c95b8823c99e7cc7cf2ab916e7122a2b2d01 100644
 --- a/src/main/plugins/runtime/plugin-service-host-call.ts
 +++ b/src/main/plugins/runtime/plugin-service-host-call.ts
 @@ -1,4 +1,7 @@
@@ -73,7 +74,7 @@ index 9a360d686e309f0650f16139bf195e10d2096beb..efa1edf275fbc28afdc0002f2aba62e9
  import type { ValidDiscoveredPlugin } from '../discovery/plugin-discovery'
  import type { PluginAuditLog } from '../logging/plugin-audit-log'
  import type {
-@@ -71,6 +74,8 @@ export type PluginHostCaller = {
+@@ -72,6 +75,8 @@ export type PluginHostCaller = {
    click?: PluginLinkClick
    /** Aborts when a worker cancels the call or exits. */
    signal?: AbortSignal
@@ -82,7 +83,7 @@ index 9a360d686e309f0650f16139bf195e10d2096beb..efa1edf275fbc28afdc0002f2aba62e9
  }
  
  type FindApprovedPlugin = (
-@@ -121,8 +126,13 @@ export function resolvePluginServiceHostCallPolicy(input: {
+@@ -122,8 +127,13 @@ export function resolvePluginServiceHostCallPolicy(input: {
    log?: (pluginKey: string) => (line: string) => void
  }): PluginHostCallPolicy {
    const plugin = input.findApprovedPlugin(input.pluginKey)
@@ -139,23 +140,23 @@ index 0000000000000000000000000000000000000000..2bbf4d6f6bae28777ae71b7ae855eee5
 +  expect(grants()).toEqual(['storage:own', 'agent:launch'])
 +})
 diff --git a/src/main/plugins/workers/parent-process/plugin-host-process-types.ts b/src/main/plugins/workers/parent-process/plugin-host-process-types.ts
-index c606e6367aba4235a322feaf3c1acc330e16e684..a4679382a2b40c0d0ce19d9738c3d8a6a2193d89 100644
+index 0ff0c0e436b1c04aa950f51198c42de7f94dcf40..c3e44ce235467c615863276cb877d914294f7713 100644
 --- a/src/main/plugins/workers/parent-process/plugin-host-process-types.ts
 +++ b/src/main/plugins/workers/parent-process/plugin-host-process-types.ts
-@@ -45,6 +45,8 @@ export type PluginWorkerHandle = {
+@@ -54,6 +54,8 @@ export type PluginWorkerHandle = {
    /** Last completed work timestamp, in milliseconds, for idle reaping. */
    lastActivityAt(): number
    inFlightCount(): number
 +  /** Resolves once nothing is in flight: all answered, cancelled, timed out, or the worker exited. */
 +  whenIdle(): Promise<void>
-   dispose(): Promise<void>
-   kill(): void
-   onExit(callback: (code: number | null) => void): void
+   /** Asks the worker to close, then ends it; `closeWithinMs` can only shorten its
+    *  usual time, also for a close already under way. */
+   dispose(closeWithinMs?: number): Promise<void>
 diff --git a/src/main/plugins/workers/parent-process/plugin-host-process.test.ts b/src/main/plugins/workers/parent-process/plugin-host-process.test.ts
-index 8da0da8cc06b972eeb748d1438fda946757de74f..dd7877e141b61b96b001f00a6bac9c569734cff5 100644
+index 1b8648d9db7f912be32109478c941ed94e2ea112..f8aeb62aebf2712c237b002e945c4fdfb87ec187 100644
 --- a/src/main/plugins/workers/parent-process/plugin-host-process.test.ts
 +++ b/src/main/plugins/workers/parent-process/plugin-host-process.test.ts
-@@ -104,3 +104,46 @@ describe('startPluginWorker event delivery', () => {
+@@ -215,3 +215,46 @@ describe('startPluginWorker event delivery', () => {
      expect(lines).toContain('[plugin:test.plugin] exceeded the pending event limit')
    })
  })
@@ -203,10 +204,10 @@ index 8da0da8cc06b972eeb748d1438fda946757de74f..dd7877e141b61b96b001f00a6bac9c56
 +  })
 +})
 diff --git a/src/main/plugins/workers/parent-process/plugin-host-process.ts b/src/main/plugins/workers/parent-process/plugin-host-process.ts
-index ef9370cf8f1b6d6e999a14ffcbfa03577a976f19..a37f8195c1ca27b70d4f10facdd5b5be756ca6f5 100644
+index b5155392a50a34bb68d8531d064a615e855b64ce..34f8a6a51e443895797ba80210556a3eff019be0 100644
 --- a/src/main/plugins/workers/parent-process/plugin-host-process.ts
 +++ b/src/main/plugins/workers/parent-process/plugin-host-process.ts
-@@ -13,20 +13,15 @@ import {
+@@ -15,20 +15,15 @@ import {
    pluginEvent,
    pluginOutcomeResponse,
    pluginRequest,
@@ -227,9 +228,9 @@ index ef9370cf8f1b6d6e999a14ffcbfa03577a976f19..a37f8195c1ca27b70d4f10facdd5b5be
  import { PluginWorkerHostCalls } from './plugin-worker-host-calls'
 +import { PluginWorkerInFlight } from './plugin-worker-in-flight'
  import { createPluginWorkerEventWindow } from './plugin-worker-event-window'
- 
- const PLUGIN_WORKER_EVENT_TIMEOUT_MS = 5 * 60_000
-@@ -67,7 +62,6 @@ export async function startPluginWorker(
+ import { createPluginWorkerChatConnections } from './plugin-worker-chat-connections'
+ import { createPluginWorkerCloseDeadline } from './plugin-worker-close-deadline'
+@@ -87,7 +82,6 @@ export async function startPluginWorker(
    pipePluginWorkerOutput(child.stderr, 'error', log)
    workerEnv.attachPluginWorkerWatchdogPipe(child)
  
@@ -237,9 +238,24 @@ index ef9370cf8f1b6d6e999a14ffcbfa03577a976f19..a37f8195c1ca27b70d4f10facdd5b5be
    const exitCallbacks: ((code: number | null) => void)[] = []
    // One id space for host → worker requests: commands and event deliveries share `res`.
    let nextId = 0
-@@ -94,26 +88,19 @@ export async function startPluginWorker(
+@@ -125,34 +119,27 @@ export async function startPluginWorker(
      }
    })
+ 
++  const inFlight = new PluginWorkerInFlight(events)
+   const requests: PluginWorkerRequestChannel = {
+-    pending: pendingCommands,
++    pending: inFlight.requests,
+     send: sendToChild,
+     nextId: () => nextId++,
+     // A connection holder that Orca ends takes nothing more, long before it has exited.
+     isRunning: () => !exited && !disposed && !treeEnd,
++    onSettled: inFlight.onSettled,
+     tag
+   }
+   const chat = holdsConnection
+     ? createPluginWorkerChatConnections(requests, { kill: killWorker, gone: gone.promise }, log)
+     : null
  
 -  function rejectAllPending(reason: string): void {
 -    for (const [callId, entry] of pendingCommands) {
@@ -249,34 +265,37 @@ index ef9370cf8f1b6d6e999a14ffcbfa03577a976f19..a37f8195c1ca27b70d4f10facdd5b5be
 -    }
 -    events.clear()
 -  }
-+  const inFlight = new PluginWorkerInFlight(events)
- 
+-
    child.on('exit', (code) => {
      exited = true
      exitCode = code
+     if (holdsConnection) {
+       reapPluginWorkerGroup(child)
+     }
 -    rejectAllPending(`${tag} worker exited before responding`)
 +    inFlight.rejectAll(`${tag} worker exited before responding`)
-     for (const callback of exitCallbacks) {
-       callback(code)
-     }
+     chat?.endAll('the plugin stopped')
+     const reportExit = (): void => {
+       exitCallbacks.forEach((callback) => callback(code))
+@@ -167,7 +154,7 @@ export async function startPluginWorker(
    })
    child.on('disconnect', () => {
      // IPC may close while the worker remains alive; kill it to enter normal supervision.
 -    rejectAllPending(`${tag} worker disconnected before responding`)
 +    inFlight.rejectAll(`${tag} worker disconnected before responding`)
      if (!exited) {
-       child.kill('SIGKILL')
+       killWorker()
      }
-@@ -143,7 +130,7 @@ export async function startPluginWorker(
+@@ -197,7 +184,7 @@ export async function startPluginWorker(
        fail(failure)
-       child.kill('SIGKILL')
+       killWorker()
        // fail() stops acting after readiness; reject post-ready in-flight calls here too.
 -      rejectAllPending(failure.message)
 +      inFlight.rejectAll(failure.message)
      })
      child.on('exit', (code) => fail(new Error(`${tag} worker exited before ready (code ${code})`)))
      const inFlightHostCalls = new PluginWorkerHostCalls()
-@@ -157,18 +144,7 @@ export async function startPluginWorker(
+@@ -211,18 +198,7 @@ export async function startPluginWorker(
        switch (message.kind) {
          case 'res': {
            lastActivityAt = Date.now()
@@ -296,38 +315,25 @@ index ef9370cf8f1b6d6e999a14ffcbfa03577a976f19..a37f8195c1ca27b70d4f10facdd5b5be
            return
          }
          case 'req': {
-@@ -207,7 +183,7 @@ export async function startPluginWorker(
+@@ -268,7 +244,7 @@ export async function startPluginWorker(
            log('error', reason)
          }
          fail(new Error(reason))
 -        rejectAllPending(reason)
 +        inFlight.rejectAll(reason)
-         child.kill('SIGKILL')
+         killWorker()
        }
      })
-@@ -226,10 +202,11 @@ export async function startPluginWorker(
-   })
- 
-   const requests: PluginWorkerRequestChannel = {
--    pending: pendingCommands,
-+    pending: inFlight.requests,
-     send: sendToChild,
-     nextId: () => nextId++,
-     isRunning: () => !exited && !disposed,
-+    onSettled: inFlight.onSettled,
-     tag
-   }
- 
-@@ -276,7 +253,8 @@ export async function startPluginWorker(
+@@ -343,7 +319,8 @@ export async function startPluginWorker(
        events.deliver(event, payload)
      },
      lastActivityAt: () => lastActivityAt,
 -    inFlightCount: () => pendingCommands.size + events.inFlightCount(),
 +    inFlightCount: inFlight.count,
 +    whenIdle: inFlight.whenIdle,
-     async dispose() {
-       if (disposed) {
-         return
+     dispose(closeWithinMs = shutdownGraceMs) {
+       disposed = true
+       events.clear()
 diff --git a/src/main/plugins/workers/parent-process/plugin-worker-in-flight.ts b/src/main/plugins/workers/parent-process/plugin-worker-in-flight.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..953dda48abb21146345c26fd2f572b108efbcfe6
@@ -592,7 +598,7 @@ index 0000000000000000000000000000000000000000..339e1a90c12aa29001cf48c669f831e8
 +  })
 +})
 diff --git a/src/main/plugins/workers/plugin-worker-controller.ts b/src/main/plugins/workers/plugin-worker-controller.ts
-index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff1a3a166a 100644
+index a9c5da2e42a874228b60eba17af249ee265ca35f..fc594258abfffd92e9ebe29f30f6b0ab01fa28e1 100644
 --- a/src/main/plugins/workers/plugin-worker-controller.ts
 +++ b/src/main/plugins/workers/plugin-worker-controller.ts
 @@ -1,9 +1,9 @@
@@ -606,7 +612,7 @@ index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff
  import type {
    PluginWorkerFactory,
    PluginWorkerSpawnSpec
-@@ -27,12 +27,7 @@ export type PluginWorkerControllerOptions = {
+@@ -29,12 +29,7 @@ export type PluginWorkerControllerOptions = {
    isCurrentApproved: (spec: PluginWorkerSpawnSpec) => boolean
    /** Gates crash restarts: a refresh's temporary pause is not revocation. */
    isApprovalKept?: (spec: PluginWorkerSpawnSpec) => boolean
@@ -620,8 +626,8 @@ index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff
    onPanelPost?: (pluginKey: string, post: PluginWorkerPanelPost) => void
    log: (pluginKey: string) => (level: 'info' | 'warn' | 'error', line: string) => void
    onStateChanged: (pluginKey: string) => void
-@@ -73,7 +68,10 @@ export class PluginWorkerController {
-     return this.activationErrors.get(pluginKey) ?? null
+@@ -75,7 +70,10 @@ export class PluginWorkerController {
+     return this.activationErrors.get(pluginKey) ?? this.manager.refusal(pluginKey)
    }
  
 -  async ensure(plugin: ValidDiscoveredPlugin): Promise<PluginWorkerHandle> {
@@ -632,7 +638,7 @@ index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff
      if (!plugin.manifest.main) {
        throw new Error(`plugin ${plugin.pluginKey} has no worker entry`)
      }
-@@ -91,7 +89,7 @@ export class PluginWorkerController {
+@@ -93,7 +91,7 @@ export class PluginWorkerController {
        this.assertCurrentApproved(spec)
        // Why per spawn and uncached: an integrity check (not a sandbox) that bytes didn't change
        // between a crash and its restart; an already running worker is reused without hashing.
@@ -641,9 +647,9 @@ index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff
          assertApproved: () => {
            if (!(this.options.isApprovalKept ?? this.options.isCurrentApproved)(spec)) {
              throw new Error(`plugin ${spec.pluginKey} changed or is no longer approved`)
-@@ -104,8 +102,10 @@ export class PluginWorkerController {
-             contentHash: spec.reviewedContentHash ?? null
-           })
+@@ -111,14 +109,16 @@ export class PluginWorkerController {
+             }),
+         checkReady: (ready) => assertRegisteredAsDeclared(plugin, ready)
        })
 +      onActivating?.()
 +      const handle = await activation
@@ -652,17 +658,15 @@ index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff
 +        await this.manager.stopCurrent(plugin.pluginKey)
          throw new Error(`plugin ${plugin.pluginKey} changed or was disabled during activation`)
        }
-       const declaredCommands = new Set(
-@@ -115,7 +115,7 @@ export class PluginWorkerController {
-       )
-       const undeclaredCommand = handle.commands.find((command) => !declaredCommands.has(command))
-       if (undeclaredCommand) {
+       try {
+         assertRegisteredAsDeclared(plugin, handle)
+       } catch (error) {
 -        await this.manager.deactivate(plugin.pluginKey)
 +        await this.manager.stopCurrent(plugin.pluginKey)
-         throw new Error(
-           `plugin ${plugin.pluginKey} registered undeclared command ${undeclaredCommand}`
-         )
-@@ -139,7 +139,8 @@ export class PluginWorkerController {
+         throw error
+       }
+       this.activationErrors.delete(plugin.pluginKey)
+@@ -144,7 +144,8 @@ export class PluginWorkerController {
    }
  
    /** Stops workers whose spec changed. With `resolveUpdated`, a worker that was running
@@ -672,7 +676,7 @@ index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff
    async reconcile(
      nextSpecs: ReadonlyMap<string, PluginWorkerSpawnSpec>,
      resolveUpdated?: (pluginKey: string) => ValidDiscoveredPlugin | null
-@@ -148,6 +149,8 @@ export class PluginWorkerController {
+@@ -153,6 +154,8 @@ export class PluginWorkerController {
      const running = this.manager.trackedSpecs()
      const current = new Map([...this.registeredSpecs, ...running])
      const restarts: ValidDiscoveredPlugin[] = []
@@ -681,7 +685,7 @@ index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff
      for (const [pluginKey, spec] of current) {
        const next = nextSpecs.get(pluginKey)
        if (next && pluginWorkerSpawnSpecsEqual(spec, next)) {
-@@ -156,17 +159,31 @@ export class PluginWorkerController {
+@@ -161,17 +164,31 @@ export class PluginWorkerController {
        this.registeredSpecs.delete(pluginKey)
        this.activationErrors.delete(pluginKey)
        this.bumpStopToken(pluginKey)
@@ -715,8 +719,20 @@ index 5a2bb6525b7196d85abc9eb14c693ee4c5a64733..2ed1f526dfe0c7c2db4c6e48a7687eff
    }
  
    async deactivate(pluginKey: string): Promise<void> {
+diff --git a/src/main/plugins/workers/plugin-worker-manager.test.ts b/src/main/plugins/workers/plugin-worker-manager.test.ts
+index 768f4370f1bc5c9dbcadfee4bd6e74d7307f2b99..9344de6362c25d82605852289628794ead1b8fa8 100644
+--- a/src/main/plugins/workers/plugin-worker-manager.test.ts
++++ b/src/main/plugins/workers/plugin-worker-manager.test.ts
+@@ -42,6 +42,7 @@ function createManager(onStart: (worker: FakeWorker) => void = () => undefined)
+         requestFromPanel: async () => null,
+         runHook: async () => null,
+         notifyDataChanged: () => undefined,
++        whenIdle: async () => undefined,
+         lastActivityAt: () => Date.now(),
+         inFlightCount: () => 0,
+         dispose: (closeWithinMs) => {
 diff --git a/src/main/plugins/workers/plugin-worker-manager.ts b/src/main/plugins/workers/plugin-worker-manager.ts
-index 9fd5ecf07ca9ed11fa11f680144f012702c67abe..a9c7bc380560f21c8ab65a4cc7d8565cbbc1822b 100644
+index 0e27716a5b45949cc181ae5e05f50a6afd49d759..c6bb4b122120312f382ffe849c7b5a9b661d463d 100644
 --- a/src/main/plugins/workers/plugin-worker-manager.ts
 +++ b/src/main/plugins/workers/plugin-worker-manager.ts
 @@ -7,17 +7,13 @@ import {
@@ -739,10 +755,10 @@ index 9fd5ecf07ca9ed11fa11f680144f012702c67abe..a9c7bc380560f21c8ab65a4cc7d8565c
    type PluginWorkerSpawnSpec,
    type StartedPluginWorker
  } from './worker-supervision/plugin-worker-startup'
-@@ -28,24 +24,9 @@ import {
-   nextPluginWorkerGeneration
- } from './worker-supervision/plugin-worker-generation-retention'
+@@ -30,24 +26,9 @@ import {
  import { finishPluginWorkerActivation } from './worker-supervision/plugin-worker-lifecycle'
+ import { PluginWorkerRestartingError } from './worker-supervision/plugin-worker-restarting-error'
+ import { PluginWorkerRefusedError } from './worker-supervision/plugin-worker-refused-error'
 +import { PluginWorkerDrains } from './worker-supervision/plugin-worker-drains'
  import { PluginWorkerIdleClock } from './worker-supervision/plugin-worker-idle-clock'
  
@@ -765,16 +781,16 @@ index 9fd5ecf07ca9ed11fa11f680144f012702c67abe..a9c7bc380560f21c8ab65a4cc7d8565c
  type ActivationRecord = {
    spec: PluginWorkerSpawnSpec
    generation: number
-@@ -60,6 +41,7 @@ export class PluginWorkerManager {
-   private readonly known = new Map<string, PluginWorkerAdmission>()
-   private readonly generations = new Map<string, number>()
+@@ -64,6 +45,7 @@ export class PluginWorkerManager {
    private readonly stoppingWorkers = new Set<Promise<void>>()
+   /** Connection holders on their way out; the next worker of the same plugin waits for them. */
+   private readonly closing = new Map<string, { handle: PluginWorkerHandle; done: Promise<void> }>()
 +  readonly replaced = new PluginWorkerDrains()
    private readonly slots: PluginWorkerSlots
    private readonly idleClock: PluginWorkerIdleClock
    private disposed = false
-@@ -113,8 +95,8 @@ export class PluginWorkerManager {
-       if (pluginWorkerSpawnSpecsEqual(activeSpec, spec) && !pending?.controller.signal.aborted) {
+@@ -133,8 +115,8 @@ export class PluginWorkerManager {
+         }
          return existing?.handle ?? pending!.task
        }
 -      // Refresh may replace a dev manifest mid-activation, and an aborted activation must not be joined; cancel and recheck.
@@ -784,7 +800,7 @@ index 9fd5ecf07ca9ed11fa11f680144f012702c67abe..a9c7bc380560f21c8ab65a4cc7d8565c
        if (this.disposed) {
          throw new Error('plugin workers are shut down')
        }
-@@ -160,8 +142,7 @@ export class PluginWorkerManager {
+@@ -184,8 +166,7 @@ export class PluginWorkerManager {
            slots: this.slots.for(spec, log),
            entryPath: this.options.entryPath,
            factory: this.options.workerFactory,
@@ -794,7 +810,7 @@ index 9fd5ecf07ca9ed11fa11f680144f012702c67abe..a9c7bc380560f21c8ab65a4cc7d8565c
            onPanelPost: (post) => this.options.onPanelPost?.(spec.pluginKey, post),
            log,
            assertActive: () => this.throwIfCancelled(spec.pluginKey, generation, signal),
-@@ -231,7 +212,28 @@ export class PluginWorkerManager {
+@@ -274,7 +255,29 @@ export class PluginWorkerManager {
      return true
    }
  
@@ -806,7 +822,8 @@ index 9fd5ecf07ca9ed11fa11f680144f012702c67abe..a9c7bc380560f21c8ab65a4cc7d8565c
 +  /** Makes way for another revision: a busy worker finishes in the background what it took. */
 +  async replace(pluginKey: string): Promise<void> {
 +    const record = this.workers.get(pluginKey)
-+    if (!record || record.handle.inFlightCount() === 0) {
++    // A connection holder must be gone before its successor connects.
++    if (!record || record.spec.holdsConnection || record.handle.inFlightCount() === 0) {
 +      await this.stopCurrent(pluginKey)
 +      return
 +    }
@@ -823,26 +840,30 @@ index 9fd5ecf07ca9ed11fa11f680144f012702c67abe..a9c7bc380560f21c8ab65a4cc7d8565c
      this.nextGeneration(pluginKey)
      const activation = this.activations.get(pluginKey)
      activation?.controller.abort()
-@@ -286,6 +288,7 @@ export class PluginWorkerManager {
+@@ -349,6 +352,7 @@ export class PluginWorkerManager {
      const stoppingWorkers = [...this.stoppingWorkers]
      await Promise.all([
        ...stoppingWorkers,
-+      this.replaced.stop(() => true),
-       ...activations.map((activation) => activation.task.catch(() => undefined)),
-       ...workers.map(async (record) => {
-         await record.handle.dispose().catch(() => undefined)
++      this.replaced.stop(() => true, closeWithinMs),
+       ...[...this.closing.values()].map(({ handle }) =>
+         handle.dispose(closeWithinMs).catch(() => undefined)
+       ),
 diff --git a/src/main/plugins/workers/worker-supervision/plugin-worker-drains.ts b/src/main/plugins/workers/worker-supervision/plugin-worker-drains.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..dce20f9baeae42f4eaf2ada7b7f65fe67f05b0e4
+index 0000000000000000000000000000000000000000..9410671dde6482ae70cc520cf0a9f54cafd38baa
 --- /dev/null
 +++ b/src/main/plugins/workers/worker-supervision/plugin-worker-drains.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,51 @@
 +import type { StartedPluginWorker } from './plugin-worker-startup'
 +
 +/** As long as one worker event may run, so only a request that outlives any event is cut off. */
 +export const PLUGIN_WORKER_DRAIN_MS = 5 * 60_000
 +
-+type Drain = { pluginKey: string; end: () => void; stopped: Promise<void> }
++type Drain = {
++  pluginKey: string
++  end: (closeWithinMs?: number) => void
++  stopped: Promise<void>
++}
 +
 +/** Workers an update replaced: each finishes the work it already took, then stops. */
 +export class PluginWorkerDrains {
@@ -863,15 +884,23 @@ index 0000000000000000000000000000000000000000..dce20f9baeae42f4eaf2ada7b7f65fe6
 +      })
 +      .catch(() => undefined)
 +      .then(() => void this.drains.delete(drain))
-+    const drain: Drain = { pluginKey, end, stopped }
++    const drain: Drain = {
++      pluginKey,
++      end: (closeWithinMs) => {
++        end()
++        // Quitting shortens a close already under way too.
++        void worker.handle.dispose(closeWithinMs).catch(() => undefined)
++      },
++      stopped
++    }
 +    this.drains.add(drain)
 +  }
 +
 +  /** Stops the matching workers now, whatever they still have in flight. */
-+  async stop(matches: (pluginKey: string) => boolean): Promise<void> {
++  async stop(matches: (pluginKey: string) => boolean, closeWithinMs?: number): Promise<void> {
 +    const matching = [...this.drains].filter((drain) => matches(drain.pluginKey))
 +    for (const drain of matching) {
-+      drain.end()
++      drain.end(closeWithinMs)
 +    }
 +    await Promise.all(matching.map((drain) => drain.stopped))
 +  }

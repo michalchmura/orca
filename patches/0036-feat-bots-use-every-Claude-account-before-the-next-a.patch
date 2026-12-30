@@ -1,4 +1,4 @@
-From 4b591b67823f4c619a78161f5976f93f1445089a Mon Sep 17 00:00:00 2001
+From 032a3e5542a1393905c3829dfb03d400a68bfe99 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Wed, 23 Dec 2026 12:10:39 +0000
 Subject: [PATCH] feat(bots): use every Claude account before the next agent,
@@ -37,8 +37,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  ...gent-session-usage-limit-fallback-types.ts |   7 +
  ...ured-agent-session-usage-limit-fallback.ts |  23 +-
  .../agent-session/runtime-bots-part.ts        |   2 +
- .../start/local-worker-start-dispatch.ts      |  18 +-
- 18 files changed, 780 insertions(+), 43 deletions(-)
+ .../start/local-worker-start-dispatch.ts      |  24 ++-
+ 18 files changed, 786 insertions(+), 43 deletions(-)
  create mode 100644 src/main/bots/bot-agent-room.ts
  create mode 100644 src/main/bots/bot-agent-routing-host.ts
  create mode 100644 src/main/bots/bot-agent-routing.test.ts
@@ -1132,7 +1132,7 @@ index dc6717699ad581953c0a3ee80ef8194ca1266547..c4b335c8069de71c8c3d5d085eb0b274
      if (await deps.distroAsleep?.(id)) {
        return null
 diff --git a/src/main/runtime/agent-session/runtime-bots-part.ts b/src/main/runtime/agent-session/runtime-bots-part.ts
-index 5654064f03297fdc59ab9cbe8d6dccf789bc2232..8f6b71287ec2127473c2b36d1d789111be175fc2 100644
+index fa3aa4f21fefeaec8092573d03d549ef4434dabd..09e5bfc0c68b5220ace020e046c4b98cbcc153fe 100644
 --- a/src/main/runtime/agent-session/runtime-bots-part.ts
 +++ b/src/main/runtime/agent-session/runtime-bots-part.ts
 @@ -6,6 +6,7 @@ import {
@@ -1143,7 +1143,7 @@ index 5654064f03297fdc59ab9cbe8d6dccf789bc2232..8f6b71287ec2127473c2b36d1d789111
  import { BotClaudeAccounts } from '../../bots/bot-claude-account'
  import { botClaudeStandInHost } from '../../bots/bot-claude-stand-in-host'
  import type { BotAccessRequestWatch } from '../../bots/access/bot-access-request-watch'
-@@ -128,6 +129,7 @@ export class RuntimeBotsPart implements RuntimeBots, BotMessagingHosts {
+@@ -132,6 +133,7 @@ export class RuntimeBotsPart implements RuntimeBots, BotMessagingHosts {
          () => host.accounts.usageRateLimits()
        )
      )
@@ -1152,7 +1152,7 @@ index 5654064f03297fdc59ab9cbe8d6dccf789bc2232..8f6b71287ec2127473c2b36d1d789111
        this.botItems.needsYouCounts(Date.now())
      )
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index 0044a6671cd3addbceb11a6c08e1bfe7b83cc25b..99fc7b20df1ae5053b49c77e251bdfcea4e229f4 100644
+index b0f7fe64b431597fa6bdf1c7bb59155899537074..97dabaa831634886ac4cb4feb1e297ce7f87f9b6 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 @@ -7,8 +7,10 @@ import {
@@ -1190,15 +1190,21 @@ index 0044a6671cd3addbceb11a6c08e1bfe7b83cc25b..99fc7b20df1ae5053b49c77e251bdfce
      movedByFallback: params.agentFallbackFrom !== undefined,
      modelPinned: params.model !== undefined,
      reusedTerminal: Boolean(params.terminal),
-@@ -131,6 +138,7 @@ export function createLocalWorkerStartDispatch(
+@@ -132,6 +139,13 @@ export function createLocalWorkerStartDispatch(
          { kind: 'setup', action: 'not_applicable', state: 'not_applicable' }
        ]
      : []
-+  const creator = startingDispatchCreator(runtime, params.from, callerSession, callerScope)
++  const creator = startingDispatchCreator(
++    runtime,
++    params.from,
++    callerSession,
++    callerScope,
++    startedFor
++  )
    const startOptions = {
      itemWaitEvent,
      worktree: requestedWorktree,
-@@ -141,7 +149,7 @@ export function createLocalWorkerStartDispatch(
+@@ -142,7 +156,7 @@ export function createLocalWorkerStartDispatch(
      baseBranch: params.baseBranch ?? null,
      terminal: params.terminal ?? null,
      agent: agent ?? null,
@@ -1207,11 +1213,11 @@ index 0044a6671cd3addbceb11a6c08e1bfe7b83cc25b..99fc7b20df1ae5053b49c77e251bdfce
      launch: launchReceipt,
      timeoutMs: params.timeoutMs ?? 60_000,
      setup: createsWorktree ? (params.setup ?? 'run') : 'not_applicable',
-@@ -152,7 +160,7 @@ export function createLocalWorkerStartDispatch(
+@@ -153,7 +167,7 @@ export function createLocalWorkerStartDispatch(
        : 'existing_worktree'
    }
    const started = db.workerStarts.createStartingWorkerDispatch({
--    creator: startingDispatchCreator(runtime, params.from, callerSession, callerScope),
+-    creator: startingDispatchCreator(runtime, params.from, callerSession, callerScope, startedFor),
 +    creator,
      maxDepth: runtime.parts.orchestration.getNestedWorkerMaxDepth(),
      requiredCreatorDispatchId: helperCreator?.id,
