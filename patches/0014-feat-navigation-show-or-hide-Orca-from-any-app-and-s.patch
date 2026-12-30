@@ -1,4 +1,4 @@
-From 9831469e53cc1e5ef2e85b1f090aae9a46a7dc19 Mon Sep 17 00:00:00 2001
+From ab50d486c4044edd18e653da7d028e090e7abb98 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -30,7 +30,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../src/app-shell/AppBackgroundServices.tsx   |  10 +
  .../app-commands/app-command-handlers.ts      |   4 +-
  .../titlebar-worktree-history-controls.ts     |  10 +-
- .../routed-group-room-open.ts                 |  13 +-
+ .../routed-group-room-open.ts                 |  24 +-
  .../bots/items/use-bot-item-walk.ts           |  52 +++-
  .../shortcuts/keybinding-title-copy.ts        |   2 +
  .../shortcuts/shortcut-definition-catalog.ts  |  15 +-
@@ -60,7 +60,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 42 files changed, 1620 insertions(+), 182 deletions(-)
+ 42 files changed, 1631 insertions(+), 182 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -552,43 +552,59 @@ index 7fe26509fc17baa0113ca69d7cb81bb3cd133ff9..c98a55ae10b533146c3d306a3fdcbeef
 +  return state.activeModal !== 'bot-templates'
  }
 diff --git a/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts b/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
-index f2e997fdac93e3ac50140ce78617e8f6a3b24b2b..436cc8a4a16e63a9829d0d6a18fa7df5953ab962 100644
+index f2e997fdac93e3ac50140ce78617e8f6a3b24b2b..5fc482594fa1b0f480fc5d2531febfed21d5372f 100644
 --- a/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
 +++ b/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
-@@ -15,11 +15,16 @@ import { waitForWorkspaceSessionReady } from '@/lib/workspace/activation/worktre
+@@ -15,11 +15,24 @@ import { waitForWorkspaceSessionReady } from '@/lib/workspace/activation/worktre
  import { runFromOwnerRouting } from '@/lib/workspace/ownership/route-bot-open'
  import { teammateViewRevision } from '@/runtime/teammate-view/teammate-view-owner'
  import { useAppStore } from '@/store/index'
-+import { historyEntryWorkspaceId } from '@/store/slices/ui/workspace-navigation-history'
++import {
++  getHistoryEntryKey,
++  historyEntryWorkspaceId
++} from '@/store/slices/ui/workspace-navigation-history'
 +import type { AppState } from '@/store/types'
  import { subscribeAppStoreKeys } from '@/store/use-app-store-keys'
  import { findBotGroupRoom } from '../../../../shared/bots/groups/bot-group'
  import type { BotOpenRequest } from '../../../../shared/window-ownership/bot-open-request'
  import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
  
-+const shownWorkspace = (state: AppState): string | null =>
-+  historyEntryWorkspaceId(state.worktreeNavHistory[state.worktreeNavHistoryIndex])
++/** The workspace or start page in front; null for a page, which `activeView` names. */
++function shownInFront(state: AppState): string | null {
++  const front = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
++  return typeof front === 'object' && front.kind === 'start-page'
++    ? getHistoryEntryKey(front)
++    : historyEntryWorkspaceId(front)
++}
 +
  /** Opens the group room another window routed here, or with none named the one this window last showed,
   *  never sending it back; false when something newer came first. */
  export async function openRoutedGroupRoom(
-@@ -39,11 +44,13 @@ export async function openRoutedGroupRoom(
+@@ -39,16 +52,21 @@ export async function openRoutedGroupRoom(
      ['worktreeNavHistory', 'worktreeNavHistoryIndex', 'startupSessionHydrated'],
      () => {
        const state = useAppStore.getState()
 -      const front = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
 +      // The saved history and the settled screen replace the front entry: only another workspace or page is a visit.
-+      const front = shownWorkspace(state)
++      const front = shownInFront(state)
        movedOn ||=
          previous.startupSessionHydrated &&
 -        front !== request.homeWorkspaceKey &&
 -        front !== previous.worktreeNavHistory[previous.worktreeNavHistoryIndex]
 +        (front === null
 +          ? state.activeView !== previous.activeView
-+          : front !== request.homeWorkspaceKey && front !== shownWorkspace(previous))
++          : front !== request.homeWorkspaceKey && front !== shownInFront(previous))
        previous = state
      }
    )
+   const ready = await waitForWorkspaceSessionReady()
+   stopWatching()
++  // A page records its visit before it shows.
++  movedOn ||=
++    previous.startupSessionHydrated && useAppStore.getState().activeView !== previous.activeView
+   if (
+     signal?.aborted ||
+     movedOn ||
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-walk.ts b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 index e78a0d8b9b1815cf034e15e806384fcc1d428301..52e892b98db3dbaa8fb1de0cdc7ccbea15ba1814 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-walk.ts
