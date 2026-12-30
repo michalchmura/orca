@@ -579,6 +579,9 @@ The other calls this fork adds moved up with it: `badge.set` from 1.12 to 1.13, 
 computers still run an older build. `orca.host.has('badge.set')` can, on every build. Official Orca may
 later use these numbers for something else too.
 
+A plugin that calls one of these without `host.has` and allows Orca before v1.4.328 in `engines` now gets a
+warning from `orca plugin validate`. It still installs and runs.
+
 ## Who answers a prompt
 
 Upstream's own check since v1.4.320 (stablyai/orca#76673; before that, this fork's patch 0019). The computer

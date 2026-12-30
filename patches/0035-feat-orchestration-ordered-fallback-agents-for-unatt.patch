@@ -1,4 +1,4 @@
-From 0fc79aa515ea45254bca396b6776270528fdce91 Mon Sep 17 00:00:00 2001
+From 7dd9d0d608a7443d090dc8652f32c8fb51cd92fa Mon Sep 17 00:00:00 2001
 From: rimusz <rimusz@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 11:15:16 +0000
 Subject: [PATCH] feat(orchestration): ordered fallback agents for unattended
@@ -14,28 +14,30 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/cli/skills/bundled-skill-guides.ts        |  12 +
  .../references/recovery-and-cleanup.md        |  12 +
  src/cli/specs/orchestration-worker-specs.ts   |   5 +-
+ .../starting-worker-dispatch-params.ts        |   2 +
+ .../worker-dispatch/worker-dispatch-start.ts  |  12 +-
  .../runtime-orchestration-contract.ts         |   3 +
  .../runtime-orchestration-part.ts             |   8 +
  .../workers/agent-workers-controls.ts         |   2 +-
  .../awaiting-worker-start-report.ts           |  13 +-
- .../worker-agent-fallback-handoff.ts          | 216 ++++++++
+ .../worker-agent-fallback-handoff.ts          | 216 +++++++
  .../turn-stops/worker-turn-stop-host-deps.ts  |  16 +-
  .../turn-stops/worker-turn-stop-report.ts     |  20 +-
  .../orchestration/runs/reset-methods.ts       |   2 +
- .../start/local-worker-start-dispatch.ts      |  49 ++
+ .../start/local-worker-start-dispatch.ts      |  50 ++
  .../worker-start-background-readiness.ts      |   4 +-
- .../start/worker-agent-fallback-move.test.ts  | 514 ++++++++++++++++++
- .../start/worker-agent-fallback-move.ts       | 298 ++++++++++
+ .../start/worker-agent-fallback-move.test.ts  | 592 ++++++++++++++++++
+ .../start/worker-agent-fallback-move.ts       | 298 +++++++++
  .../worker/start/worker-start-input.ts        |   3 +
  .../agents/behavior/fallback-agents-copy.ts   |  16 +-
  .../orchestration-runtime-capabilities.ts     |   8 +
  .../workers/worker-agent-fallback.test.ts     | 145 +++++
- .../workers/worker-agent-fallback.ts          | 167 ++++++
+ .../workers/worker-agent-fallback.ts          | 167 +++++
  .../workers/worker-fallback-entry-schema.ts   |  38 ++
  .../orchestration-worker-start-params.ts      |  15 +
  src/shared/settings/fallback-agent-entries.ts |  38 +-
  .../settings/fallback-agent-entry-spec.ts     |   5 +-
- 26 files changed, 1718 insertions(+), 32 deletions(-)
+ 28 files changed, 1810 insertions(+), 33 deletions(-)
  create mode 100644 src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts
  create mode 100644 src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
@@ -229,7 +231,7 @@ index 0af63e6f108af01dc25dd79ae34c843d30d85c6a..3e0f3f58e31fe4f25fafa0d22a053417
  function startsInNewWorkspace(flags: Map<string, string | boolean>): boolean {
    const worktree = getOptionalStringFlag(flags, 'worktree')
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 539bfd135df7c14bc30fd37f8071346a0638dd9b..439c1cf7267206251b5b4ddc7a5a379c86bbe8ab 100644
+index aea0b2c4548c2b9e780c60cf93a9c430b743f4b0..a926a8ca2d1f18c23ec34fc13c8f6d519d1efbe3 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -5521,6 +5521,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
@@ -311,6 +313,50 @@ index 7f88151d04bd96659c7bcf2f29fba0553676e9b0..3428f09fea4feff429eb9d1d9c1f4797
        'Finished workers close on their own unless started with --keep-open; a worker started in a new worktree (new-child or new-top-level) is kept open when the receipt says keepOpenByDefault, so release it when no one will use its chat.',
        'New worktrees use agent-first creation; without --setup, setup runs only when the project runs it by default, and setup that includes shared orca.yaml commands is skipped until they are approved for the repository (approve them in Orca or pass --setup run). Repository start-immediately runs setup beside the agent; wait-for-setup gates agent readiness and task input.',
        'New worktrees without --name get the name Orca gives an unnamed workspace; the receipt names it. Servers older than this change still require --name.',
+diff --git a/src/main/runtime/orchestration/db/worker-dispatch/starting-worker-dispatch-params.ts b/src/main/runtime/orchestration/db/worker-dispatch/starting-worker-dispatch-params.ts
+index d8cb3f72844b6aebd4caa3022da1d317eb6bf793..57ebc0810db5b1bea6b6f1feb926602981997b5f 100644
+--- a/src/main/runtime/orchestration/db/worker-dispatch/starting-worker-dispatch-params.ts
++++ b/src/main/runtime/orchestration/db/worker-dispatch/starting-worker-dispatch-params.ts
+@@ -18,6 +18,8 @@ export type StartingWorkerDispatchParams = {
+   startOptions: unknown
+   launchTokenHash?: string
+   retryOf?: string
++  /** Orca moved the retried worker to another agent: whom and which message it works for stay. */
++  movesRetried?: boolean
+   runtimeEpoch?: string
+   federation?: {
+     environmentId: string
+diff --git a/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts b/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts
+index bab32a86e40ba7ac5463bba9dd06e6bd79c6aa61..7e72b8681f62ba0facfce2035be68515e4a2b87c 100644
+--- a/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts
++++ b/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts
+@@ -211,6 +211,7 @@ export class WorkerStartStore extends OrchestrationStore {
+           ...earlierDispatches.filter((row) => row.run_id === task.run_id),
+           retryRemoteEarlier
+         ])
++        const moved = params.movesRetried ? retryEarlier : undefined
+         const handoffMessageId =
+           params.handoffMessageId ?? earlierDispatches[0]?.handoff_message_id ?? null
+         insertStartingDispatchContextRow(this.db, {
+@@ -233,8 +234,17 @@ export class WorkerStartStore extends OrchestrationStore {
+           chatLineage:
+             params.chatLineage === true || earlierDispatches.some((row) => row.chat_lineage === 1),
+           handoffMessageId,
+-          ...creator
++          ...creator,
++          ...(moved && {
++            creatorTurnSource: moved.creator_turn_source,
++            creatorAnswerDeliveryId: moved.creator_answer_delivery_id
++          })
+         })
++        if (moved) {
++          this.db
++            .prepare('UPDATE dispatch_contexts SET acts_for = ?, starter_person = ? WHERE id = ?')
++            .run(moved.acts_for, moved.starter_person, id)
++        }
+         recordHandoffWorker(this.orchestration, handoffMessageId, creator.creatorOrcaSessionId)
+         if (params.takesMailOf) {
+           takeFollowUpMail(this.orchestration, params.takesMailOf, id)
 diff --git a/src/main/runtime/orchestration/runtime-orchestration-contract.ts b/src/main/runtime/orchestration/runtime-orchestration-contract.ts
 index 0053ea16fc71cde1f85ed95447a402e2052b9c4a..fc2b2bb47d8b7756b8afc297ea23cab464ed04c7 100644
 --- a/src/main/runtime/orchestration/runtime-orchestration-contract.ts
@@ -739,7 +785,7 @@ index 193cce71a55162455a1417261ea9f9d4456cf15f..2a1f13d55e57f511620fbeeac1b4fa32
        }
        // Workers' records go with their Dispatches: a kept-open worker chat is then read by its stamp.
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index ebc47198727d39285123789d0de78c137892e50f..0044a6671cd3addbceb11a6c08e1bfe7b83cc25b 100644
+index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..a1865fe4dd0195e6e82791c056c90dbe71823fca 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 @@ -1,6 +1,14 @@
@@ -804,7 +850,7 @@ index ebc47198727d39285123789d0de78c137892e50f..0044a6671cd3addbceb11a6c08e1bfe7
  export function createLocalWorkerStartDispatch(
    {
      runtime,
-@@ -93,6 +141,7 @@ export function createLocalWorkerStartDispatch(
+@@ -94,6 +142,7 @@ export function createLocalWorkerStartDispatch(
      baseBranch: params.baseBranch ?? null,
      terminal: params.terminal ?? null,
      agent: agent ?? null,
@@ -812,6 +858,14 @@ index ebc47198727d39285123789d0de78c137892e50f..0044a6671cd3addbceb11a6c08e1bfe7
      launch: launchReceipt,
      timeoutMs: params.timeoutMs ?? 60_000,
      setup: createsWorktree ? (params.setup ?? 'run') : 'not_applicable',
+@@ -125,6 +174,7 @@ export function createLocalWorkerStartDispatch(
+       : undefined,
+     taskCreatedByRunGeneration: run.consumer_generation,
+     retryOf: params.retryOf,
++    movesRetried: params.agentFallbackFrom !== undefined,
+     startOptions,
+     runtimeEpoch: runtime.parts.host.getRuntimeId(),
+     mutationReceipt: orchestrationMutation,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
 index a94c6fcddc65c0c987f52e03c91c2b4b3480b8c3..9e695558111896b33324bb87774556f68d19d639 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
@@ -836,10 +890,10 @@ index a94c6fcddc65c0c987f52e03c91c2b4b3480b8c3..9e695558111896b33324bb87774556f6
    // person's question or draft holds the reused terminal's running agent, which it then waits on.
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e781f76b2d963173108a7b6ee1f370c5646ce22
+index 0000000000000000000000000000000000000000..006d025bb71a3e40824d5a9088efa531da9a66dd
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,592 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
 +import {
@@ -855,6 +909,8 @@ index 0000000000000000000000000000000000000000..5e781f76b2d963173108a7b6ee1f370c
 +import { moveWorkerToFallbackAgent } from './worker-agent-fallback-move'
 +import { stopWorkerAndHelpers } from '../worker-stop'
 +import { createWorkerReleaseFixture, isStartReceipt } from '../release/worker-release.test-fixture'
++import * as botReads from '../../../../../../bots/turns/bot-read-for'
++import type { BotRequestAsker } from '../../../../../../../shared/bots/access/bot-acts-for'
 +
 +const usageLimit: Pick<WorkerTurnStop, 'reason' | 'requestError'> = {
 +  reason: 'errored',
@@ -917,6 +973,14 @@ index 0000000000000000000000000000000000000000..5e781f76b2d963173108a7b6ee1f370c
 +  }
 +  return { taskId: task.id, dispatchId: started.dispatchId }
 +}
++
++const teammate = (userId: string): BotRequestAsker => ({
++  kind: 'person',
++  source: 'orca',
++  userId,
++  workspaceId: null,
++  role: 'member'
++})
 +
 +function limitedStop(): WorkerTurnStop {
 +  return { from: 'term_worker_1', lastOutput: undefined, ...usageLimit }
@@ -988,6 +1052,74 @@ index 0000000000000000000000000000000000000000..5e781f76b2d963173108a7b6ee1f370c
 +        ran: ['codex', 'claude']
 +      }
 +    })
++  })
++
++  it("keeps a teammate's task the teammate's, whoever its creator's chat works for by then", async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const dana = teammate('dana')
++    const turn = vi.spyOn(botReads, 'startedWorkIsFor').mockResolvedValue([dana])
++    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
++    turn.mockResolvedValue([{ kind: 'owner' }])
++
++    await moveWorkerToFallbackAgent(fixture.runtime, {
++      ...planWorkerAgentFallback(
++        fixture.db,
++        fixture.db.dispatches.getDispatchContextById(first.dispatchId)!,
++        limitedStop()
++      )!,
++      report: () => true,
++      deliver: (write) => write()
++    })
++
++    const next = fixture.db.dispatches.getDispatchContext(first.taskId)!
++    expect(next.id).not.toBe(first.dispatchId)
++    expect(fixture.db.dispatchBriefs.workersActedFor(next.id)).toEqual(
++      fixture.db.dispatchBriefs.workersActedFor(first.dispatchId)
++    )
++    expect(fixture.db.dispatchBriefs.workersActedFor(next.id)).not.toContainEqual({ kind: 'owner' })
++  })
++
++  it("keeps the people a worker's helper works for, not those of the worker that started it", async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    const parent = await startWithFallback(fixture, {})
++    const { dispatches, dispatchBriefs } = fixture.db
++    dispatchBriefs.joinDispatchActsFor(parent.dispatchId, [teammate('eve')])
++    const started: unknown = await fixture.call('orchestration.workerStart', {
++      spec: 'help',
++      parent: parent.taskId,
++      from: 'term_worker_1',
++      agent: 'codex',
++      fallbackAgents: ['claude']
++    })
++    if (!isStartReceipt(started)) {
++      throw new Error(`expected a start receipt, got ${JSON.stringify(started)}`)
++    }
++    dispatchBriefs.joinDispatchActsFor(started.dispatchId, [teammate('dana')])
++    fixture.db.db
++      .prepare('UPDATE dispatch_contexts SET starter_person = ? WHERE id = ?')
++      .run('account:dana', started.dispatchId)
++    const helper = dispatches.getDispatchContextById(started.dispatchId)!
++    expect(helper.creator_dispatch_id).toBe(parent.dispatchId)
++
++    await moveWorkerToFallbackAgent(fixture.runtime, {
++      ...planWorkerAgentFallback(fixture.db, helper, {
++        ...limitedStop(),
++        from: 'term_worker_2'
++      })!,
++      report: () => true,
++      deliver: (write) => write()
++    })
++
++    const next = dispatches.getDispatchContext(helper.task_id)!
++    expect(next.id).not.toBe(helper.id)
++    expect(next.creator_dispatch_id).toBe(parent.dispatchId)
++    expect(next.acts_for).toContain('dana')
++    expect(next.acts_for).toBe(helper.acts_for)
++    expect(next.starter_person).toBe('account:dana')
 +  })
 +
 +  it('moves a worker onto each entry’s model and effort, and on again from a moved model', async () => {
@@ -1659,10 +1791,10 @@ index 0000000000000000000000000000000000000000..0e3e4d09aa86922182e833f3a4a43a97
 +  return receipt && typeof receipt === 'object' && 'state' in receipt ? receipt.state : undefined
 +}
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
-index ffb29794dbff40251fc086788b04816ff635880b..bc17224e5b22e79f83c7dcc61394d75bc899ba5d 100644
+index cbd27f8aaa9dfa917a90851d7c842773c6cb71a7..297668d4e4f68993c82021ed9c084a8ace1c965c 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
-@@ -13,6 +13,7 @@ import type { CoordinatorChatPermission } from './worker-chat-permission'
+@@ -14,6 +14,7 @@ import type { CoordinatorChatPermission } from './worker-chat-permission'
  import type { WorkerStartMutation } from './worker-start-mutation'
  import type { WorkerFollowUp } from '../follow-up/worker-follow-up-placement'
  import type { z } from 'zod'
@@ -1670,7 +1802,7 @@ index ffb29794dbff40251fc086788b04816ff635880b..bc17224e5b22e79f83c7dcc61394d75b
  import type { WorkerStartParams } from '../../../../../../../shared/rpc-contract/orchestration/orchestration-worker-start-params'
  
  export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
-@@ -22,6 +23,8 @@ export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
+@@ -23,6 +24,8 @@ export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
    inheritedWorktree?: boolean
    /** Set internally when `forQuestion` is the caller's only open question, never supplied by callers. */
    questionInferred?: boolean
