@@ -1,4 +1,4 @@
-From b9084c82fc709e911eb359d26ec8b566b7919ad0 Mon Sep 17 00:00:00 2001
+From ea39c6f7c02c3a101539ca1b1fb2ed4cf5d03af2 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 09:56:04 +0000
 Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
@@ -42,7 +42,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../callers/declared-rpc-callers.generated.ts |   3 +
  .../rpc/dispatch/rpc-params-type-parity.ts    |   9 +-
  .../rpc/methods/lazy-rpc-method-groups.ts     |   5 +
- .../plugin-paired-frame-methods.test.ts       | 223 +++++++++++++
+ .../plugin-paired-frame-methods.test.ts       | 222 +++++++++++++
  .../plugins/plugin-paired-frame-methods.ts    | 209 ++++++++++++
  src/preload/api/plugins/plugin-host-api.ts    |   3 +
  src/preload/api/plugins/plugins-bridge.ts     |   3 +
@@ -55,7 +55,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/frames/plugin-frame-bridge.ts     |   3 +
  .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
  .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
- 31 files changed, 1708 insertions(+), 52 deletions(-)
+ 31 files changed, 1707 insertions(+), 52 deletions(-)
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
@@ -1232,19 +1232,19 @@ index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58
              desktop: input.desktop,
              panels: input.panels,
 diff --git a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-index 561876ce4879893a6cb62c17f38e884a0b6ba813..ddef8c7bb5f515b64f119d5eb1629a6566492483 100644
+index 34634d8f37aac67cf637662d793d41f256a565ec..95a1d12e5de119a21adf9bd1bf182a52d82a742a 100644
 --- a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
 +++ b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-@@ -2384,6 +2384,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
-   'plugins.invokeCommand': { phone: 'refused', teammate: 'refused' },
-   'plugins.list': { phone: 'refused', teammate: 'refused' },
-   'plugins.open': { phone: 'refused', teammate: 'refused' },
-+  'plugins.pairedFrame.call': { phone: 'refused', teammate: 'refused' },
-+  'plugins.pairedFrame.focus': { phone: 'refused', teammate: 'refused' },
-+  'plugins.pairedFrame.open': { phone: 'refused', teammate: 'refused' },
-   'plugins.panelAction': { phone: 'refused', teammate: 'refused' },
-   'plugins.readPanelEntry': { phone: 'refused', teammate: 'refused' },
-   'plugins.refresh': { phone: 'refused', teammate: 'refused' },
+@@ -1222,6 +1222,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
+   'plugins.invokeCommand': CALLERS_0,
+   'plugins.list': CALLERS_0,
+   'plugins.open': CALLERS_0,
++  'plugins.pairedFrame.call': CALLERS_0,
++  'plugins.pairedFrame.focus': CALLERS_0,
++  'plugins.pairedFrame.open': CALLERS_0,
+   'plugins.panelAction': CALLERS_0,
+   'plugins.readPanelEntry': CALLERS_0,
+   'plugins.refresh': CALLERS_0,
 diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
 index cc828f9f274c93c54668db3f3c8cd496d39f21d9..b23081e8386e96bf1141f78f722c0f81cef7e596 100644
 --- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
@@ -1283,10 +1283,10 @@ index 0faa3bf7315192345d63b72eb9714da181b29c1b..2342f071418373bc15d96e2fc4d1be23
        import('./plugins/plugins'),
 diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..98dbc61c5d0d21dd89f36d530617f2ce5cd1c14e
+index 0000000000000000000000000000000000000000..341df06bf6545accf13ea5ae98b3fcb2ca902378
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,222 @@
 +import { noClientBrowserPages } from '../../testing/no-client-browser-pages.test-fixtures'
 +import { mkdtemp, rm } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
@@ -1337,10 +1337,9 @@ index 0000000000000000000000000000000000000000..98dbc61c5d0d21dd89f36d530617f2ce
 +  const dispatcher = (): RpcDispatcher =>
 +    new RpcDispatcher({
 +      runtime: {
-+        getRuntimeId: () => 'runtime',
-+        registerSubscriptionCleanup: () => {},
-+        cleanupSubscription: () => {},
 +        parts: {
++          events: { subscriptions: { registerOwned: () => ({ releaseIfCurrent: () => {} }) } },
++          host: { getRuntimeId: () => 'runtime' },
 +          browser: noClientBrowserPages,
 +          catalog: {
 +            showManagedWorktree: async (selector: string) => {
@@ -1776,10 +1775,10 @@ index 0613a690e51c28a21b084c2ef44f1dd5ba0822a8..ec3be7d56106d737ede56d74baab442f
    readNewFileTemplate: (args: { pluginKey: string; newFileId: string }): Promise<string | null> =>
      ipcRenderer.invoke('plugins:readNewFileTemplate', args),
 diff --git a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-index c0c99883d05916ba702337f4eb0fa115c26cf7ef..119ad68af8fc894637d716e6808cd7b33b5c8fd0 100644
+index d092ad5688104210c12e59c137ebea055ee177e7..2cfa64c109a204c5b872f246e5cc58ab9656b2f9 100644
 --- a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
 +++ b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-@@ -314,6 +314,7 @@ export function EditorEditFileSurface({
+@@ -318,6 +318,7 @@ export function EditorEditFileSurface({
        fileId={activeFile.id}
        viewStateKey={`${editorViewStateKey}:plugin-editor:${customEditor.key}`}
        viewStateOwner={viewStateOwner}
@@ -1788,7 +1787,7 @@ index c0c99883d05916ba702337f4eb0fa115c26cf7ef..119ad68af8fc894637d716e6808cd7b3
        readOnly={activeFile.readOnly === true}
        onContentChange={handleContentChange}
 diff --git a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
-index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e70c1a336 100644
+index 256256c46bbd3de2c06f179543c04b2440f93abe..e23ec08fe59ef0b788f35ddc3d68cf8b9de66746 100644
 --- a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
 +++ b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
 @@ -15,6 +15,8 @@ import {
@@ -1809,7 +1808,7 @@ index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e
    content: string
    readOnly: boolean
    onContentChange: (content: string) => void
-@@ -72,6 +76,7 @@ export default function PluginCustomEditorFrame({
+@@ -73,6 +77,7 @@ export default function PluginCustomEditorFrame({
    fileId,
    viewStateKey,
    viewStateOwner,
@@ -1817,7 +1816,7 @@ index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e
    content,
    readOnly,
    onContentChange,
-@@ -120,9 +125,15 @@ export default function PluginCustomEditorFrame({
+@@ -122,9 +127,15 @@ export default function PluginCustomEditorFrame({
  
    const {
      entry: liveEntry,
@@ -1834,7 +1833,7 @@ index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e
    const progressRef = useRef<(step: 'delivered' | 'subscribed') => void>(() => {})
    const mergingRef = useRef<(merging: boolean) => void>(() => {})
    const countedRef = useRef(false)
-@@ -249,7 +260,9 @@ export default function PluginCustomEditorFrame({
+@@ -252,7 +263,9 @@ export default function PluginCustomEditorFrame({
    }, [fileId, host])
  
    if (entry.status === 'loading') {
@@ -1845,7 +1844,7 @@ index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e
        <FrameMessage>
          {t('auto.components.editor.PluginCustomEditorFrame.loading', 'Loading editor…')}
        </FrameMessage>
-@@ -296,6 +309,7 @@ export default function PluginCustomEditorFrame({
+@@ -299,6 +312,7 @@ export default function PluginCustomEditorFrame({
        style={captureSize ?? undefined}
        data-plugin-editor-surface={fileId}
      >

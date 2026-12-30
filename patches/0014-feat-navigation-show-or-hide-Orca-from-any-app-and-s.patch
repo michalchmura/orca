@@ -1,4 +1,4 @@
-From a22b6d21116363412ed278227fa4388cc91965cc Mon Sep 17 00:00:00 2001
+From fbee8732831a719c81875c01df912d2aff950eca Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -36,7 +36,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../shortcuts/use-keybinding-action-editor.ts |   8 +-
  .../use-unregistered-system-bindings.ts       |  27 +++
  .../navigation/worktree-keyboard-cycle.ts     |   8 +-
- .../reopen-closed-workspace-tab.ts            |   5 +-
+ .../reopen-closed-workspace-tab.ts            |   6 +-
  .../src/lib/keyboard/tab-number-shortcuts.ts  |   7 +-
  .../worktree-activation-nav-registration.ts   |  13 +-
  .../worktree-nav-view-history-replay.ts       |   8 +
@@ -47,7 +47,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../workspace-screen-recorder.ts              | 149 ++++++++++++
  .../slices/ui/app-rail-preview-history.ts     |  16 +-
  .../slices/ui/workspace-navigation-entry.ts   | 136 +++++++++++
- .../slices/ui/workspace-navigation-history.ts | 225 ++++++++----------
+ .../slices/ui/workspace-navigation-history.ts | 226 ++++++++----------
  .../ui/workspace-navigation-live-entry.ts     |   4 +-
  .../slices/ui/workspace-screen-entry.test.ts  | 223 +++++++++++++++++
  .../store/slices/ui/workspace-screen-entry.ts | 135 +++++++++++
@@ -58,7 +58,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 40 files changed, 1597 insertions(+), 177 deletions(-)
+ 40 files changed, 1599 insertions(+), 177 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -641,7 +641,7 @@ index e78a0d8b9b1815cf034e15e806384fcc1d428301..52e892b98db3dbaa8fb1de0cdc7ccbea
      uid: to,
      expected: select(botKey, to),
 diff --git a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
-index 17fc923ad81e545b4c04c10fbdeb1b2d2b710bde..e12959af538e16545b0dc1977996f04741419983 100644
+index 62523c9607648d9e36c06fcf59743fd0ac62f91e..13379134b3d477e602b6b4e028eea1d58d1f2154 100644
 --- a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
 +++ b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
 @@ -62,6 +62,8 @@ const STATIC_TITLE_COPY = {
@@ -654,19 +654,19 @@ index 17fc923ad81e545b4c04c10fbdeb1b2d2b710bde..e12959af538e16545b0dc1977996f047
    'worktree.history.forward': () =>
      translate('keybindings.title.57c4fb0edd', 'Worktree history forward'),
 diff --git a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
-index fca1dc8d1e0d0fec416f719f60ed33b490b17901..a80bfd659f3b44acbfe2fdc0ccb8003b48cd0155 100644
+index bdef1a2dda224864c48db5cc85295e64523d0704..b64aca86300f12c036b5cac09f74f45ce4a139ec 100644
 --- a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
 +++ b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
-@@ -41,6 +41,8 @@ export function buildShortcutDefinitionCatalog(
-     floatingWorkspaceShortcutsActive: boolean
-     /** Fail-open like the setting: only a profile stamped as new drops the board row. */
+@@ -43,6 +43,8 @@ export function buildShortcutDefinitionCatalog(
      workspaceBoardAvailable?: boolean
+     /** Their rows stay listed, but a switched-off action's chord is no conflict to show. */
+     unavailableActionIds?: readonly KeybindingActionId[]
 +    /** Show/hide bindings the OS refused; null where this client has no system-wide keys. */
 +    unregisteredSystemBindings?: readonly string[] | null
    },
    t: Translate = translate
  ): ShortcutDefinitionCatalog {
-@@ -61,7 +63,8 @@ export function buildShortcutDefinitionCatalog(
+@@ -63,7 +65,8 @@ export function buildShortcutDefinitionCatalog(
      ...hiddenKeybindingActionIds({
        disabledTuiAgents: options.disabledTuiAgents,
        workspaceBoardAvailable: options.workspaceBoardAvailable
@@ -676,7 +676,7 @@ index fca1dc8d1e0d0fec416f719f60ed33b490b17901..a80bfd659f3b44acbfe2fdc0ccb8003b
    ]
    // Rows, conflicts and the live map agree: an inactive action is neither listed nor checked.
    const groups = groupDefinitions(pluginDefinitions, inactiveActionIds)
-@@ -114,6 +117,16 @@ export function buildShortcutDefinitionCatalog(
+@@ -116,6 +119,16 @@ export function buildShortcutDefinitionCatalog(
        options.missionControlConflictMessage
      ])
    }
@@ -694,10 +694,10 @@ index fca1dc8d1e0d0fec416f719f60ed33b490b17901..a80bfd659f3b44acbfe2fdc0ccb8003b
      groups,
      definitions,
 diff --git a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
-index 19ba861b42d86190581110f581ab09623419e9df..11c863515d6727cebc78df37daac63efa4e1200a 100644
+index b28cd51ac0eca675b307f787070e3893dd16d0b4..141526377c770c53ee43c4624118774ca4ed6c49 100644
 --- a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
 +++ b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
-@@ -29,6 +29,7 @@ import { useTranslate } from '@/i18n/use-translate'
+@@ -30,6 +30,7 @@ import { useTranslate } from '@/i18n/use-translate'
  import { useEditableRunnablePluginCommands } from '@/lib/plugins/commands/plugin-command-board-alias'
  import { EMPTY_DISABLED_TUI_AGENTS } from './shortcut-groups'
  import { buildShortcutDefinitionCatalog } from './shortcut-definition-catalog'
@@ -705,7 +705,7 @@ index 19ba861b42d86190581110f581ab09623419e9df..11c863515d6727cebc78df37daac63ef
  import { useMacCapturedDigitChords } from './use-mac-captured-digit-chords'
  import { keybindingValidationErrorText } from './keybinding-diagnostic-text'
  import {
-@@ -69,6 +70,7 @@ export function useKeybindingActionEditor() {
+@@ -71,6 +72,7 @@ export function useKeybindingActionEditor() {
    const mountedRef = useMountedRef()
    const [errors, setErrors] = useState<KeybindingActionErrors>({})
    const macCapturedDigitChords = useMacCapturedDigitChords({ enabled: isMac })
@@ -713,17 +713,17 @@ index 19ba861b42d86190581110f581ab09623419e9df..11c863515d6727cebc78df37daac63ef
    const missionControlConflictMessage = t(
      'auto.components.settings.shortcutDefinitionCatalog.missionControlConflict',
      'Blocked by Mission Control. Remap here or change it in System Settings.'
-@@ -85,7 +87,8 @@ export function useKeybindingActionEditor() {
-           macCapturedDigitChords,
+@@ -88,7 +90,8 @@ export function useKeybindingActionEditor() {
            missionControlConflictMessage,
            floatingWorkspaceShortcutsActive,
--          workspaceBoardAvailable
-+          workspaceBoardAvailable,
+           workspaceBoardAvailable,
+-          unavailableActionIds
++          unavailableActionIds,
 +          unregisteredSystemBindings
          },
          t
        ),
-@@ -98,7 +101,8 @@ export function useKeybindingActionEditor() {
+@@ -102,7 +105,8 @@ export function useKeybindingActionEditor() {
        missionControlConflictMessage,
        platform,
        pluginCommands,
@@ -791,25 +791,29 @@ index a0e00ab53849dd5b46797a9aca19beaf4280b55e..48dad97bf9ffd8e07a44e018e0494fd4
    }
    return null
 diff --git a/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts b/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
-index 800aae517be009655d8311253882ba84e5dc65e3..d15157a7993cf19f2120abed7187a047cba2391a 100644
+index 5405c441160a1457f98971e929fa3c0a0fc79541..b60b36accce5f618ac13a0c7b14b4bd52c3afaac 100644
 --- a/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
 +++ b/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
-@@ -1,4 +1,4 @@
--import { isViewEntry } from '@/store/slices/ui/workspace-navigation-history'
-+import { historyEntryWorkspaceId } from '@/store/slices/ui/workspace-navigation-history'
+@@ -6,8 +6,8 @@ import { parseExecutionHostId } from '#shared/execution-host/execution-host'
+ import { withTimeout } from '#shared/concurrency/promise-timeout-fallback'
+ import {
+   findLastVisitedLiveWorkspaceId,
+-  isLiveEntry,
+-  isViewEntry
++  historyEntryWorkspaceId,
++  isLiveEntry
+ } from '@/store/slices/ui/workspace-navigation-history'
+ import { shownStartPage } from '@/store/slices/ui/start-page-state'
  import { useAppStore } from '@/store'
- import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
- import { runtimeEnvironmentIdForWorkspaceOwner } from '@/lib/workspace/ownership/resolve-owner'
-@@ -17,8 +17,7 @@ export function reopenClosedWorkspaceTab(activeWorktreeId: string | null): void
-   const state = useAppStore.getState()
-   // Closing the last tab lands on welcome without discarding the workspace navigation entry.
-   const previous = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
--  const worktreeId =
--    activeWorktreeId ?? (typeof previous === 'string' && !isViewEntry(previous) ? previous : null)
-+  const worktreeId = activeWorktreeId ?? historyEntryWorkspaceId(previous)
-   if (!worktreeId) {
-     return
+@@ -140,7 +140,7 @@ function lastWorkspaceInHistory(state: AppState): string | null {
+   if (typeof current === 'object' && current.kind === 'start-page') {
+     return findLastVisitedLiveWorkspaceId(history, index, state)
    }
+-  return typeof current === 'string' && !isViewEntry(current) ? current : null
++  return historyEntryWorkspaceId(current)
+ }
+ 
+ /** Undefined when main has nothing left to answer, so the press can act at once. */
 diff --git a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
 index 64c530d13f1de48c7d8381fd033721229edaa7b8..0aa5cfa7e67344a07021bd3b9f6d623d3654f44c 100644
 --- a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
@@ -1565,10 +1569,10 @@ index 0000000000000000000000000000000000000000..4add4dc6c444223f5db5beab09a0d52f
 +  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 +}
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7d952de5e 100644
+index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b86a38479 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-@@ -2,72 +2,43 @@ import { isStartPageHandingOver } from './start-page-state'
+@@ -2,72 +2,44 @@ import { isStartPageHandingOver } from './start-page-state'
  import { previewWorkspaceHistory } from './app-rail-preview-history'
  import type { StateCreator } from 'zustand'
  import type { AppState } from '../../types'
@@ -1604,6 +1608,7 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
 +  isViewEntry,
 +  type WorktreeNavHistoryEntry,
 +  type WorktreeNavHistorySimpleViewEntry,
++  type WorktreeNavHistoryTaskDetailEntry,
 +  type WorktreeNavHistoryViewEntry
 +} from './workspace-navigation-entry'
 +
@@ -1671,7 +1676,7 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
  export type WorktreeNavHistorySlice = {
    // Linear history, oldest -> newest.
    worktreeNavHistory: WorktreeNavHistoryEntry[]
-@@ -78,16 +49,28 @@ export type WorktreeNavHistorySlice = {
+@@ -78,16 +50,28 @@ export type WorktreeNavHistorySlice = {
  
    recordWorktreeVisit: (worktreeId: string) => void
    recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
@@ -1701,7 +1706,7 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
  
  export function setWorktreeNavActivator(fn: ActivateFn | null): void {
    activator = fn
-@@ -98,61 +81,14 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
+@@ -98,61 +82,14 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
    viewActivator = fn
  }
  
@@ -1765,7 +1770,7 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
  function isSameHistoryEntry(
    a: WorktreeNavHistoryEntry | undefined,
    b: WorktreeNavHistoryEntry
-@@ -186,6 +122,19 @@ export function isLiveEntry(
+@@ -186,6 +123,19 @@ export function isLiveEntry(
    return isViewEntry(entry) || isLiveWorkspaceHistoryEntry(entry, state, snap)
  }
  
@@ -1785,7 +1790,7 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
  // A duplicate returns the whole state, which would overwrite the activation's other changes.
  export function appendWorkspaceVisit(state: AppState, id: string): Partial<AppState> | null {
    const next = appendHistoryEntry(state, id)
-@@ -198,11 +147,17 @@ export function appendHistoryEntry(
+@@ -198,11 +148,17 @@ export function appendHistoryEntry(
    s: { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number },
    entry: WorktreeNavHistoryEntry
  ): { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number } {
@@ -1805,7 +1810,7 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
      return s
    }
  
-@@ -223,19 +178,19 @@ export function findLastVisitedLiveWorkspaceId(
+@@ -223,19 +179,19 @@ export function findLastVisitedLiveWorkspaceId(
    catalog: WorkspaceCatalog
  ): string | null {
    for (let i = index; i >= 0; i--) {
@@ -1830,8 +1835,8 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
        return i
      }
    }
-@@ -255,6 +210,10 @@ export function findPrevLiveNonTaskStackHistoryIndex(
-   return null
+@@ -290,6 +246,10 @@ export function taskHistoryDetail(
+           : null
  }
  
 +function isEntryOfView(entry: WorktreeNavHistoryEntry, view: AppState['activeView']): boolean {
@@ -1841,7 +1846,7 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
  /** Escape reveals the opener, which may be ahead of the composer after Back. */
  export function historyIndexAfterLeavingStartPage(
    state: AppState,
-@@ -267,12 +226,12 @@ export function historyIndexAfterLeavingStartPage(
+@@ -302,12 +262,12 @@ export function historyIndexAfterLeavingStartPage(
    }
    const matches = (entry: WorktreeNavHistoryEntry): boolean => {
      if (view === 'terminal') {
@@ -1849,14 +1854,14 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
 +      return historyEntryWorkspaceId(entry) === state.activeWorktreeId
      }
      if (view === 'tasks') {
-       return isTaskStackEntry(entry)
+       return isSameHistoryEntry(entry, taskHistoryDetail(state.taskPageData) ?? 'tasks')
      }
 -    return view === 'automations' ? isAutomationsHistoryEntry(entry) : entry === view
 +    return view === 'automations' ? isAutomationsHistoryEntry(entry) : isEntryOfView(entry, view)
    }
    for (let distance = 1; distance < history.length; distance++) {
      if (cursor >= distance && matches(history[cursor - distance])) {
-@@ -325,10 +284,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
+@@ -360,10 +320,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
  
    recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
@@ -1886,7 +1891,7 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
  function navigateToIndex(
    get: () => AppState,
    set: (partial: Partial<AppState>) => void,
-@@ -371,10 +347,15 @@ function navigateToIndex(
+@@ -406,10 +383,15 @@ function navigateToIndex(
          )
          return
        }
@@ -1905,18 +1910,18 @@ index e150c59535e493f844ecd94fba5089ab7863a303..b45a498ab8210d684e5b9e364eb312c7
      }
    } finally {
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
-index 1db0c62486d4810a4fe48df4c62e5bb4923728e6..f34bea7b994500d4320ce9b143e08341e8d565d5 100644
+index 8a90fb7e3edf218f062eadf59bac2d74e72d8095..589e41c080d0d18d84387007bce82b0968d0eb37 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
-@@ -3,6 +3,7 @@ import type { WindowOwnershipSnapshot } from '../../../../../shared/window-owner
- import { findFirstIndexedWorktree } from '../../../lib/workspace/ownership/worktree-runtime-owner-index'
+@@ -4,6 +4,7 @@ import { findFirstIndexedWorktree } from '../../../lib/workspace/ownership/workt
  import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
+ import { findFolderWorkspaceRecord } from '../../workspaces/catalog/folder-workspace-record-index'
  import type { AppState } from '../../types'
 +import type { WorkspaceScreenEntry } from './workspace-screen-entry'
  import {
    selectFolderWorkspaces,
    selectWorktreesByRepo
-@@ -12,10 +13,11 @@ type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
+@@ -13,10 +14,11 @@ type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
  
  /** True when a workspace history entry still exists and is owned by the current window. */
  export function isLiveWorkspaceHistoryEntry(
@@ -1928,7 +1933,7 @@ index 1db0c62486d4810a4fe48df4c62e5bb4923728e6..f34bea7b994500d4320ce9b143e08341
 +  const entry = typeof historyEntry === 'string' ? historyEntry : historyEntry.worktreeId
    const workspaceScope = parseWorkspaceKey(entry)
    if (workspaceScope?.type === 'folder') {
-     const folder = selectFolderWorkspaces(state).find(
+     const folder = findFolderWorkspaceRecord(
 diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..af20a9a345c952e4600f1039aadd069dee9ef931
@@ -2366,7 +2371,7 @@ index 75e55cdfac95fadd6538c6a3e495bb78175980f1..bad08c85e57d1c20110b09290918d2dd
    }
  ]
 diff --git a/src/shared/keybindings/definitions-core-4.ts b/src/shared/keybindings/definitions-core-4.ts
-index 94fc2f8fdb6e8a30b413cb3a612b023b7deaa91e..f1b4f98a934b4f7510a6bdb120be2c3e3eadeca9 100644
+index dc356020fb1517df1d68e0b4915176b94131b477..f553eb61c3a0880735458b13ee1506c376b4a21e 100644
 --- a/src/shared/keybindings/definitions-core-4.ts
 +++ b/src/shared/keybindings/definitions-core-4.ts
 @@ -1,16 +1,27 @@
@@ -2510,7 +2515,7 @@ index 0000000000000000000000000000000000000000..4678a6e21fdaae203b2504bff99777f8
 +  })
 +})
 diff --git a/src/shared/keybindings/types.ts b/src/shared/keybindings/types.ts
-index 70693dcc0631628d30b4bcef49623134feaa9c69..13c634ec4f5ae4ecd0624f6790b0cdf587110526 100644
+index 8a9b22a0655aec756612999a9436fee68fa834d6..a0ae1dba8185219d6199cd539d559dfcfc89bf6c 100644
 --- a/src/shared/keybindings/types.ts
 +++ b/src/shared/keybindings/types.ts
 @@ -34,6 +34,7 @@ export type KeybindingActionId =

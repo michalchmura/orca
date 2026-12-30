@@ -1,7 +1,7 @@
-From a995e185608ce762da894ab8767580744592f6f6 Mon Sep 17 00:00:00 2001
+From af28efc34d28dafae749ceeeafb3b76db5e40d7b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sat, 19 Dec 2026 13:37:18 +0000
-Subject: [PATCH 3/3] feat(orcad): open a server plugin's panel in a paired
+Subject: [PATCH] feat(orcad): open a server plugin's panel in a paired
  desktop's browser
 
 A headless orca-server hosts plugins, but a paired desktop draws only the
@@ -33,8 +33,8 @@ Custom editors and the desktop sidebar still need the desktop app.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/cli/plugins/view/plugin-open-reply.ts     |  26 ++
- src/cli/plugins/view/plugin-view.ts           |  13 +-
+ src/cli/plugins/view/plugin-open-reply.ts     |  14 +
+ src/cli/plugins/view/plugin-view.ts           |   9 +-
  .../orcad/host-runtime/orcad-plugin-host.ts   |  30 +-
  .../plugin-panel-gateway-grants.test.ts       |  65 +++++
  .../plugin-panel-gateway-grants.ts            | 167 +++++++++++
@@ -43,9 +43,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugin-panel-gateway-http.ts              | 263 ++++++++++++++++++
  .../plugin-panel-gateway-open.ts              |  60 ++++
  .../plugin-panel-gateway-pages.ts             | 169 +++++++++++
- .../plugin-panel-gateway.ts                   | 176 ++++++++++++
- src/main/plugins/view/plugin-view-desktop.ts  |  12 +
- 12 files changed, 1270 insertions(+), 13 deletions(-)
+ .../plugin-panel-gateway.ts                   | 174 ++++++++++++
+ .../plugins/view/plugin-view-replies.ts       |  12 +
+ 12 files changed, 1256 insertions(+), 9 deletions(-)
  create mode 100644 src/cli/plugins/view/plugin-open-reply.ts
  create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.test.ts
  create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.ts
@@ -58,25 +58,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/src/cli/plugins/view/plugin-open-reply.ts b/src/cli/plugins/view/plugin-open-reply.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..63c5da7d86816993bd58e229f16ed0b1ef5374a3
+index 0000000000000000000000000000000000000000..c4dad4dcb771fd831bfae1ecfc72ed79884fbe0b
 --- /dev/null
 +++ b/src/cli/plugins/view/plugin-open-reply.ts
-@@ -0,0 +1,26 @@
-+/** What `plugins.open` answers: desktop panels and editors, or a headless server's panel link. */
-+export type PluginOpenReply =
-+  | { pluginKey: string; kind: 'panel'; panelId: string; title: string }
-+  | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }
-+  | {
-+      pluginKey: string
-+      kind: 'link'
-+      panelId: string
-+      title: string
-+      url: string
-+      host: string
-+      expiresAt: string
-+    }
+@@ -0,0 +1,14 @@
++import type { PluginViewOpenResult } from '#shared/plugins/view/plugin-view-replies'
 +
-+export function formatPluginOpenReply(result: PluginOpenReply): string {
++export function formatPluginOpenReply(result: PluginViewOpenResult): string {
 +  if (result.kind === 'panel') {
 +    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
 +  }
@@ -89,26 +77,15 @@ index 0000000000000000000000000000000000000000..63c5da7d86816993bd58e229f16ed0b1
 +  )
 +}
 diff --git a/src/cli/plugins/view/plugin-view.ts b/src/cli/plugins/view/plugin-view.ts
-index a7691c7fbe5a20ff57b8c9e63d9c678af62624b5..f83a60d93360ea64d67b357725b0b72c27a6a497 100644
+index 2e7e6d26f92587696f26607e11aa364d304e2618..11d0886e1e38a4b6b8fe5b5d87a336a09300c090 100644
 --- a/src/cli/plugins/view/plugin-view.ts
 +++ b/src/cli/plugins/view/plugin-view.ts
 @@ -1,3 +1,4 @@
-+import { formatPluginOpenReply, type PluginOpenReply } from './plugin-open-reply'
++import { formatPluginOpenReply } from './plugin-open-reply'
  import { mkdir, writeFile } from 'node:fs/promises'
  import { dirname, isAbsolute, join, resolve } from 'node:path'
- import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
-@@ -65,10 +66,6 @@ export type PluginShotSaved = {
-   notes?: string[]
- }
- 
--type PluginOpenReply =
--  | { pluginKey: string; kind: 'panel'; panelId: string; title: string }
--  | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }
--
- // Why above the host's 20s: the host waits up to 15s for the panel to draw, then captures.
- const SHOT_RPC_TIMEOUT_MS = 30_000
- // Above the host's 4s per act.
-@@ -256,13 +253,7 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
+ import type { PluginShotNotShown } from '#shared/plugins/view/plugin-view-replies'
+@@ -226,13 +227,7 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
        ...(panelId === undefined ? {} : { panelId }),
        ...(editor === undefined ? {} : { filePath: resolveHostPluginPath(ctx, editor) })
      })
@@ -124,7 +101,7 @@ index a7691c7fbe5a20ff57b8c9e63d9c678af62624b5..f83a60d93360ea64d67b357725b0b72c
    'plugin shot': async (ctx) => {
      const region = chromeShotRegion(ctx)
 diff --git a/src/main/orcad/host-runtime/orcad-plugin-host.ts b/src/main/orcad/host-runtime/orcad-plugin-host.ts
-index 1b63b4007c9f1e711679a5ff75a401455303ada8..b1085f40dc5c37dafac1cb002b307cf89985ed9d 100644
+index adf359466bfb63c757155f8c8503c759183f2149..e64eb6e7c1e53536257e9c487245cff5216cdae2 100644
 --- a/src/main/orcad/host-runtime/orcad-plugin-host.ts
 +++ b/src/main/orcad/host-runtime/orcad-plugin-host.ts
 @@ -41,8 +41,14 @@ import {
@@ -1249,19 +1226,17 @@ index 0000000000000000000000000000000000000000..e487ee6a670a2dcc79bdf42bd0f9e6ed
 +}
 diff --git a/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway.ts b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..39951c3084ea389a32d67710f8e813b0c0b93dc3
+index 0000000000000000000000000000000000000000..d98bd2463bc58810f6ae4a909c24e842368e41fe
 --- /dev/null
 +++ b/src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway.ts
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,174 @@
 +import { createServer, type Server } from 'node:http'
 +import { hostname } from 'node:os'
 +import { FRAME_EVENTS } from '../../../../shared/plugins/frames/plugin-frame-bridge'
 +import { pluginEvent } from '../../../../shared/plugins/frames/plugin-protocol'
 +import type { PluginService } from '../../../plugins/plugin-service'
-+import type {
-+  PluginViewDesktop,
-+  PluginViewOpenResult
-+} from '../../../plugins/view/plugin-view-desktop'
++import type { PluginViewOpenResult } from '../../../../shared/plugins/view/plugin-view-replies'
++import type { PluginViewDesktop } from '../../../plugins/view/plugin-view-desktop'
 +import { PluginPanelGatewayGrants } from './plugin-panel-gateway-grants'
 +import {
 +  createPluginPanelGatewayHandler,
@@ -1429,11 +1404,11 @@ index 0000000000000000000000000000000000000000..39951c3084ea389a32d67710f8e813b0
 +    }
 +  }
 +}
-diff --git a/src/main/plugins/view/plugin-view-desktop.ts b/src/main/plugins/view/plugin-view-desktop.ts
-index 4c556b08950e815da301b5c7a077312eeafb1f1c..244c86763ed91a89a9d7b5815ca2f7a7658c7d89 100644
---- a/src/main/plugins/view/plugin-view-desktop.ts
-+++ b/src/main/plugins/view/plugin-view-desktop.ts
-@@ -42,6 +42,18 @@ import {
+diff --git a/src/shared/plugins/view/plugin-view-replies.ts b/src/shared/plugins/view/plugin-view-replies.ts
+index f8068606ea25d86e8f939d2a1d622d8485789169..2cf79452de5d818f123ce6276125071d0c0367ad 100644
+--- a/src/shared/plugins/view/plugin-view-replies.ts
++++ b/src/shared/plugins/view/plugin-view-replies.ts
+@@ -8,6 +8,18 @@ import type {
  export type PluginViewOpenResult =
    | { pluginKey: string; kind: 'panel'; panelId: string; title: string }
    | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }

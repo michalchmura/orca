@@ -1,4 +1,4 @@
-From 12c3ff3ae985469931a9f57dec4b5ddeaf7974a5 Mon Sep 17 00:00:00 2001
+From 0fa66d781f3e7c55d6253f2cca21fd6cc5986095 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 12:12:43 +0000
 Subject: [PATCH] feat(plugins): open a chat at a message with workspace.open
@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/cli/skills/bundled-skill-guides.ts        |   8 +-
  .../references/host-api.md                    |   8 +-
  .../view/plugin-host-renderer-actions.ts      |  31 +-
- .../view/plugin-view-desktop-binding.test.ts  |  89 ++++++
+ .../view/plugin-view-desktop-binding.test.ts  |  90 ++++++
  .../view/plugin-view-desktop-binding.ts       |  21 +-
  .../plugins/view/plugin-view-reply-schema.ts  |   8 +-
  .../plugin-host-workspace-method-bindings.ts  |  15 +-
@@ -48,7 +48,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/workers/plugin-host-api-1-11.ts   |   3 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../plugin-host-api-workspace-methods.ts      |  16 +-
- 38 files changed, 1384 insertions(+), 60 deletions(-)
+ 38 files changed, 1385 insertions(+), 60 deletions(-)
  create mode 100644 src/main/plugins/view/plugin-view-desktop-binding.test.ts
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-workspace-open-chat.test.ts
  create mode 100644 src/renderer/src/components/bots/groups/use-bot-group-message-link.test.ts
@@ -140,7 +140,7 @@ index bf540529376751b178cd805770963f7f15f77a39..e31542651a921d32a48e45659f6e3a37
      }
      /** Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again. Since host API 1.5. */
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index ddb4bf2112f3453affdf917bc48be5b4c4c2ba9c..5cbacfd05ecb7a6664c9234ce07c927148d2e681 100644
+index b88f510c248bc15d1434b9a3ac5a0a5acbfbdd0c..0f502470f0d7b40b8be246dfd599917d21e92cd5 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -3938,7 +3938,7 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
@@ -282,10 +282,10 @@ index 300f47c39199d16d22eea9473cb2aadd44d8c4b1..a5b07cd97b08464a4c450da99a64c4f7
  }
 diff --git a/src/main/plugins/view/plugin-view-desktop-binding.test.ts b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f75141652965d846f1ba924416a508781470caf
+index 0000000000000000000000000000000000000000..7b35998230ee1bf00ea43752f18ecacdbd5fc11f
 --- /dev/null
 +++ b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,90 @@
 +import { afterEach, expect, it, vi } from 'vitest'
 +import { structuredAgentSessionTabId } from '#shared/agent-session/view/structured-agent-session-projection'
 +import { partialRuntimeStore } from '../../runtime/construction/test-context/runtime-store-partial-fixture'
@@ -336,13 +336,14 @@ index 0000000000000000000000000000000000000000..3f75141652965d846f1ba924416a5087
 +it('asks the window that holds the chat, for the workspace ids plugins are given', async () => {
 +  const runtime = new OrcaRuntimeService(partialRuntimeStore())
 +  const listed = { id: 'repo-1::/work/a', host: 'runtime:env-1' as const }
-+  const held = runtime.resolveWorkspaceIdentity(listed.id, listed.host)
-+  vi.spyOn(runtime.windowOwnership, 'hasNonMainOwners').mockReturnValue(true)
-+  vi.spyOn(runtime.windowOwnership.groups, 'ownerOfTab').mockImplementation((workspace, tabId) =>
-+    JSON.stringify(workspace) === JSON.stringify(held) &&
-+    tabId === structuredAgentSessionTabId('chat-1')
-+      ? 'second'
-+      : 'main'
++  const held = runtime.parts.catalog.resolveWorkspaceIdentity(listed.id, listed.host)
++  vi.spyOn(runtime.parts.window.windowOwnership, 'hasNonMainOwners').mockReturnValue(true)
++  vi.spyOn(runtime.parts.window.windowOwnership.groups, 'ownerOfTab').mockImplementation(
++    (workspace, tabId) =>
++      JSON.stringify(workspace) === JSON.stringify(held) &&
++      tabId === structuredAgentSessionTabId('chat-1')
++        ? 'second'
++        : 'main'
 +  )
 +  let published = true
 +  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the binding reads only these fields of a listed workspace.
@@ -376,7 +377,7 @@ index 0000000000000000000000000000000000000000..3f75141652965d846f1ba924416a5087
 +  expect(vi.mocked(requestPluginViewFromRenderer).mock.lastCall![0]).toEqual({ key: 'second' })
 +})
 diff --git a/src/main/plugins/view/plugin-view-desktop-binding.ts b/src/main/plugins/view/plugin-view-desktop-binding.ts
-index 4384e3e43dd01ad4f303daaa003a12c71576b2b3..a94671360ad2780a66a5f5a87c025a31e305320c 100644
+index 3ff69eb4115ddfc6837d3d0e116d619fae43a984..027a92f5c2ff2c6b91426838a5aec7c7181a0182 100644
 --- a/src/main/plugins/view/plugin-view-desktop-binding.ts
 +++ b/src/main/plugins/view/plugin-view-desktop-binding.ts
 @@ -12,7 +12,9 @@ import {
@@ -521,7 +522,7 @@ index 0000000000000000000000000000000000000000..75e35c4cd96a43d09992bcf42d939013
 +  expect(runtimeRpc).not.toHaveBeenCalled()
 +})
 diff --git a/src/renderer/src/components/bots/chats/bot-session-open.ts b/src/renderer/src/components/bots/chats/bot-session-open.ts
-index 068d4c6929b4c2f181360d5947bb0965293b2cb7..abbd4770d2bf68d226d5434538df450cf1792bdb 100644
+index 401cc602b520caf298a559968efbdd5bc94b5df0..0acc3faf612c0cafc314d2ec173f263de7e67d55 100644
 --- a/src/renderer/src/components/bots/chats/bot-session-open.ts
 +++ b/src/renderer/src/components/bots/chats/bot-session-open.ts
 @@ -1,5 +1,8 @@
@@ -534,7 +535,7 @@ index 068d4c6929b4c2f181360d5947bb0965293b2cb7..abbd4770d2bf68d226d5434538df450c
  import { focusOpenSessionInTwinRow } from '@/lib/agent-session/open/twin-row-session-focus'
  import { cancelPendingBotThreadOpen } from '@/lib/agent-session/open/bot-thread-open-lifecycle'
  import { targetBotChatLatest } from '@/lib/agent-session/open/bot-link-item-target'
-@@ -93,15 +96,16 @@ function clickBotOpen(): ChatOpenIntent {
+@@ -106,15 +109,16 @@ function clickBotOpen(): ChatOpenIntent {
   * Opens one of the bot's chats as a focused tab, on the host that runs the bot. `intent` starts at the
   * user's click (a new chat's starts before the host made it); absent, the click is now. Retry is a
   * new click that repeats both steps for this same chat, so a home that failed to load gets another
@@ -554,7 +555,7 @@ index 068d4c6929b4c2f181360d5947bb0965293b2cb7..abbd4770d2bf68d226d5434538df450c
    if (signal?.aborted) {
      intent.stop()
      return false
-@@ -139,7 +143,7 @@ export async function openBotChatTab(
+@@ -152,7 +156,7 @@ export async function openBotChatTab(
      }
      return activateAiVaultStructuredSession(
        { structuredSession: { sessionId, workspaceId: folderWorkspaceKey(bot.folderWorkspaceId) } },
@@ -563,7 +564,7 @@ index 068d4c6929b4c2f181360d5947bb0965293b2cb7..abbd4770d2bf68d226d5434538df450c
        botTarget(bot)
      )
    }
-@@ -165,7 +169,7 @@ export async function openBotChatTab(
+@@ -178,7 +182,7 @@ export async function openBotChatTab(
    const workspaceId = folderWorkspaceKey(bot.folderWorkspaceId)
    return activateAiVaultStructuredSession(
      { structuredSession: { sessionId, workspaceId } },
@@ -572,7 +573,7 @@ index 068d4c6929b4c2f181360d5947bb0965293b2cb7..abbd4770d2bf68d226d5434538df450c
      target
    )
  }
-@@ -173,9 +177,11 @@ export async function openBotChatTab(
+@@ -186,9 +190,11 @@ export async function openBotChatTab(
  export async function openReviewedBotChat(
    bot: Bot,
    sessionId: string,
@@ -618,7 +619,7 @@ index 5ce5ea9e3e88788fddf6bb7d5f125ef7063ff370..df1b47fe4c9c70f416db7a601b80fc25
      [revealRow, scrollMessageToTop]
    )
 diff --git a/src/renderer/src/components/bots/groups/BotGroupChat.tsx b/src/renderer/src/components/bots/groups/BotGroupChat.tsx
-index c7414e96b7a19e3824e6a1b144ab9b0ff64dfc0b..92cafafb110d11d11459799763a84cd3a732d6ab 100644
+index e30d88388e35f991c2890aff4d3f367d2fe14b30..cc576eb431e4d8e4992f4f0ebbb81681c048700e 100644
 --- a/src/renderer/src/components/bots/groups/BotGroupChat.tsx
 +++ b/src/renderer/src/components/bots/groups/BotGroupChat.tsx
 @@ -44,6 +44,7 @@ import { useBotGroupLinkContextFor, type BotGroupRoomLinks } from './use-bot-gro
@@ -1061,7 +1062,7 @@ index 0000000000000000000000000000000000000000..bc7c66531f29cd4e4ac13bb8dd33d2ca
 +  }, [folded, itemId, rootRef, scrollMessageToTop])
 +}
 diff --git a/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx b/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
-index a39cb637a59361f3517e4d2092ea6449ce08aec1..bab2ee1d5aba7f19a893d002cc03b9b297ddf155 100644
+index cd4e94312403401ea71abfd2cd994bdb4b97743f..63e69775527260670045301ad266e286bc03fa2f 100644
 --- a/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
 +++ b/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
 @@ -1,6 +1,6 @@
@@ -1934,7 +1935,7 @@ index 2ab9582b960be447cd182b19e9194a674f8c44ec..2a2036af7d40d4dc230e18106807bad0
          endPluginShotReplay()
          usePluginViewCaptureStore.getState().end(request.captureId)
 diff --git a/src/renderer/src/lib/agent-session/open/activate-ai-vault-structured-session.ts b/src/renderer/src/lib/agent-session/open/activate-ai-vault-structured-session.ts
-index 608d439f1a1c18b7944ce64d3090726c0c4a3577..6fbfd2e8f8a56173a187bc3262d9667ec9e640da 100644
+index 87ad8ba972a4eb749b8e1c12915fd122ea4fe0c9..ca2fb145cfde0db335c691cf50929c135d00076b 100644
 --- a/src/renderer/src/lib/agent-session/open/activate-ai-vault-structured-session.ts
 +++ b/src/renderer/src/lib/agent-session/open/activate-ai-vault-structured-session.ts
 @@ -15,6 +15,7 @@ import type { AiVaultSession } from '../../../../../shared/ai-vault/contracts/ai
@@ -1988,7 +1989,7 @@ index 608d439f1a1c18b7944ce64d3090726c0c4a3577..6fbfd2e8f8a56173a187bc3262d9667e
    const source = {
      kind: 'history',
      structuredSession: session.structuredSession,
-@@ -113,7 +136,8 @@ export async function activateAiVaultStructuredSession(
+@@ -114,7 +137,8 @@ export async function activateAiVaultStructuredSession(
          current: () => current() && options?.deps?.current?.() !== false,
          feedback: options?.feedback ?? options?.deps ?? structuredSessionOpenFeedback,
          retry,
@@ -1998,7 +1999,7 @@ index 608d439f1a1c18b7944ce64d3090726c0c4a3577..6fbfd2e8f8a56173a187bc3262d9667e
        })
        if (outcome === 'superseded') {
          options?.onSuperseded?.()
-@@ -128,6 +152,7 @@ export async function activateAiVaultStructuredSession(
+@@ -129,6 +153,7 @@ export async function activateAiVaultStructuredSession(
      if (result.kind === 'superseded') {
        options?.onSuperseded?.()
      }

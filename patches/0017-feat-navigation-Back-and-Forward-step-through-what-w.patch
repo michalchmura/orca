@@ -1,4 +1,4 @@
-From 9a77de411caa90fc80fca5ee2baeae62fdd96a29 Mon Sep 17 00:00:00 2001
+From 439826075103181fc6619c635302aeea476fc3e0 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 17:20:54 +0000
 Subject: [PATCH] feat(navigation): Back and Forward step through what was
@@ -56,9 +56,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../screen-history/workspace-screen-layout.ts |  60 ++++++--
  .../workspace-screen-recorder.ts              |  57 ++++++-
  .../src/store/navigation/view-places.ts       |  75 ++++++++++
- .../store/slices/ui/ui-slice-task-actions.ts  |  11 +-
+ .../store/slices/ui/ui-slice-task-actions.ts  |  10 +-
  .../slices/ui/workspace-navigation-entry.ts   |  27 +++-
- .../slices/ui/workspace-navigation-history.ts |  51 +++++--
+ .../slices/ui/workspace-navigation-history.ts |  54 +++++--
  .../slices/ui/workspace-screen-entry.test.ts  |  71 ++++++++-
  .../store/slices/ui/workspace-screen-entry.ts |  98 +++++++++++-
  .../plugins/frames/plugin-frame-bridge.ts     |   4 +-
@@ -68,7 +68,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../workers/plugin-host-api-panel-methods.ts  |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../workers/plugin-host-method-spec.ts        |   1 +
- 53 files changed, 1152 insertions(+), 92 deletions(-)
+ 53 files changed, 1154 insertions(+), 92 deletions(-)
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-history-method-bindings.ts
  create mode 100644 src/renderer/src/components/bots/settings-view/use-bot-settings-history.ts
  create mode 100644 src/renderer/src/components/plugins/frames/use-plugin-frame-history.test.tsx
@@ -81,7 +81,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/plugins/workers/plugin-host-api-history.ts
 
 diff --git a/config/oxlint-plugins/app-store-action-keys.mjs b/config/oxlint-plugins/app-store-action-keys.mjs
-index 08726c0fe31c28327ed50419da0f6ade860ed9d8..849058aad42222f4cbc5c3fac49c89908141def0 100644
+index d7c0e42ba77c8df18b6413bfd88beb8ee98c95e0..68f3f91469c37adf402fd3c181ad619e8f29af27 100644
 --- a/config/oxlint-plugins/app-store-action-keys.mjs
 +++ b/config/oxlint-plugins/app-store-action-keys.mjs
 @@ -86,6 +86,7 @@ const ACTION_KEY_LIST = [
@@ -93,7 +93,7 @@ index 08726c0fe31c28327ed50419da0f6ade860ed9d8..849058aad42222f4cbc5c3fac49c8990
    'hydrateWorkspaceSession hydrateWorkspaceSpaceFromCache importCookiesFromBrowser',
    'importCookiesToProfile importNestedRepos initGitHubCache',
 @@ -133,6 +134,7 @@ const ACTION_KEY_LIST = [
-   'recordClientHostedBrowserCloseIntents recordClosedChatTab recordFeatureInteraction',
+   'recordClientHostedBrowserCloseIntents recordClosedChatTab recordClosedTerminalTab recordFeatureInteraction',
    'recordPairedTerminalTabCloseIntent recordSshRepoReadoptions recordTaskOpenAct recordTaskRepoPick recordTerminalInput',
    'recordViewVisit recordWorkspaceDocVisit recordWorktreeVisit',
 +  'recordScreenVisit',
@@ -101,7 +101,7 @@ index 08726c0fe31c28327ed50419da0f6ade860ed9d8..849058aad42222f4cbc5c3fac49c8990
    'refreshClaudeUsage refreshCodexRateLimitsForTarget refreshCodexUsage',
    'refreshCopilotRateLimits refreshCurrentOrcaProfileAuth refreshCursorRateLimits',
 diff --git a/docs/reference/plugin-host-api.md b/docs/reference/plugin-host-api.md
-index e0694a07814c0b97c3a925c94cfcd9cef2e11ad1..5f6735e5f7e70c49e39f33d87dcd49dbc813d5a2 100644
+index 873cb9b90333bfbdeb279d9805125f5cb20d1894..17ce528f4711634410e50c576c346bfbdce35f30 100644
 --- a/docs/reference/plugin-host-api.md
 +++ b/docs/reference/plugin-host-api.md
 @@ -2,7 +2,7 @@
@@ -254,7 +254,7 @@ index 621ae6708e69eb09528d2027ef9c14f2473ac563..2eebbaacf39b584714943edf3e46e91b
      'editor.document': EditorDocument
      /** Custom editors: post pending edits before a save; Orca waits for a returned promise. */
 diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
-index 4d3b4c4ea737a955c696881b0d23e81f0c7069fc..ca2fa195c3d376077c142eecc7d8e893cd2d294e 100644
+index 1c724cc855523ed931087af071dca12cc2011a1d..cf548c816296d2d2745f12d051038ee1203ee573 100644
 --- a/resources/plugins/types/orca-host.d.ts
 +++ b/resources/plugins/types/orca-host.d.ts
 @@ -1,5 +1,5 @@
@@ -290,7 +290,7 @@ index 4d3b4c4ea737a955c696881b0d23e81f0c7069fc..ca2fa195c3d376077c142eecc7d8e893
      "plugin.request": {
        params: { name: string; input?: JsonValue; timeoutMs?: number }
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 895c89331ce4d41eabee3b2030a61a8af12cd584..3317ec4ea2a8cbfd7ea59f763971c0d56395e27c 100644
+index a71f0f0fc7973c1ef9015098fadb14b3f8de9b06..bd8d9260d3b3c53925d95290699c45239905b138 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -3922,6 +3922,7 @@ const ORCA_PLUGIN_AUTHORING_EVENTS_REFERENCE_MARKDOWN = [
@@ -342,7 +342,7 @@ index c14251a136df264771d0fcaf0c3f4bc4fe9a8962..96ca3519bfb78b7c524e849bce52b862
  - `'editor.flush': undefined`: Custom editors: post pending edits before a save; Orca waits for a returned promise.
  
 diff --git a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
-index 473ba28dab7d65c74b521fda3412b3a32b2d3b19..ed8e5de23a306dfa2c9250c7ba4ff6be0ff8282f 100644
+index 5c856e4d3d072fa035a329f7531f4100d2410d66..6b992594485272189480aa83cd9757e6e9290227 100644
 --- a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 +++ b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 @@ -2,12 +2,12 @@
@@ -435,10 +435,10 @@ index 2f60514c24b8287be7d3f375d046c198d80b6616..657ff36081f3a3277df029e02a696b37
      setSelectedSlug(null)
    }
 diff --git a/src/renderer/src/components/bots/panel/BotActivityPanel.tsx b/src/renderer/src/components/bots/panel/BotActivityPanel.tsx
-index 322ca07e3b4c87ab47630b0bb16f55e832d58d46..da3d7b0bbcb9112ce178ebb97ded0947f87720e6 100644
+index c78ffd39873402bf67b2cb4c861c30833bc9b8c6..cb53e856506b772120ed37fb5c31fb6dad7c969d 100644
 --- a/src/renderer/src/components/bots/panel/BotActivityPanel.tsx
 +++ b/src/renderer/src/components/bots/panel/BotActivityPanel.tsx
-@@ -41,6 +41,7 @@ import {
+@@ -40,6 +40,7 @@ import {
    setBotSettingsPlace,
    useBotSettingsPlace
  } from '@/lib/bots/settings/bot-settings-place'
@@ -446,7 +446,7 @@ index 322ca07e3b4c87ab47630b0bb16f55e832d58d46..da3d7b0bbcb9112ce178ebb97ded0947
  import { BotSettingsView } from '../settings-view/BotSettingsView'
  import {
    BOT_ITEM_GROUP_IDS,
-@@ -124,6 +125,7 @@ function BotActivityForBot({ bot }: { bot: Bot }): React.JSX.Element {
+@@ -122,6 +123,7 @@ function BotActivityForBot({ bot }: { bot: Bot }): React.JSX.Element {
  
  function BotActivityOrSettings({ bot }: { bot: Bot }): React.JSX.Element {
    const settings = useBotSettingsPlace('panel', bot)
@@ -455,7 +455,7 @@ index 322ca07e3b4c87ab47630b0bb16f55e832d58d46..da3d7b0bbcb9112ce178ebb97ded0947
    if (!settings) {
      return (
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
-index 8eb386bee9de24d643df829543ed7e513c612ee3..c70db30f7b3583ea269d6d26f266e9fc36e21b78 100644
+index c8dc888a9a3b24220f88993fc59b5809482a3572..50087e803654413d5117e654be855a4aade28a06 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
 @@ -26,6 +26,7 @@ import {
@@ -466,10 +466,10 @@ index 8eb386bee9de24d643df829543ed7e513c612ee3..c70db30f7b3583ea269d6d26f266e9fc
    type BotSettingsHost,
    type BotSettingsPage,
    botSettingsPageTitle,
-@@ -174,6 +175,7 @@ export function BotSettingsView({
-     [bot]
+@@ -179,6 +180,7 @@ export function BotSettingsView({
+     () => (host === 'panel' ? registerBotSettingsPanelLeave(guards.ask) : undefined),
+     [guards, host]
    )
-   const guards = useMemo(() => createBotSettingsLeaveGuards(), [])
 +  useEffect(() => holdBotSettingsLeaveCheck(host, guards.ask), [guards, host])
    // The subpage Back left, whose row takes focus on the root, and the root scroll position to restore.
    const cameFrom = useRef<BotSettingsPage | null>(null)
@@ -913,7 +913,7 @@ index 8761d9de250f0993b45690a262f8830b6b20e7d8..2ad96798a87b2fe2fd9d0c2213e64e12
  }
  
 diff --git a/src/renderer/src/components/plugins/list/PluginManager.tsx b/src/renderer/src/components/plugins/list/PluginManager.tsx
-index 19c36435a99449b008c48442e6c11f35ac3129bb..644cf023ab9c537ea91d5c143da60708688afe6c 100644
+index fcd8d72410c62375b0b5f8df2e2b02932011dd6e..edca78074ad76566d8917d1759c7ae63a10706a4 100644
 --- a/src/renderer/src/components/plugins/list/PluginManager.tsx
 +++ b/src/renderer/src/components/plugins/list/PluginManager.tsx
 @@ -4,6 +4,7 @@ import { translate } from '@/i18n/i18n'
@@ -924,7 +924,7 @@ index 19c36435a99449b008c48442e6c11f35ac3129bb..644cf023ab9c537ea91d5c143da60708
  import { PluginListGroup } from './PluginListGroup'
  import { isCatalogInstall, matchesPluginSearch, type PluginListEntry } from './plugin-list-entries'
  import { usePluginManagerEntries } from './use-plugin-manager-entries'
-@@ -116,6 +117,7 @@ export function PluginManager({
+@@ -96,6 +97,7 @@ export function PluginManager({
    const [chosenTab, setTab] = useState<PluginCatalogFilter>('all')
    const [listFilter, setListFilter] = useState<PluginListFilter>(NO_PLUGIN_LIST_FILTER)
    const { openKey, open, back } = page
@@ -1037,7 +1037,7 @@ index c4deaf5a9a54cd8d008b255468cd13ca7e6fbe00..39f1edbbdfe3d211faecb3967cb8f878
      return renderSettingsLoading(interactions, t)
    }
 diff --git a/src/renderer/src/components/settings/bots/BotConnectorsSection.tsx b/src/renderer/src/components/settings/bots/BotConnectorsSection.tsx
-index 83a4109b4acb6ea60d9d10a2734dfb9b094a8685..b723b042cb7d0e7f2c73371a6085b5f1b84ba0e4 100644
+index f7373544ef52612c41b3414c9b89fb237c32c714..9a12bd1003b9ab69f8f8b09693190d79edf4fdbe 100644
 --- a/src/renderer/src/components/settings/bots/BotConnectorsSection.tsx
 +++ b/src/renderer/src/components/settings/bots/BotConnectorsSection.tsx
 @@ -19,6 +19,7 @@ import {
@@ -1048,7 +1048,7 @@ index 83a4109b4acb6ea60d9d10a2734dfb9b094a8685..b723b042cb7d0e7f2c73371a6085b5f1
  import { BotDiscordCard } from '@/components/bots/discord/BotDiscordCard'
  import { BotGitHubCard } from '@/components/bots/github/BotGitHubCard'
  import { BotTelegramCard } from '@/components/bots/telegram/BotTelegramCard'
-@@ -201,6 +202,7 @@ export function BotConnectorsSection({
+@@ -204,6 +205,7 @@ export function BotConnectorsSection({
      entries,
      webhooks === null ? [...inventory.unresolved, 'webhooks'] : inventory.unresolved
    )
@@ -1057,7 +1057,7 @@ index 83a4109b4acb6ea60d9d10a2734dfb9b094a8685..b723b042cb7d0e7f2c73371a6085b5f1
    const rows = entries.map((entry) => (
      <BotConnectorEntryRow key={botConnectorRowKey(bot, entry.key)} bot={bot} entry={entry} />
 diff --git a/src/renderer/src/components/settings/bots/settings-bots-section-renderer.tsx b/src/renderer/src/components/settings/bots/settings-bots-section-renderer.tsx
-index 77de38f501b2707013876b471e7a4a474f3960dd..82b4f52247e0a510b7ec07e386e3d362053b650a 100644
+index b517526f26b72ca2fcb1eec7e90cd8e2d8c56f4f..ad0e660dff37978536785bb0bbc2c08f29426531 100644
 --- a/src/renderer/src/components/settings/bots/settings-bots-section-renderer.tsx
 +++ b/src/renderer/src/components/settings/bots/settings-bots-section-renderer.tsx
 @@ -12,8 +12,10 @@ import { BotSettingsView } from '../../bots/settings-view/BotSettingsView'
@@ -1136,10 +1136,10 @@ index 96194658d58d15ea2d5bb3ad32ace4c3b40432f3..cd2bb08cae3a094493d282ce3d95f770
  
    const shareSkill = (skill: DiscoveredSkill): void => onShare([skill])
 diff --git a/src/renderer/src/components/task-page/use-task-page-provider-state.ts b/src/renderer/src/components/task-page/use-task-page-provider-state.ts
-index 74defc438fce306fc2810472c1e8575cdcde5c93..4c4b84508a4d2817c6b97a57df1483a080dc8cc2 100644
+index 17b2685810d1b544ad078f6e0f123f3691af7c0a..a5b515f97e84f4d65a5618b9907bb3647599fff1 100644
 --- a/src/renderer/src/components/task-page/use-task-page-provider-state.ts
 +++ b/src/renderer/src/components/task-page/use-task-page-provider-state.ts
-@@ -13,6 +13,7 @@ import type {
+@@ -14,6 +14,7 @@ import type {
  } from '../../../../shared/gitlab/gitlab-types'
  import { getRepoBackedTaskEmptyState } from './task-page-empty-state'
  import { isGitLabIssueFilter, isGitLabMRFilter } from './task-page-source-context'
@@ -1147,7 +1147,7 @@ index 74defc438fce306fc2810472c1e8575cdcde5c93..4c4b84508a4d2817c6b97a57df1483a0
  import { useTaskSearchDebouncedApply } from './use-task-search-debounced-apply'
  export function useTaskPageProviderState(
    groups: Pick<TaskPageGroups, 'taskPage' | 'repoScope' | 'listOptions' | 'sourceState'>
-@@ -30,6 +31,13 @@ export function useTaskPageProviderState(
+@@ -31,6 +32,13 @@ export function useTaskPageProviderState(
    const linearViewPersistReadyRef = useRef(false)
    const jiraSearchPersistReadyRef = useRef(false)
    const [taskResumeApplied, setTaskResumeApplied] = useState(false)
@@ -1181,10 +1181,10 @@ index fd6df310c86d1f7309cad37bd8dd8cd11d15fd78..301a819e172d73387da13c9b751ed199
    return () => {
      const now = useAppStore.getState()
 diff --git a/src/renderer/src/lib/bots/settings/bot-settings-place.ts b/src/renderer/src/lib/bots/settings/bot-settings-place.ts
-index 8b5134dd23fd3a9505a1befcf63097c39bdeac7d..0a8100b864e8bee3d162f8fc47861d50add966c8 100644
+index 5a535e80077df3b0f87598874c3f20bf836f7390..60cbea4b0a5f94e0d3b4631d6c31b44141226c10 100644
 --- a/src/renderer/src/lib/bots/settings/bot-settings-place.ts
 +++ b/src/renderer/src/lib/bots/settings/bot-settings-place.ts
-@@ -6,19 +6,21 @@ import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
+@@ -7,19 +7,21 @@ import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
  import { createListenerSet } from '../../../../../shared/collections/listener-set'
  
  /** One drill-in of the view; the root has none. */
@@ -1219,7 +1219,7 @@ index 8b5134dd23fd3a9505a1befcf63097c39bdeac7d..0a8100b864e8bee3d162f8fc47861d50
  
  export type BotSettingsHost = 'panel' | 'page'
  
-@@ -50,10 +52,36 @@ export function readBotSettingsPlace(host: BotSettingsHost): BotSettingsPlace |
+@@ -63,10 +65,36 @@ export function readBotSettingsPlace(host: BotSettingsHost): BotSettingsPlace |
    return places[host]
  }
  
@@ -1256,7 +1256,7 @@ index 8b5134dd23fd3a9505a1befcf63097c39bdeac7d..0a8100b864e8bee3d162f8fc47861d50
 +  return place?.botKey === botKey ? place : null
  }
  
- export function botSettingsPageTitle(page: BotSettingsPage): string {
+ /** The place whose row is lit now, in either host; a new link makes a new one. */
 diff --git a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
 index 488e088d53e24b9d220719b4826b1c5eb2143561..baa6a55dbb08b09f69765a43c3689f404d13f088 100644
 --- a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
@@ -1764,20 +1764,19 @@ index 0000000000000000000000000000000000000000..b9f363b1b5e0edeb2addaa5df06b41dc
 +  return Object.keys(a).every((slot) => !Object.hasOwn(b, slot) || a[slot] === b[slot])
 +}
 diff --git a/src/renderer/src/store/slices/ui/ui-slice-task-actions.ts b/src/renderer/src/store/slices/ui/ui-slice-task-actions.ts
-index 34601c863887439158439109126023b57a5c16ff..4294878cce9667e68fabe74a86984aceace8ebfc 100644
+index db1c77721e90dd651e737b623692e2dd2d8f6a63..b1a6d782dd5472deacbf1af15d924be4fd136dbc 100644
 --- a/src/renderer/src/store/slices/ui/ui-slice-task-actions.ts
 +++ b/src/renderer/src/store/slices/ui/ui-slice-task-actions.ts
-@@ -3,7 +3,7 @@ import { taskPageShownSource } from '@/lib/work-items/task-page-shown-source'
- import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
- import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
+@@ -5,6 +5,7 @@ import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-vi
  import type { UISlice } from './ui-slice-contract'
--import { findPrevLiveNonTaskStackHistoryIndex } from './workspace-navigation-history'
-+import { findPrevLiveNonTaskStackHistoryIndex, isEntryOfView } from './workspace-navigation-history'
- import { hasFeatureInteraction } from '../../../../../shared/feature-education/interactions/feature-interactions'
  import {
-   CROSS_REPO_DISPLAY_LIMIT,
-@@ -154,7 +154,7 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
-               : null
+   findPrevLiveNonTaskStackHistoryIndex,
++  isEntryOfView,
+   taskHistoryDetail
+ } from './workspace-navigation-history'
+ import { hasFeatureInteraction } from '../../../../../shared/feature-education/interactions/feature-interactions'
+@@ -152,7 +153,7 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
+       const detailEntry = taskHistoryDetail(data)
        const currentEntry = get().worktreeNavHistory[get().worktreeNavHistoryIndex]
        const currentIsTaskStack =
 -        currentEntry === 'tasks' ||
@@ -1785,7 +1784,7 @@ index 34601c863887439158439109126023b57a5c16ff..4294878cce9667e68fabe74a86984ace
          (typeof currentEntry === 'object' && currentEntry.kind === 'task-detail')
        if (!detailEntry || !currentIsTaskStack) {
          get().recordViewVisit('tasks')
-@@ -247,13 +247,16 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
+@@ -237,13 +238,16 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
          const currentEntry = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
          let nextHistoryIndex = state.worktreeNavHistoryIndex
          if (
@@ -1868,7 +1867,7 @@ index 4add4dc6c444223f5db5beab09a0d52ff8d7717d..e24069a286e763c456844afbdbced344
    if (entry.kind === 'automations-page') {
      return `view:automations-page:${automationsPageLocationKey(entry.location)}`
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b0665612cb6ad6 100644
+index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031607dab95 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 @@ -8,6 +8,7 @@ import type { WindowOwnershipSnapshot as OwnershipSnap } from '../../../../../sh
@@ -1888,9 +1887,9 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    type WorktreeNavHistoryEntry,
 +  type WorktreeNavHistoryPageEntry,
    type WorktreeNavHistorySimpleViewEntry,
+   type WorktreeNavHistoryTaskDetailEntry,
    type WorktreeNavHistoryViewEntry
- } from './workspace-navigation-entry'
-@@ -27,6 +30,7 @@ import {
+@@ -28,6 +31,7 @@ import {
  export {
    getHistoryEntryKey,
    historyEntryWorkspaceId,
@@ -1898,7 +1897,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    isViewEntry,
    type WorktreeNavHistoryAutomationsPageEntry,
    type WorktreeNavHistoryEntry,
-@@ -50,7 +54,10 @@ export type WorktreeNavHistorySlice = {
+@@ -51,7 +55,10 @@ export type WorktreeNavHistorySlice = {
    recordWorktreeVisit: (worktreeId: string) => void
    recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
    /** `landed`: the first record after Back/Forward, which updates that step instead of adding one. */
@@ -1910,7 +1909,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    /** Puts back the history saved on this computer, unless this session already made its own. */
    hydrateNavHistory: (
      saved: Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
-@@ -61,9 +68,11 @@ export type WorktreeNavHistorySlice = {
+@@ -62,9 +69,11 @@ export type WorktreeNavHistorySlice = {
  
  type ActivateFn = (worktreeId: string, hostId?: ExecutionHostId) => unknown
  type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
@@ -1924,7 +1923,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    restore: (entry: WorkspaceScreenEntry) => void
  }
  
-@@ -85,8 +94,20 @@ export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null):
+@@ -86,8 +95,20 @@ export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null):
    screenHooks = hooks
  }
  
@@ -1946,7 +1945,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
  }
  
  function isSameHistoryEntry(
-@@ -157,7 +178,10 @@ export function appendHistoryEntry(
+@@ -158,7 +179,10 @@ export function appendHistoryEntry(
      return s
    }
    // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
@@ -1958,8 +1957,8 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
      return s
    }
  
-@@ -210,10 +234,6 @@ export function findPrevLiveNonTaskStackHistoryIndex(
-   return null
+@@ -246,10 +270,6 @@ export function taskHistoryDetail(
+           : null
  }
  
 -function isEntryOfView(entry: WorktreeNavHistoryEntry, view: AppState['activeView']): boolean {
@@ -1969,7 +1968,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
  /** Escape reveals the opener, which may be ahead of the composer after Back. */
  export function historyIndexAfterLeavingStartPage(
    state: AppState,
-@@ -226,7 +246,8 @@ export function historyIndexAfterLeavingStartPage(
+@@ -262,10 +282,12 @@ export function historyIndexAfterLeavingStartPage(
    }
    const matches = (entry: WorktreeNavHistoryEntry): boolean => {
      if (view === 'terminal') {
@@ -1978,8 +1977,13 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
 +      return workspaceId !== null && workspaceId === state.activeWorktreeId
      }
      if (view === 'tasks') {
-       return isTaskStackEntry(entry)
-@@ -251,7 +272,7 @@ export function rewindHistoryIndexPastView(
+-      return isSameHistoryEntry(entry, taskHistoryDetail(state.taskPageData) ?? 'tasks')
++      const detail = taskHistoryDetail(state.taskPageData)
++      return detail ? isSameHistoryEntry(entry, detail) : isEntryOfView(entry, 'tasks')
+     }
+     return view === 'automations' ? isAutomationsHistoryEntry(entry) : isEntryOfView(entry, view)
+   }
+@@ -287,7 +309,7 @@ export function rewindHistoryIndexPastView(
  ): number {
    // Why: Automations records one entry per sub-page; closing the page leaves all of them behind.
    const isView = (entry?: WorktreeNavHistoryEntry): boolean =>
@@ -1988,7 +1992,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    if (!isView(state.worktreeNavHistory[state.worktreeNavHistoryIndex])) {
      return state.worktreeNavHistoryIndex
    }
-@@ -285,7 +306,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
+@@ -321,7 +343,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
    recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
    recordScreenVisit: (screen, landed) =>
@@ -2001,7 +2005,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    hydrateNavHistory: (saved) => set((s) => (s.worktreeNavHistory.length <= 1 ? saved : s)),
    goBackWorktree: () => navigateAfterSettings(get, set, 'back'),
    goForwardWorktree: () => navigateAfterSettings(get, set, 'forward')
-@@ -339,6 +364,7 @@ function navigateToIndex(
+@@ -375,6 +401,7 @@ function navigateToIndex(
        // Why: use setActiveView (not open*Page) so replay doesn't mutate previousViewBefore* or fire page-open side effects.
        viewActivator(targetEntry)
        set({ worktreeNavHistoryIndex: targetIndex })
@@ -2009,7 +2013,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
      } else {
        if (!activator) {
          // Why: warn (not a silent no-op) so a missing activator is diagnosable.
-@@ -353,6 +379,7 @@ function navigateToIndex(
+@@ -389,6 +416,7 @@ function navigateToIndex(
        if (activator(workspaceId, screen?.hostId ?? undefined) !== false) {
          const preview = previewWorkspaceHistory(get(), workspaceId, direction, targetIndex)
          set({ worktreeNavHistoryIndex: targetIndex, ...preview })

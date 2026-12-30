@@ -1,4 +1,4 @@
-From d6f2992b4502f8b6352f55ec7c855808d189e44d Mon Sep 17 00:00:00 2001
+From a63658a11672ae926bda43fbf98feb81c3570247 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Wed, 23 Dec 2026 11:25:59 +0000
 Subject: [PATCH] feat(bots): let the next saved Claude account stand in for a
@@ -19,9 +19,9 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/cli/bots/bot-set.ts                       |   2 +-
  src/cli/specs/bot.ts                          |   2 +-
  src/main/bots/bot-claude-account-note.ts      |  42 ++++
- src/main/bots/bot-claude-account.test.ts      | 103 +++++++++
+ src/main/bots/bot-claude-account.test.ts      | 104 +++++++++
  src/main/bots/bot-claude-account.ts           |  80 ++++++-
- src/main/bots/bot-claude-stand-in-host.ts     |  22 ++
+ src/main/bots/bot-claude-stand-in-host.ts     |  24 ++
  src/main/bots/bot-claude-stand-in.ts          | 217 ++++++++++++++++++
  .../profiles/routing/claude-account-pins.ts   |  51 +++-
  .../routing/claude-profile-launch-errors.ts   |   2 +-
@@ -40,17 +40,17 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/main/runtime/rpc/methods/bots.ts          |   6 +-
  .../claude/claude-profile-routing.ts          |   2 +-
  src/shared/bots/bot-claude-account.ts         |  14 +-
- 24 files changed, 677 insertions(+), 55 deletions(-)
+ 24 files changed, 680 insertions(+), 55 deletions(-)
  create mode 100644 src/main/bots/bot-claude-account-note.ts
  create mode 100644 src/main/bots/bot-claude-stand-in-host.ts
  create mode 100644 src/main/bots/bot-claude-stand-in.ts
  create mode 100644 src/main/runtime/agent-session/installation/claude-account-lane-adapters.ts
 
 diff --git a/src/cli/bots/bot-set.ts b/src/cli/bots/bot-set.ts
-index 712af33fd39ec1dffdfd819d0555c7a4f4a31ccd..d29279142983f147b6b39465b715020b312bda8c 100644
+index 6228ad3ccf89acf01c3bee3185e0239e0a75e528..8ef8d320855698c2f51fe92200eab3b05346dbe5 100644
 --- a/src/cli/bots/bot-set.ts
 +++ b/src/cli/bots/bot-set.ts
-@@ -193,6 +193,6 @@ function setupLine(updated: Bot): string {
+@@ -196,6 +196,6 @@ function setupLine(updated: Bot): string {
  
  function accountLine(updated: Bot, account: string | undefined): string {
    return updated.claudeAccountId
@@ -59,7 +59,7 @@ index 712af33fd39ec1dffdfd819d0555c7a4f4a31ccd..d29279142983f147b6b39465b715020b
      : `${updated.name} and its workers follow this computer's Claude account selection again.`
  }
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 991db0bb86f90dbc1b0ff3a3a5e396da20c278ee..04e0b9dd131ea01f109b634cd4c668b6fa4bc66e 100644
+index 1eb536c8f552d0ea148956c6542ecd3ca2218dce..c105f66530c218c8e072d53f93b45a39577068af 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -75,7 +75,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -120,10 +120,10 @@ index 0000000000000000000000000000000000000000..9399dafac4ffcf2b8c62d7624ad61555
 +  write(0)
 +}
 diff --git a/src/main/bots/bot-claude-account.test.ts b/src/main/bots/bot-claude-account.test.ts
-index 9a60bf441e831515a84835458f1836cd024a3cdd..e4d146382ef846a35b0a98b8ebdf136a08eba457 100644
+index 8506048a2a5e1163f904db994022b9b4857b2275..a45c9f35f38f8f2f03a7663325b359c05204c8c3 100644
 --- a/src/main/bots/bot-claude-account.test.ts
 +++ b/src/main/bots/bot-claude-account.test.ts
-@@ -250,3 +250,106 @@ describe('the account itself', () => {
+@@ -254,3 +254,107 @@ describe('the account itself', () => {
      expect(JSON.stringify(botShareListedBots(bots, scope))).not.toContain('work')
    })
  })
@@ -138,8 +138,9 @@ index 9a60bf441e831515a84835458f1836cd024a3cdd..e4d146382ef846a35b0a98b8ebdf136a
 +    accounts = new BotClaudeAccounts(
 +      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only the database is read.
 +      {
-+        getOrchestrationDb: () => db,
-+        getExistingOrchestrationDb: () => db
++        parts: {
++          orchestration: { getOrchestrationDb: () => db, getExistingOrchestrationDb: () => db }
++        }
 +      } as unknown as OrcaRuntimeService,
 +      () => bots,
 +      () => ({ getBots: () => bots }),
@@ -231,7 +232,7 @@ index 9a60bf441e831515a84835458f1836cd024a3cdd..e4d146382ef846a35b0a98b8ebdf136a
 +  })
 +})
 diff --git a/src/main/bots/bot-claude-account.ts b/src/main/bots/bot-claude-account.ts
-index 115f64a21bc866284f2efca9f1a2769d7b0060e7..b3505ba3c1c20ac1d7c8c2b5db6c122f124217ef 100644
+index 6f92b8677a69b21d15227721b884e699970fe6e2..eedc24c5f06d832d154fe9f0efc1a6996fc7f2ad 100644
 --- a/src/main/bots/bot-claude-account.ts
 +++ b/src/main/bots/bot-claude-account.ts
 @@ -1,10 +1,13 @@
@@ -360,10 +361,10 @@ index 115f64a21bc866284f2efca9f1a2769d7b0060e7..b3505ba3c1c20ac1d7c8c2b5db6c122f
      this.started.set(db, known)
 diff --git a/src/main/bots/bot-claude-stand-in-host.ts b/src/main/bots/bot-claude-stand-in-host.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c2ac0a78bd5302e4d0ee9eb1e9f573e5a3c0cbe1
+index 0000000000000000000000000000000000000000..a7b84cabccd803079bbf2ff6618169568d9da2d7
 --- /dev/null
 +++ b/src/main/bots/bot-claude-stand-in-host.ts
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,24 @@
 +// What this runtime knows of its Claude accounts, for the ones standing in for bots' own.
 +import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 +import type { RateLimitService } from '../rate-limits/service/rate-limit-service'
@@ -375,9 +376,11 @@ index 0000000000000000000000000000000000000000..c2ac0a78bd5302e4d0ee9eb1e9f573e5
 +): BotClaudeStandInHost {
 +  return {
 +    database: (create) =>
-+      (create ? runtime().getOrchestrationDb() : runtime().getExistingOrchestrationDb())?.db ??
-+      null,
-+    settings: () => runtime().peekStore()?.getSettings(),
++      (create
++        ? runtime().parts.orchestration.getOrchestrationDb()
++        : runtime().parts.orchestration.getExistingOrchestrationDb()
++      )?.db ?? null,
++    settings: () => runtime().parts.host.peekStore()?.getSettings(),
 +    usage: () => rateLimits()?.cachedAccountUsage('claude', true),
 +    spentUntil: (account, demand, now) =>
 +      runtime()
@@ -740,7 +743,7 @@ index 40d70f37066c202dff53ddb1a51858605deb17a2..b167db6f36a2dac86e4c3d620126665a
      }
    })
 diff --git a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-index a4c419613f1650a1dc3c27744eb16f3e29fa1d07..627605ba7fde47be1bd4497170737c435379c40c 100644
+index 124c4a1eee32c1f6bcfcfad7453e7ec15942c4ca..2f35c2a62fee37e6b1e979417b4f760a0c421d5b 100644
 --- a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 +++ b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 @@ -9,7 +9,7 @@ import {
@@ -752,7 +755,7 @@ index a4c419613f1650a1dc3c27744eb16f3e29fa1d07..627605ba7fde47be1bd4497170737c43
  import { requireLegacyAgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
  import { keptClaudeAgentAccountHome } from '../../relay/claude-kept-agent-account'
  import { claudeStructuredPermissionOptions } from './claude-structured-permission-options'
-@@ -123,7 +123,7 @@ export function claudeStructuredLaunchPart(
+@@ -124,7 +124,7 @@ export function claudeStructuredLaunchPart(
      const { record } = basis
      const keptAccountHome = keptClaudeAgentAccountHome(record)
      const accountHome = keptAccountHome ?? requireLegacyAgentSessionAccountHome(record.accountHome)
@@ -932,7 +935,7 @@ index a7cdcbe67ca16fd3c99b1eb47f852c67f2944114..84096868f3d27df6b108a17c7bf23795
    if (floor === undefined || !Number.isFinite(floor) || turnEndedAt <= floor) {
      return null
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
-index fcf4a08820baf3723208cfdc0d59a9e609dd7ec3..7b95fa42715a05805cb260e90f8eebebff2905b0 100644
+index d7d6ed318b7ebb5e09066e601b4725c16d831d7a..d2cb0fcd48ec3bba8eadfaa298b2bc8053a35149 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.ts
 @@ -1,3 +1,4 @@
@@ -940,7 +943,7 @@ index fcf4a08820baf3723208cfdc0d59a9e609dd7ec3..7b95fa42715a05805cb260e90f8eebeb
  import { isUnnamedAgyLogin } from '../../../antigravity/login/agy-login-key'
  import {
    isSignedOutReSignInMove,
-@@ -102,7 +103,7 @@ export class UsageLimitAccountHolds {
+@@ -103,7 +104,7 @@ export class UsageLimitAccountHolds {
      )
      const auto = host.usageLimitAutoContinue
      this.auto = auto
@@ -1164,7 +1167,7 @@ index 460e2b7e4d7ff1493d6b7466c53bddd0a6906b7e..95c1a832057d07b4861560d4d3e5691d
            })
          )
 diff --git a/src/main/runtime/agent-session/runtime-bots-part.ts b/src/main/runtime/agent-session/runtime-bots-part.ts
-index d0f6db5f4ac6283cf9f86407150dd75d6ae27251..63f8a238a6bbc2ef49f02c271b9bee19e6d41213 100644
+index 72aafcc657db8befc5ed9d525cf9bc5e30f36a5a..5654064f03297fdc59ab9cbe8d6dccf789bc2232 100644
 --- a/src/main/runtime/agent-session/runtime-bots-part.ts
 +++ b/src/main/runtime/agent-session/runtime-bots-part.ts
 @@ -7,6 +7,7 @@ import {
@@ -1186,16 +1189,16 @@ index d0f6db5f4ac6283cf9f86407150dd75d6ae27251..63f8a238a6bbc2ef49f02c271b9bee19
 +        () => host.accounts.usageRateLimits()
 +      )
      )
-     this.announcements = new BotAnnouncements(deps, this.bots, () =>
+     this.announcements = new BotAnnouncements(deps, this.records, () =>
        this.botItems.needsYouCounts(Date.now())
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index ec4295c177755c8ac7ef6d80813cce61e3d59308..5ca8cc32448ab99cc674586284d714e0e01e6ce2 100644
+index ece7872f584ca546f739c1f7eb8e3f163dd2c987..c205df75d018a6715d39bf9bfb25f66d3f02d325 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
-@@ -112,7 +112,11 @@ export const BOT_METHODS = [
+@@ -117,7 +117,11 @@ export const BOT_METHODS = [
        }
        const own: BotRosterEntry[] = []
-       const store = runtime.peekStore()
+       const store = runtime.parts.host.peekStore()
 -      const claudeAccounts = botClaudeAccountFields(store?.getBots?.() ?? [], store?.getSettings())
 +      const claudeAccounts = botClaudeAccountFields(
 +        store?.getBots?.() ?? [],

@@ -1,4 +1,4 @@
-From 879495536d5548db616386a2460156635497dc21 Mon Sep 17 00:00:00 2001
+From 4b591b67823f4c619a78161f5976f93f1445089a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Wed, 23 Dec 2026 12:10:39 +0000
 Subject: [PATCH] feat(bots): use every Claude account before the next agent,
@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/cli/specs/orchestration-worker-specs.ts   |   2 +-
  src/main/bots/bot-agent-fallback.ts           |  90 ++++++--
  src/main/bots/bot-agent-room.ts               | 134 ++++++++++++
- src/main/bots/bot-agent-routing-host.ts       |  31 +++
+ src/main/bots/bot-agent-routing-host.ts       |  33 +++
  src/main/bots/bot-agent-routing.test.ts       | 153 +++++++++++++
  src/main/bots/bot-agent-routing.ts            | 203 ++++++++++++++++++
  src/main/bots/bot-claude-account-note.ts      |  11 +-
@@ -38,7 +38,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  ...ured-agent-session-usage-limit-fallback.ts |  23 +-
  .../agent-session/runtime-bots-part.ts        |   2 +
  .../start/local-worker-start-dispatch.ts      |  18 +-
- 18 files changed, 778 insertions(+), 43 deletions(-)
+ 18 files changed, 780 insertions(+), 43 deletions(-)
  create mode 100644 src/main/bots/bot-agent-room.ts
  create mode 100644 src/main/bots/bot-agent-routing-host.ts
  create mode 100644 src/main/bots/bot-agent-routing.test.ts
@@ -60,7 +60,7 @@ index 646412e2bf63598b2a7e517f87a901a42f656dcd..1861aa3994ec4998a4677c9db5906276
  
  export const BOT_SHOW_COMMAND_SPECS: CommandSpec[] = [
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 4398eb9f9fa43115618dec64013e6bf67c49fa54..f728f34179c11d56bcd481480c881455014f9bd2 100644
+index 3428f09fea4feff429eb9d1d9c1f4797051ecd5c..e99c4249dcf3bd9e41938643d9a88e9eb44c7188 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -53,7 +53,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -351,10 +351,10 @@ index 0000000000000000000000000000000000000000..df8a0e2e553c9a3d3412c621457c9dcc
 +}
 diff --git a/src/main/bots/bot-agent-routing-host.ts b/src/main/bots/bot-agent-routing-host.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ba71066495643510ee430961acb844fc955843a2
+index 0000000000000000000000000000000000000000..7001ed9721382e2ec2522a605981d6977544cd62
 --- /dev/null
 +++ b/src/main/bots/bot-agent-routing-host.ts
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,33 @@
 +// What this runtime knows of its agents' usage, for where its bots' chats run next.
 +import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 +import { BotAgentRoom } from './bot-agent-room'
@@ -362,12 +362,12 @@ index 0000000000000000000000000000000000000000..ba71066495643510ee430961acb844fc
 +import { noteBotChat } from './bot-claude-account-note'
 +
 +export function installBotAgentRouting(runtime: () => OrcaRuntimeService): BotAgentRouting {
-+  const settings = () => runtime().peekStore()?.getSettings()
++  const settings = () => runtime().parts.host.peekStore()?.getSettings()
 +  const routing = new BotAgentRouting({
 +    room: new BotAgentRoom({
 +      settings,
 +      saveCooldowns: (patch) => {
-+        runtime().peekStore()?.updateSettings?.(patch)
++        runtime().parts.host.peekStore()?.updateSettings?.(patch)
 +      },
 +      spentUntil: (provider, account, demand, now) =>
 +        runtime()
@@ -378,8 +378,10 @@ index 0000000000000000000000000000000000000000..ba71066495643510ee430961acb844fc
 +      claudeAccountIsOut: (account) => runtime().parts.bots.botClaudeAccounts.isOut(account)
 +    }),
 +    database: (create) =>
-+      (create ? runtime().getOrchestrationDb() : runtime().getExistingOrchestrationDb())?.db ??
-+      null,
++      (create
++        ? runtime().parts.orchestration.getOrchestrationDb()
++        : runtime().parts.orchestration.getExistingOrchestrationDb()
++      )?.db ?? null,
 +    tell: noteBotChat,
 +    settings
 +  })
@@ -792,7 +794,7 @@ index 9399dafac4ffcf2b8c62d7624ad61555676ebf43..af56c8023225b267db9b92f58210bde2
        })
      }, RETRY_MS[attempt]).unref()
 diff --git a/src/main/bots/bot-claude-account.ts b/src/main/bots/bot-claude-account.ts
-index b3505ba3c1c20ac1d7c8c2b5db6c122f124217ef..e5b0664bbf27a071388641e040077b075f067a52 100644
+index eedc24c5f06d832d154fe9f0efc1a6996fc7f2ad..da119d5f2add9a1d402ca4d41d731c1b282f52eb 100644
 --- a/src/main/bots/bot-claude-account.ts
 +++ b/src/main/bots/bot-claude-account.ts
 @@ -84,11 +84,16 @@ export class BotClaudeAccounts {
@@ -813,7 +815,7 @@ index b3505ba3c1c20ac1d7c8c2b5db6c122f124217ef..e5b0664bbf27a071388641e040077b07
    /** The account standing in for the bot's own one, for people to read; undefined on its own. */
    standInLabel(botId: string): string | undefined {
      const account = this.accountOf(botId)
-@@ -256,15 +261,23 @@ export class BotClaudeAccounts {
+@@ -259,15 +264,23 @@ export class BotClaudeAccounts {
      }
    }
  
@@ -825,7 +827,7 @@ index b3505ba3c1c20ac1d7c8c2b5db6c122f124217ef..e5b0664bbf27a071388641e040077b07
 +    if (creator.kind === 'system') {
 +      return undefined
      }
-     const db = this.runtime.getOrchestrationDb()
+     const db = this.runtime.parts.orchestration.getOrchestrationDb()
 -    const botId =
 +    return (
        (creator.orcaSessionId ? this.botOfChat(creator.orcaSessionId) : undefined) ??
@@ -878,7 +880,7 @@ index 7edcecb80dd3e3b8cfa2f5c0eab486fc04f86166..2489b6d95950cd4e9d48ff9d89ae61f9
      this.moveTo(botId, own, next.candidate.id, { resetsAt: 0 })
 diff --git a/src/main/bots/bot-worker-fallback.ts b/src/main/bots/bot-worker-fallback.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..de4311f8bd7a9b39a36ba0471981af2d8b272b60
+index 0000000000000000000000000000000000000000..7a9f3915f2e49e773a80212b2da0581c02c2eac8
 --- /dev/null
 +++ b/src/main/bots/bot-worker-fallback.ts
 @@ -0,0 +1,18 @@
@@ -892,19 +894,19 @@ index 0000000000000000000000000000000000000000..de4311f8bd7a9b39a36ba0471981af2d
 +
 +/** Undefined when no bot started the worker. */
 +export function botWorkerFallbackEntries(
-+  runtime: Pick<OrcaRuntimeService, 'parts' | 'peekStore'>,
++  runtime: Pick<OrcaRuntimeService, 'parts'>,
 +  creator: DispatchCreator
 +): BotFallbackEntry[] | undefined {
 +  const botId = runtime.parts.bots.botClaudeAccounts.starterOf(creator)
-+  const store = botId ? runtime.peekStore() : undefined
++  const store = botId ? runtime.parts.host.peekStore() : undefined
 +  const bot = store?.getBots?.().find(({ id }) => id === botId)
 +  return bot && effectiveBotFallbackEntries(bot, store?.getSettings())
 +}
 diff --git a/src/main/bots/chats/bot-provider-switch-sync.ts b/src/main/bots/chats/bot-provider-switch-sync.ts
-index 4defa5e52574641c188285d842cd9982dc340e7f..e6f4be0800e059fb9c2d0c2d30091ff4178162fa 100644
+index 929a6c9884f97153e9b92f5f4efa7c6520e91f49..b9b500b0784e92f2d9cc9d1e531772854371e6ee 100644
 --- a/src/main/bots/chats/bot-provider-switch-sync.ts
 +++ b/src/main/bots/chats/bot-provider-switch-sync.ts
-@@ -18,6 +18,7 @@ import type {
+@@ -19,6 +19,7 @@ import type {
    ProviderSwitchedHook
  } from '../../native-chat/agent-session-wire/operations/structured-agent-session-provider-switch-commit'
  import { type BotAgentFallbackDeps, createBotAgentFallback } from '../bot-agent-fallback'
@@ -912,7 +914,7 @@ index 4defa5e52574641c188285d842cd9982dc340e7f..e6f4be0800e059fb9c2d0c2d30091ff4
  import type { BotController } from '../core/bot-controller'
  import { botHomeFolder } from '../workspaces/bot-home'
  import { linkBotOwnSkills } from '../skills/bot-own-skills'
-@@ -173,14 +174,20 @@ export function createBotProviderSwitchWiring(
+@@ -176,14 +177,20 @@ export function createBotProviderSwitchWiring(
      lookAround?: BotAgentFallbackDeps['lookAround']
    }
  ) {
@@ -1130,7 +1132,7 @@ index dc6717699ad581953c0a3ee80ef8194ca1266547..c4b335c8069de71c8c3d5d085eb0b274
      if (await deps.distroAsleep?.(id)) {
        return null
 diff --git a/src/main/runtime/agent-session/runtime-bots-part.ts b/src/main/runtime/agent-session/runtime-bots-part.ts
-index 63f8a238a6bbc2ef49f02c271b9bee19e6d41213..efae4b4dac260cbf9a92c032dc26f7a5039dc9dd 100644
+index 5654064f03297fdc59ab9cbe8d6dccf789bc2232..8f6b71287ec2127473c2b36d1d789111be175fc2 100644
 --- a/src/main/runtime/agent-session/runtime-bots-part.ts
 +++ b/src/main/runtime/agent-session/runtime-bots-part.ts
 @@ -6,6 +6,7 @@ import {
@@ -1146,11 +1148,11 @@ index 63f8a238a6bbc2ef49f02c271b9bee19e6d41213..efae4b4dac260cbf9a92c032dc26f7a5
        )
      )
 +    installBotAgentRouting(() => host.service)
-     this.announcements = new BotAnnouncements(deps, this.bots, () =>
+     this.announcements = new BotAnnouncements(deps, this.records, () =>
        this.botItems.needsYouCounts(Date.now())
      )
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index 030467219b0f2848b0c64e774eefb55d8edeb7a7..23a6315c5c991b62dde700bd15c3c6b05f374b58 100644
+index 0044a6671cd3addbceb11a6c08e1bfe7b83cc25b..99fc7b20df1ae5053b49c77e251bdfcea4e229f4 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 @@ -7,8 +7,10 @@ import {
@@ -1188,7 +1190,7 @@ index 030467219b0f2848b0c64e774eefb55d8edeb7a7..23a6315c5c991b62dde700bd15c3c6b0
      movedByFallback: params.agentFallbackFrom !== undefined,
      modelPinned: params.model !== undefined,
      reusedTerminal: Boolean(params.terminal),
-@@ -130,6 +137,7 @@ export function createLocalWorkerStartDispatch(
+@@ -131,6 +138,7 @@ export function createLocalWorkerStartDispatch(
          { kind: 'setup', action: 'not_applicable', state: 'not_applicable' }
        ]
      : []
@@ -1196,7 +1198,7 @@ index 030467219b0f2848b0c64e774eefb55d8edeb7a7..23a6315c5c991b62dde700bd15c3c6b0
    const startOptions = {
      itemWaitEvent,
      worktree: requestedWorktree,
-@@ -140,7 +148,7 @@ export function createLocalWorkerStartDispatch(
+@@ -141,7 +149,7 @@ export function createLocalWorkerStartDispatch(
      baseBranch: params.baseBranch ?? null,
      terminal: params.terminal ?? null,
      agent: agent ?? null,
@@ -1205,13 +1207,13 @@ index 030467219b0f2848b0c64e774eefb55d8edeb7a7..23a6315c5c991b62dde700bd15c3c6b0
      launch: launchReceipt,
      timeoutMs: params.timeoutMs ?? 60_000,
      setup: createsWorktree ? (params.setup ?? 'run') : 'not_applicable',
-@@ -151,7 +159,7 @@ export function createLocalWorkerStartDispatch(
+@@ -152,7 +160,7 @@ export function createLocalWorkerStartDispatch(
        : 'existing_worktree'
    }
    const started = db.workerStarts.createStartingWorkerDispatch({
 -    creator: startingDispatchCreator(runtime, params.from, callerSession, callerScope),
 +    creator,
-     maxDepth: runtime.getNestedWorkerMaxDepth(),
+     maxDepth: runtime.parts.orchestration.getNestedWorkerMaxDepth(),
      requiredCreatorDispatchId: helperCreator?.id,
      taskId: existingTask?.id,
 -- 

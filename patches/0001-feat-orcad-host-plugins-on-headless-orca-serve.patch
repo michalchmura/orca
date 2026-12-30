@@ -1,4 +1,4 @@
-From e2080c335d7c040b7b3f9ac001b9f4aad6577295 Mon Sep 17 00:00:00 2001
+From f9f74096410d4658f10eb4e4b078449c5e4114e5 Mon Sep 17 00:00:00 2001
 From: chuck <cblasek@gmail.com>
 Date: Sat, 19 Dec 2026 10:15:01 +0000
 Subject: [PATCH] feat(orcad): host plugins on headless orca serve
@@ -304,7 +304,7 @@ index 0000000000000000000000000000000000000000..adf359466bfb63c757155f8c8503c759
 +  return service
 +}
 diff --git a/src/main/orcad/host-runtime/orcad-runtime-attachments.ts b/src/main/orcad/host-runtime/orcad-runtime-attachments.ts
-index 2148e608ae2264b10349962ba1968e1e7f25d15a..057844d31bab222bcf744fb4e1afd2f2d9450629 100644
+index b466adf136aa0003a714a5905e6f4b49dbb0e53c..d994ac013195e1896129e84da73c23b75f7c5482 100644
 --- a/src/main/orcad/host-runtime/orcad-runtime-attachments.ts
 +++ b/src/main/orcad/host-runtime/orcad-runtime-attachments.ts
 @@ -88,6 +88,10 @@ export async function attachOrcadRuntimeServices(args: {
@@ -428,7 +428,7 @@ index 0000000000000000000000000000000000000000..42deb321f4c3c2affacb902f62802e90
 +  }
 +}
 diff --git a/src/main/plugins/storage/plugin-secrets-store.test.ts b/src/main/plugins/storage/plugin-secrets-store.test.ts
-index 29ff740df08baa7f38be57946380e440ce6483ca..6e82465cff55525466af34c2a5c06f42e1b7dc64 100644
+index 6ba10b0b0e3ac90f3445214559cf47a6be89dc5c..7bd112ef5e30a407a74585d75cb44defc6941f9c 100644
 --- a/src/main/plugins/storage/plugin-secrets-store.test.ts
 +++ b/src/main/plugins/storage/plugin-secrets-store.test.ts
 @@ -26,7 +26,12 @@ vi.mock('electron', () => ({
@@ -461,7 +461,7 @@ index 29ff740df08baa7f38be57946380e440ce6483ca..6e82465cff55525466af34c2a5c06f42
    Object.defineProperty(process, 'platform', { value: originalPlatform })
    await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
  })
-@@ -71,6 +78,26 @@ describe('PluginSecretsStore', () => {
+@@ -86,6 +93,26 @@ describe('PluginSecretsStore', () => {
      })
    })
  
@@ -489,12 +489,12 @@ index 29ff740df08baa7f38be57946380e440ce6483ca..6e82465cff55525466af34c2a5c06f42
      const root = await tempRoot()
      const vaultDir = join(root, 'acme.demo')
 diff --git a/src/main/plugins/storage/plugin-secrets-store.ts b/src/main/plugins/storage/plugin-secrets-store.ts
-index b03418b5477b1f16c06950001c68936ae14d8ee6..358908b0f66d5ae6b2dbe7cc817dde74cd6a560e 100644
+index bb4acba890b5cc4bf3efaff109c014d481de168d..cc3d591fee771e05fae98015b697215c23f7f7d3 100644
 --- a/src/main/plugins/storage/plugin-secrets-store.ts
 +++ b/src/main/plugins/storage/plugin-secrets-store.ts
-@@ -1,10 +1,10 @@
- import { existsSync, readFileSync, statSync } from 'node:fs'
+@@ -1,17 +1,17 @@
  import { join } from 'node:path'
+ import { isPlainRecord } from '#shared/validation/plain-record'
 -import { guardedSafeStorage as safeStorage } from '../../host/safe-storage-availability'
  import {
 -  assessSecretProtection,
@@ -504,21 +504,20 @@ index b03418b5477b1f16c06950001c68936ae14d8ee6..358908b0f66d5ae6b2dbe7cc817dde74
 +  hasSecretStore,
 +  type SecretStore
 +} from '../../../shared/secure-storage/secret-store'
- import { isUnreadableError, writeSecureFile } from '../../../shared/secure-storage/secure-file'
  import {
    PLUGIN_STORAGE_KEY_LIMIT,
-@@ -12,7 +12,7 @@ import {
+   PLUGIN_STORAGE_TOTAL_MAX_BYTES
  } from '../../../shared/plugins/workers/plugin-host-api-storage-schemas'
- import { pluginDataDir } from './plugin-storage-store'
+ import { pluginDataDir, PluginStoreFile } from './plugin-storage-store'
  
 -// SafeStorage vault writes fail without OS encryption; never fall back to plaintext.
 +// Vault writes fail without OS-keychain sealing; never fall back to plaintext or a host key.
  
  type PersistedSecretsFile = {
    version: 1
-@@ -24,9 +24,17 @@ export type PluginSecretsResult<T> = { ok: true; value: T } | { ok: false; error
- 
- const UNREADABLE_VAULT_ERROR = 'secret vault exists but could not be read; refusing to overwrite it'
+@@ -36,9 +36,17 @@ function isNewerSecretsFile(parsed: unknown): boolean {
+   return isPlainRecord(parsed) && typeof parsed.version === 'number' && parsed.version > 1
+ }
  
 +/** The host's sealer (the OS keychain on desktop, orcad's own store when headless), if installed. */
 +function sealer(): SecretStore | null {
@@ -536,7 +535,7 @@ index b03418b5477b1f16c06950001c68936ae14d8ee6..358908b0f66d5ae6b2dbe7cc817dde74
  }
  
  export class PluginSecretsStore {
-@@ -81,26 +89,28 @@ export class PluginSecretsStore {
+@@ -62,26 +70,28 @@ export class PluginSecretsStore {
      if (typeof ciphertext !== 'string') {
        return { ok: true, value: null }
      }
@@ -570,8 +569,8 @@ index b03418b5477b1f16c06950001c68936ae14d8ee6..358908b0f66d5ae6b2dbe7cc817dde74
 +          `OS keyring is unavailable; secret not stored. ${store.describeProtectionGap() ?? ''}`.trim()
        }
      }
-     const file = this.read()
-@@ -113,7 +123,7 @@ export class PluginSecretsStore {
+     const stored = this.file.read()
+@@ -95,7 +105,7 @@ export class PluginSecretsStore {
      ) {
        return { ok: false, error: `secret vault exceeds the ${PLUGIN_STORAGE_KEY_LIMIT}-key limit` }
      }
@@ -594,7 +593,7 @@ index 7e2b86fb6c49ffff4b892fed56c288d54611c75b..118a91dc62eaa5c570b85a40366a696c
      settings: {
        getAll: (key) => ({
 diff --git a/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts b/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
-index d5df3a1a7c530175d55e93bd9bc5ad72ecc436cb..f4f11c07f6214a9eab57935adb5b8fc0cc175e35 100644
+index ac33556708186b92f0657f855c50b4e4ac8bf006..7e59a2df2a1960f5b8134c806cedd87404faaef6 100644
 --- a/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
 +++ b/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
 @@ -11,6 +11,8 @@ import { markEffectFreeRefusal } from '../../responses/effect-free-refusal'
@@ -723,7 +722,7 @@ index 0000000000000000000000000000000000000000..c55697c203314d59b7e6975ef905d840
 +  })
 +})
 diff --git a/src/main/runtime/rpc/responses/rpc-response.ts b/src/main/runtime/rpc/responses/rpc-response.ts
-index 0b05eb734dc074c7f19ea888bda02611bef7d31e..e3b45cedb85c5a89e838d33a5b65f18435e89403 100644
+index 13442b3b6e22433af0e84268b2fa52f4d815de75..204d0ed2348ae162cad37a4e1d5cb8a1830b056e 100644
 --- a/src/main/runtime/rpc/responses/rpc-response.ts
 +++ b/src/main/runtime/rpc/responses/rpc-response.ts
 @@ -105,6 +105,8 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
@@ -925,7 +924,7 @@ index 82513ac0fd222e6630efa22bd86215750ac8b218..1acdabb5029602e49c64474bb012d745
    }
  
 diff --git a/src/main/startup/pty-startup/main-process-pty-startup.ts b/src/main/startup/pty-startup/main-process-pty-startup.ts
-index de6534bed2655eea4d8bdf5d148dd43739d6d3d0..9db7667050b895086dd295df2212294505fd70f5 100644
+index 558d9e9da71410f53204625fd9d5c9b80231c133..9a76df35bbcaf14a0f9636992ecd3f7ae22f1fd2 100644
 --- a/src/main/startup/pty-startup/main-process-pty-startup.ts
 +++ b/src/main/startup/pty-startup/main-process-pty-startup.ts
 @@ -3,7 +3,6 @@ import { scheduleRebootRecovery } from './reboot-recovery'
@@ -975,10 +974,10 @@ index de6534bed2655eea4d8bdf5d148dd43739d6d3d0..9db7667050b895086dd295df22122945
  
  export function handleCodexHomePtySpawned(args: {
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-index 3eccf090e6351a7cb12ac3aadca440fbc222433d..c908a346a6a844dc8c6a608fdce6e9d4d68e9877 100644
+index 39973f6baaf069cd8bce6c24f0b5a2976dcd0c26..36250cae0be825c2a295be3a701e29ebf9808196 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 +++ b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-@@ -326,6 +326,8 @@ export const ORCAD_ARTIFACTS: readonly OrcadArtifact[] = [
+@@ -331,6 +331,8 @@ export const ORCAD_ARTIFACTS: readonly OrcadArtifact[] = [
    { filename: ORCAD_PDF_CHARACTER_MAPS_FILENAME },
    // Lists sites with cookies in a source browser profile off the event loop.
    { filename: 'browser-cookie-source-sites-worker-entry.js' },

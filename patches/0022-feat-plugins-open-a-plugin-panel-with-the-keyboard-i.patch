@@ -1,4 +1,4 @@
-From 161111cd6ea298e71471f6257d9692b930cbe368 Mon Sep 17 00:00:00 2001
+From ba9310c04b37fe34cf7a4ef3f0d463816d879b7f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 21:35:52 +0000
 Subject: [PATCH] feat(plugins): open a plugin panel with the keyboard in it
@@ -57,10 +57,10 @@ index 0000000000000000000000000000000000000000..6eb8131b1ee730d0068918bd3944ae4b
 +  return true
 +}
 diff --git a/src/cli/plugins/view/plugin-view.ts b/src/cli/plugins/view/plugin-view.ts
-index f83a60d93360ea64d67b357725b0b72c27a6a497..0332165f5e1eaf49021a580de23ca72074010c29 100644
+index 11d0886e1e38a4b6b8fe5b5d87a336a09300c090..46a96aa1f96acf58658db76cce3586bec48ddffe 100644
 --- a/src/cli/plugins/view/plugin-view.ts
 +++ b/src/cli/plugins/view/plugin-view.ts
-@@ -5,6 +5,7 @@ import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
+@@ -6,6 +6,7 @@ import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
  import { getOptionalPositiveIntegerFlag } from '../../arguments/flags'
  import { printPluginResult } from '../plugin-cli-output'
  import { RuntimeClientError } from '../../runtime/connection/types'
@@ -68,12 +68,12 @@ index f83a60d93360ea64d67b357725b0b72c27a6a497..0332165f5e1eaf49021a580de23ca720
  import {
    PLUGIN_SHOT_MAX_WIDTH,
    PLUGIN_SHOT_MIN_WIDTH
-@@ -248,9 +249,11 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
+@@ -222,9 +223,11 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
      if (panelId !== undefined && editor !== undefined) {
        throw new RuntimeClientError('invalid_argument', 'Pass --panel or --editor, not both.')
      }
 +    const focus = await pluginOpenFocusFlag(ctx, editor !== undefined)
-     const result = await callPlugins<PluginOpenReply>(ctx, 'plugins.open', {
+     const result = await callPlugins(ctx, 'plugins.open', {
        pluginKey,
        ...(panelId === undefined ? {} : { panelId }),
 +      ...(focus ? { focus } : {}),
@@ -109,10 +109,10 @@ index 6a2b086c772749567f0d0b989f319f3ed2b9a457..1fb02e4a9d1b23ec9284f50fb89d1a1a
      ]
    },
 diff --git a/src/main/plugins/view/plugin-view-desktop.ts b/src/main/plugins/view/plugin-view-desktop.ts
-index 244c86763ed91a89a9d7b5815ca2f7a7658c7d89..ac6e3ab48d61f5910730dff4f58609982c25e448 100644
+index da72d666477ba2512e5aa9c874e3dc6360ac94a2..d15e18b9adbea690c16c94db926986f7e7989553 100644
 --- a/src/main/plugins/view/plugin-view-desktop.ts
 +++ b/src/main/plugins/view/plugin-view-desktop.ts
-@@ -93,6 +93,7 @@ export type PluginViewDesktop = {
+@@ -45,6 +45,7 @@ export type PluginViewDesktop = {
      pluginKey: string
      panelId?: string
      filePath?: string
@@ -120,7 +120,7 @@ index 244c86763ed91a89a9d7b5815ca2f7a7658c7d89..ac6e3ab48d61f5910730dff4f5860998
    }): Promise<PluginViewOpenResult>
    shot(params: {
      pluginKey: string
-@@ -160,7 +161,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
+@@ -112,7 +113,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
    }
  
    return {
@@ -129,7 +129,7 @@ index 244c86763ed91a89a9d7b5815ca2f7a7658c7d89..ac6e3ab48d61f5910730dff4f5860998
        if (filePath !== undefined) {
          const editor = await resolvePluginViewEditor(deps.source, pluginKey, filePath)
          const target = await pluginEditorFileTarget(filePath)
-@@ -190,7 +191,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
+@@ -142,7 +143,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
        const panel = await resolvePluginViewPanel(deps.source, pluginKey, panelId)
        const reply = await requestPluginViewFromRenderer(
          requireContents(),
@@ -372,7 +372,7 @@ index 0000000000000000000000000000000000000000..e40a5a15c0754355cfba6102cb5f6ffa
 +// Hosts with it give a panel the keyboard on `plugins.open` with `focus`; older ones strip the field.
 +export const PLUGIN_OPEN_FOCUS_RUNTIME_CAPABILITY = 'plugins.open-focus.v1' as const
 diff --git a/src/shared/plugins/view/plugin-view-protocol.ts b/src/shared/plugins/view/plugin-view-protocol.ts
-index e7a6bca14e6e46a2ed6412dbb1c8b9ee0e08c837..2e9ea0787f8811531a93166d5ecae1f44ffa32cd 100644
+index bb15b0f14d45c167243e7c77ab905b4500512159..a610b7216dd9de0a7fd6039ed809df697ff70cfc 100644
 --- a/src/shared/plugins/view/plugin-view-protocol.ts
 +++ b/src/shared/plugins/view/plugin-view-protocol.ts
 @@ -57,7 +57,14 @@ export type PluginViewEditorCapture = {
@@ -391,7 +391,7 @@ index e7a6bca14e6e46a2ed6412dbb1c8b9ee0e08c837..2e9ea0787f8811531a93166d5ecae1f4
    | {
        kind: 'open-editor'
        pluginKey: string
-@@ -149,3 +156,6 @@ export const PLUGIN_EDITOR_SUBSCRIBE_TIMEOUT_MS = 5_000
+@@ -153,3 +160,6 @@ export const PLUGIN_EDITOR_SUBSCRIBE_TIMEOUT_MS = 5_000
  
  /** An `ifShown` capture found another tab, a closed sidebar or another view on screen. */
  export const PLUGIN_VIEW_NOT_SHOWN_CODE = 'not_shown'
@@ -399,7 +399,7 @@ index e7a6bca14e6e46a2ed6412dbb1c8b9ee0e08c837..2e9ea0787f8811531a93166d5ecae1f4
 +/** `open --focus` showed the panel, but its frame did not take the keyboard. */
 +export const PLUGIN_VIEW_NOT_FOCUSED_CODE = 'not_focused'
 diff --git a/src/shared/remote-runtime/protocol/protocol-version.ts b/src/shared/remote-runtime/protocol/protocol-version.ts
-index 9cbf1b387eaa0e19240d727571c98ba1cbb584bf..36f8daf71a2423992f2445f7b653bf0300704c9f 100644
+index 899871a11cb47b4866d796be327fa37075604b0f..da491925031c875064978a9dc9c6b63d6de40473 100644
 --- a/src/shared/remote-runtime/protocol/protocol-version.ts
 +++ b/src/shared/remote-runtime/protocol/protocol-version.ts
 @@ -16,6 +16,7 @@ import {
@@ -410,7 +410,7 @@ index 9cbf1b387eaa0e19240d727571c98ba1cbb584bf..36f8daf71a2423992f2445f7b653bf03
  import { MCP_SERVERS_RUNTIME_CAPABILITY } from '../../mcp-servers/mcp-servers-capability'
  import { BROWSER_RUNTIME_CAPABILITIES } from '../../browser/runtime/browser-runtime-capabilities'
  import {
-@@ -107,7 +108,8 @@ export const RUNTIME_CAPABILITIES = /* @__PURE__ */ (() =>
+@@ -108,7 +109,8 @@ export const RUNTIME_CAPABILITIES = /* @__PURE__ */ (() =>
      ...TASK_SOURCE_RUNTIME_CAPABILITIES,
      ...AI_VAULT_RUNTIME_CAPABILITIES,
      ...BOT_RUNTIME_CAPABILITIES,
