@@ -1,4 +1,4 @@
-From 439826075103181fc6619c635302aeea476fc3e0 Mon Sep 17 00:00:00 2001
+From 470c2be7e2a9f9724d670c9ec63447929657ddc4 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 17:20:54 +0000
 Subject: [PATCH] feat(navigation): Back and Forward step through what was
@@ -28,7 +28,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../host-api/plugin-host-method-bindings.ts   |   2 +
  .../components/artifacts/ArtifactsPage.tsx    |   5 +-
  .../bots/panel/BotActivityPanel.tsx           |   2 +
- .../bots/settings-view/BotSettingsView.tsx    |   2 +
+ .../bots/settings-view/BotSettingsView.tsx    |   6 +-
  .../settings-view/use-bot-settings-history.ts |  28 ++++
  .../plugins/frames/plugin-frame-host-lanes.ts |   7 +-
  .../plugins/frames/plugin-frame-host.ts       |  18 ++-
@@ -47,8 +47,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../settings/page/use-settings-place.ts       |  29 ++++
  .../components/skills/catalog/SkillsList.tsx  |   4 +
  .../task-page/use-task-page-provider-state.ts |   8 +
- src/renderer/src/lib/bot-group-home-return.ts |   3 +-
- .../lib/bots/settings/bot-settings-place.ts   |  56 +++++--
+ src/renderer/src/lib/bot-group-home-return.ts |   9 +-
+ .../lib/bots/settings/bot-settings-place.ts   |  54 +++++--
  .../worktree-nav-view-history-replay.ts       |  30 +++-
  .../saved-screen-history.test.ts              |  16 +-
  .../screen-history/saved-screen-history.ts    |  31 +++-
@@ -68,7 +68,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../workers/plugin-host-api-panel-methods.ts  |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../workers/plugin-host-method-spec.ts        |   1 +
- 53 files changed, 1154 insertions(+), 92 deletions(-)
+ 53 files changed, 1159 insertions(+), 95 deletions(-)
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-history-method-bindings.ts
  create mode 100644 src/renderer/src/components/bots/settings-view/use-bot-settings-history.ts
  create mode 100644 src/renderer/src/components/plugins/frames/use-plugin-frame-history.test.tsx
@@ -455,25 +455,29 @@ index c78ffd39873402bf67b2cb4c861c30833bc9b8c6..cb53e856506b772120ed37fb5c31fb6d
    if (!settings) {
      return (
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
-index c8dc888a9a3b24220f88993fc59b5809482a3572..50087e803654413d5117e654be855a4aade28a06 100644
+index c8dc888a9a3b24220f88993fc59b5809482a3572..760143fa466004a03ac773ca2f2aeaaf976c06f7 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
-@@ -26,6 +26,7 @@ import {
-   BotSettingsLeaveGuardContext
- } from './bot-settings-leave-guard'
- import {
-+  holdBotSettingsLeaveCheck,
-   type BotSettingsHost,
+@@ -30,6 +30,7 @@ import {
    type BotSettingsPage,
    botSettingsPageTitle,
-@@ -179,6 +180,7 @@ export function BotSettingsView({
-     () => (host === 'panel' ? registerBotSettingsPanelLeave(guards.ask) : undefined),
+   botSettingsKey,
++  registerBotSettingsPageLeave,
+   registerBotSettingsPanelLeave,
+   setBotSettingsPlace,
+   useBotSettingsPlace
+@@ -176,7 +177,10 @@ export function BotSettingsView({
+   )
+   const guards = useMemo(() => createBotSettingsLeaveGuards(), [])
+   useEffect(
+-    () => (host === 'panel' ? registerBotSettingsPanelLeave(guards.ask) : undefined),
++    () =>
++      host === 'panel'
++        ? registerBotSettingsPanelLeave(guards.ask)
++        : registerBotSettingsPageLeave(guards.ask),
      [guards, host]
    )
-+  useEffect(() => holdBotSettingsLeaveCheck(host, guards.ask), [guards, host])
    // The subpage Back left, whose row takes focus on the root, and the root scroll position to restore.
-   const cameFrom = useRef<BotSettingsPage | null>(null)
-   const screenRef = useRef<HTMLElement | null>(null)
 diff --git a/src/renderer/src/components/bots/settings-view/use-bot-settings-history.ts b/src/renderer/src/components/bots/settings-view/use-bot-settings-history.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..db52e567f13dd2a61020d3698fa3a46c1f8c5a9f
@@ -1162,16 +1166,19 @@ index 17b2685810d1b544ad078f6e0f123f3691af7c0a..a5b515f97e84f4d65a5618b9907bb364
    // Sidebar source clicks change pageData after mount; synchronize beyond useState’s initial value.
    useEffect(() => {
 diff --git a/src/renderer/src/lib/bot-group-home-return.ts b/src/renderer/src/lib/bot-group-home-return.ts
-index fd6df310c86d1f7309cad37bd8dd8cd11d15fd78..301a819e172d73387da13c9b751ed19996893f8a 100644
+index fd6df310c86d1f7309cad37bd8dd8cd11d15fd78..ce1b19558c5ec4d8588d3d4869b2f09984c02b34 100644
 --- a/src/renderer/src/lib/bot-group-home-return.ts
 +++ b/src/renderer/src/lib/bot-group-home-return.ts
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,8 @@
  import { useAppStore } from '@/store'
-+import { historyEntryWorkspaceId } from '@/store/slices/ui/workspace-navigation-history'
++import {
++  historyEntryWorkspaceId,
++  isSameHistoryStep
++} from '@/store/slices/ui/workspace-navigation-history'
  
  /**
   * Brings a group's home up and returns the way back to the workspace it replaced, for a room main
-@@ -12,7 +13,7 @@ export function bringHomeUpWithReturn(bringHomeUp: () => void): () => void {
+@@ -12,7 +16,7 @@ export function bringHomeUpWithReturn(bringHomeUp: () => void): () => void {
    const canReturn =
      before.activeView === 'terminal' &&
      before.activeWorktreeId !== null &&
@@ -1180,8 +1187,18 @@ index fd6df310c86d1f7309cad37bd8dd8cd11d15fd78..301a819e172d73387da13c9b751ed199
      up.worktreeNavHistory !== before.worktreeNavHistory
    return () => {
      const now = useAppStore.getState()
+@@ -20,8 +24,7 @@ export function bringHomeUpWithReturn(bringHomeUp: () => void): () => void {
+       canReturn &&
+       now.activeView === up.activeView &&
+       now.activeWorktreeId === up.activeWorktreeId &&
+-      now.worktreeNavHistory === up.worktreeNavHistory &&
+-      now.worktreeNavHistoryIndex === up.worktreeNavHistoryIndex
++      isSameHistoryStep(now, up)
+     ) {
+       now.goBackWorktree()
+     }
 diff --git a/src/renderer/src/lib/bots/settings/bot-settings-place.ts b/src/renderer/src/lib/bots/settings/bot-settings-place.ts
-index 5a535e80077df3b0f87598874c3f20bf836f7390..60cbea4b0a5f94e0d3b4631d6c31b44141226c10 100644
+index 5a535e80077df3b0f87598874c3f20bf836f7390..14804bf798eda4508262672a5944ae6c8856816a 100644
 --- a/src/renderer/src/lib/bots/settings/bot-settings-place.ts
 +++ b/src/renderer/src/lib/bots/settings/bot-settings-place.ts
 @@ -7,19 +7,21 @@ import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
@@ -1219,29 +1236,8 @@ index 5a535e80077df3b0f87598874c3f20bf836f7390..60cbea4b0a5f94e0d3b4631d6c31b441
  
  export type BotSettingsHost = 'panel' | 'page'
  
-@@ -63,10 +65,36 @@ export function readBotSettingsPlace(host: BotSettingsHost): BotSettingsPlace |
-   return places[host]
- }
+@@ -65,8 +67,15 @@ export function readBotSettingsPlace(host: BotSettingsHost): BotSettingsPlace |
  
-+const leaveChecks = new Map<BotSettingsHost, () => Promise<boolean>>()
-+
-+/** The open view's unsaved-changes question, for navigation from outside it. */
-+export function holdBotSettingsLeaveCheck(
-+  host: BotSettingsHost,
-+  ask: () => Promise<boolean>
-+): () => void {
-+  leaveChecks.set(host, ask)
-+  return () => {
-+    if (leaveChecks.get(host) === ask) {
-+      leaveChecks.delete(host)
-+    }
-+  }
-+}
-+
-+export function mayLeaveBotSettings(host: BotSettingsHost): Promise<boolean> {
-+  return leaveChecks.get(host)?.() ?? Promise.resolve(true)
-+}
-+
  /** The place `host` shows for this bot; null when it shows another bot or none. */
  export function useBotSettingsPlace(host: BotSettingsHost, bot: BotRef): BotSettingsPlace | null {
 +  return useBotSettingsPlaceByKey(host, botSettingsKey(bot))
@@ -1257,6 +1253,30 @@ index 5a535e80077df3b0f87598874c3f20bf836f7390..60cbea4b0a5f94e0d3b4631d6c31b441
  }
  
  /** The place whose row is lit now, in either host; a new link makes a new one. */
+@@ -88,6 +97,23 @@ export function registerBotSettingsPanelLeave(ask: () => Promise<boolean>): () =
+   }
+ }
+ 
++let askPage: (() => Promise<boolean>) | null = null
++
++/** The same question in Settings › Bots. */
++export function registerBotSettingsPageLeave(ask: () => Promise<boolean>): () => void {
++  askPage = ask
++  return () => {
++    if (askPage === ask) {
++      askPage = null
++    }
++  }
++}
++
++/** Whether Back or Forward may leave the open page. */
++export function mayLeaveBotSettings(host: BotSettingsHost): Promise<boolean> {
++  return (host === 'panel' ? askPanel : askPage)?.() ?? Promise.resolve(true)
++}
++
+ /** Runs `leave` once the panel's open page may go, such as Soul with an edit it would lose; false
+  *  when the person stays. */
+ export async function leaveBotSettingsPanelThen(leave: () => void): Promise<boolean> {
 diff --git a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
 index 488e088d53e24b9d220719b4826b1c5eb2143561..baa6a55dbb08b09f69765a43c3689f404d13f088 100644
 --- a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
@@ -1867,7 +1887,7 @@ index 4add4dc6c444223f5db5beab09a0d52ff8d7717d..e24069a286e763c456844afbdbced344
    if (entry.kind === 'automations-page') {
      return `view:automations-page:${automationsPageLocationKey(entry.location)}`
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031607dab95 100644
+index f635efea5dc0599acf68f4566595b07ae70e47d3..da2acb00746a2e810217e0ead6ac766b36a9b86c 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 @@ -8,6 +8,7 @@ import type { WindowOwnershipSnapshot as OwnershipSnap } from '../../../../../sh
@@ -1945,7 +1965,7 @@ index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031
  }
  
  function isSameHistoryEntry(
-@@ -158,7 +179,10 @@ export function appendHistoryEntry(
+@@ -167,7 +188,10 @@ export function appendHistoryEntry(
      return s
    }
    // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
@@ -1957,7 +1977,7 @@ index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031
      return s
    }
  
-@@ -246,10 +270,6 @@ export function taskHistoryDetail(
+@@ -255,10 +279,6 @@ export function taskHistoryDetail(
            : null
  }
  
@@ -1968,7 +1988,7 @@ index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031
  /** Escape reveals the opener, which may be ahead of the composer after Back. */
  export function historyIndexAfterLeavingStartPage(
    state: AppState,
-@@ -262,10 +282,12 @@ export function historyIndexAfterLeavingStartPage(
+@@ -271,10 +291,12 @@ export function historyIndexAfterLeavingStartPage(
    }
    const matches = (entry: WorktreeNavHistoryEntry): boolean => {
      if (view === 'terminal') {
@@ -1983,7 +2003,7 @@ index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031
      }
      return view === 'automations' ? isAutomationsHistoryEntry(entry) : isEntryOfView(entry, view)
    }
-@@ -287,7 +309,7 @@ export function rewindHistoryIndexPastView(
+@@ -296,7 +318,7 @@ export function rewindHistoryIndexPastView(
  ): number {
    // Why: Automations records one entry per sub-page; closing the page leaves all of them behind.
    const isView = (entry?: WorktreeNavHistoryEntry): boolean =>
@@ -1992,7 +2012,7 @@ index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031
    if (!isView(state.worktreeNavHistory[state.worktreeNavHistoryIndex])) {
      return state.worktreeNavHistoryIndex
    }
-@@ -321,7 +343,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
+@@ -330,7 +352,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
    recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
    recordScreenVisit: (screen, landed) =>
@@ -2005,7 +2025,7 @@ index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031
    hydrateNavHistory: (saved) => set((s) => (s.worktreeNavHistory.length <= 1 ? saved : s)),
    goBackWorktree: () => navigateAfterSettings(get, set, 'back'),
    goForwardWorktree: () => navigateAfterSettings(get, set, 'forward')
-@@ -375,6 +401,7 @@ function navigateToIndex(
+@@ -384,6 +410,7 @@ function navigateToIndex(
        // Why: use setActiveView (not open*Page) so replay doesn't mutate previousViewBefore* or fire page-open side effects.
        viewActivator(targetEntry)
        set({ worktreeNavHistoryIndex: targetIndex })
@@ -2013,7 +2033,7 @@ index 46c1a052909a12ae7e71f5490e3ffb5b86a38479..635bbf1415402791ee30f75a5f4b6031
      } else {
        if (!activator) {
          // Why: warn (not a silent no-op) so a missing activator is diagnosable.
-@@ -389,6 +416,7 @@ function navigateToIndex(
+@@ -398,6 +425,7 @@ function navigateToIndex(
        if (activator(workspaceId, screen?.hostId ?? undefined) !== false) {
          const preview = previewWorkspaceHistory(get(), workspaceId, direction, targetIndex)
          set({ worktreeNavHistoryIndex: targetIndex, ...preview })

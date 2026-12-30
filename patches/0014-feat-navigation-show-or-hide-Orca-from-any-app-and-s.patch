@@ -1,4 +1,4 @@
-From fbee8732831a719c81875c01df912d2aff950eca Mon Sep 17 00:00:00 2001
+From 9831469e53cc1e5ef2e85b1f090aae9a46a7dc19 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -30,27 +30,29 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../src/app-shell/AppBackgroundServices.tsx   |  10 +
  .../app-commands/app-command-handlers.ts      |   4 +-
  .../titlebar-worktree-history-controls.ts     |  10 +-
+ .../routed-group-room-open.ts                 |  13 +-
  .../bots/items/use-bot-item-walk.ts           |  52 +++-
  .../shortcuts/keybinding-title-copy.ts        |   2 +
  .../shortcuts/shortcut-definition-catalog.ts  |  15 +-
  .../shortcuts/use-keybinding-action-editor.ts |   8 +-
- .../use-unregistered-system-bindings.ts       |  27 +++
+ .../use-unregistered-system-bindings.ts       |  27 ++
  .../navigation/worktree-keyboard-cycle.ts     |   8 +-
  .../reopen-closed-workspace-tab.ts            |   6 +-
+ .../ai-vault-session-resume-in-chat-launch.ts |   4 +-
  .../src/lib/keyboard/tab-number-shortcuts.ts  |   7 +-
  .../worktree-activation-nav-registration.ts   |  13 +-
  .../worktree-nav-view-history-replay.ts       |   8 +
  .../WorkspaceScreenRecorderGate.tsx           |   7 +
  .../saved-screen-history.test.ts              |  60 +++++
  .../screen-history/saved-screen-history.ts    | 113 +++++++++
- .../screen-history/workspace-screen-layout.ts | 122 ++++++++++
- .../workspace-screen-recorder.ts              | 149 ++++++++++++
+ .../screen-history/workspace-screen-layout.ts | 122 +++++++++
+ .../workspace-screen-recorder.ts              | 149 +++++++++++
  .../slices/ui/app-rail-preview-history.ts     |  16 +-
- .../slices/ui/workspace-navigation-entry.ts   | 136 +++++++++++
- .../slices/ui/workspace-navigation-history.ts | 226 ++++++++----------
+ .../slices/ui/workspace-navigation-entry.ts   | 136 ++++++++++
+ .../slices/ui/workspace-navigation-history.ts | 235 +++++++++---------
  .../ui/workspace-navigation-live-entry.ts     |   4 +-
  .../slices/ui/workspace-screen-entry.test.ts  | 223 +++++++++++++++++
- .../store/slices/ui/workspace-screen-entry.ts | 135 +++++++++++
+ .../store/slices/ui/workspace-screen-entry.ts | 135 ++++++++++
  src/shared/keybindings/definitions-core-2.ts  |  25 +-
  src/shared/keybindings/definitions-core-3.ts  |   4 +-
  src/shared/keybindings/definitions-core-4.ts  |  15 +-
@@ -58,7 +60,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 40 files changed, 1599 insertions(+), 177 deletions(-)
+ 42 files changed, 1620 insertions(+), 182 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -549,6 +551,44 @@ index 7fe26509fc17baa0113ca69d7cb81bb3cd133ff9..c98a55ae10b533146c3d306a3fdcbeef
 +export function canNavigateWorktreeHistory(state: Pick<UISlice, 'activeModal'>): boolean {
 +  return state.activeModal !== 'bot-templates'
  }
+diff --git a/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts b/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
+index f2e997fdac93e3ac50140ce78617e8f6a3b24b2b..436cc8a4a16e63a9829d0d6a18fa7df5953ab962 100644
+--- a/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
++++ b/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
+@@ -15,11 +15,16 @@ import { waitForWorkspaceSessionReady } from '@/lib/workspace/activation/worktre
+ import { runFromOwnerRouting } from '@/lib/workspace/ownership/route-bot-open'
+ import { teammateViewRevision } from '@/runtime/teammate-view/teammate-view-owner'
+ import { useAppStore } from '@/store/index'
++import { historyEntryWorkspaceId } from '@/store/slices/ui/workspace-navigation-history'
++import type { AppState } from '@/store/types'
+ import { subscribeAppStoreKeys } from '@/store/use-app-store-keys'
+ import { findBotGroupRoom } from '../../../../shared/bots/groups/bot-group'
+ import type { BotOpenRequest } from '../../../../shared/window-ownership/bot-open-request'
+ import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
+ 
++const shownWorkspace = (state: AppState): string | null =>
++  historyEntryWorkspaceId(state.worktreeNavHistory[state.worktreeNavHistoryIndex])
++
+ /** Opens the group room another window routed here, or with none named the one this window last showed,
+  *  never sending it back; false when something newer came first. */
+ export async function openRoutedGroupRoom(
+@@ -39,11 +44,13 @@ export async function openRoutedGroupRoom(
+     ['worktreeNavHistory', 'worktreeNavHistoryIndex', 'startupSessionHydrated'],
+     () => {
+       const state = useAppStore.getState()
+-      const front = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
++      // The saved history and the settled screen replace the front entry: only another workspace or page is a visit.
++      const front = shownWorkspace(state)
+       movedOn ||=
+         previous.startupSessionHydrated &&
+-        front !== request.homeWorkspaceKey &&
+-        front !== previous.worktreeNavHistory[previous.worktreeNavHistoryIndex]
++        (front === null
++          ? state.activeView !== previous.activeView
++          : front !== request.homeWorkspaceKey && front !== shownWorkspace(previous))
+       previous = state
+     }
+   )
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-walk.ts b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 index e78a0d8b9b1815cf034e15e806384fcc1d428301..52e892b98db3dbaa8fb1de0cdc7ccbea15ba1814 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-walk.ts
@@ -814,6 +854,28 @@ index 5405c441160a1457f98971e929fa3c0a0fc79541..b60b36accce5f618ac13a0c7b14b4bd5
  }
  
  /** Undefined when main has nothing left to answer, so the press can act at once. */
+diff --git a/src/renderer/src/lib/agent-session/resume/history/ai-vault-session-resume-in-chat-launch.ts b/src/renderer/src/lib/agent-session/resume/history/ai-vault-session-resume-in-chat-launch.ts
+index 4f32e5226b369b1ced4cb14241a7e287554d40ce..4c43cbcbcd4f6cfa319a43f895de9898f1e62407 100644
+--- a/src/renderer/src/lib/agent-session/resume/history/ai-vault-session-resume-in-chat-launch.ts
++++ b/src/renderer/src/lib/agent-session/resume/history/ai-vault-session-resume-in-chat-launch.ts
+@@ -4,6 +4,7 @@ import { parseRoutableExecutionHostId } from '../../../../../../shared/execution
+ import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+ import { translate } from '@/i18n/i18n'
+ import { useAppStore } from '@/store/index'
++import { isSameHistoryStep } from '@/store/slices/ui/workspace-navigation-history'
+ import { CLI_CONVERSATION_ADOPTING_AGENTS } from '../../../../../../shared/agent-session/view/structured-agent-cli-conversation-adoption'
+ import type { CliConversationRowAgent } from '../../../../../../shared/agent-session/view/structured-agent-cli-conversation-adoption'
+ import { hasRuntimeRpcErrorCode } from '../../../../../../shared/remote-runtime/rpc/runtime-rpc-error-code'
+@@ -180,8 +181,7 @@ export async function resumeAiVaultSessionInNewChat(
+           state.activeWorktreeId === selection.activeWorktreeId &&
+           state.activeWorkspaceExecutionHostId === selection.activeWorkspaceExecutionHostId &&
+           state.activeView === selection.activeView &&
+-          state.worktreeNavHistory === selection.worktreeNavHistory &&
+-          state.worktreeNavHistoryIndex === selection.worktreeNavHistoryIndex &&
++          isSameHistoryStep(state, selection) &&
+           resolveWebSessionVisibleTabId(state, selection.activeWorktreeId ?? '') ===
+             resolveWebSessionVisibleTabId(selection, selection.activeWorktreeId ?? '')
+         if (
 diff --git a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
 index 64c530d13f1de48c7d8381fd033721229edaa7b8..0aa5cfa7e67344a07021bd3b9f6d623d3654f44c 100644
 --- a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
@@ -1569,7 +1631,7 @@ index 0000000000000000000000000000000000000000..4add4dc6c444223f5db5beab09a0d52f
 +  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 +}
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b86a38479 100644
+index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07ae70e47d3 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 @@ -2,72 +2,44 @@ import { isStartPageHandingOver } from './start-page-state'
@@ -1770,7 +1832,23 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b
  function isSameHistoryEntry(
    a: WorktreeNavHistoryEntry | undefined,
    b: WorktreeNavHistoryEntry
-@@ -186,6 +123,19 @@ export function isLiveEntry(
+@@ -164,6 +101,15 @@ function isSameHistoryEntry(
+   return getHistoryEntryKey(a) === getHistoryEntryKey(b)
+ }
+ 
++type HistoryStep = Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
++
++/** Whether both stand on one step. Its entry is replaced as the screen settles, so never compare entries. */
++export function isSameHistoryStep(a: HistoryStep, b: HistoryStep): boolean {
++  const workspace = ({ worktreeNavHistory, worktreeNavHistoryIndex }: HistoryStep) =>
++    historyEntryWorkspaceId(worktreeNavHistory[worktreeNavHistoryIndex])
++  return a.worktreeNavHistoryIndex === b.worktreeNavHistoryIndex && workspace(a) === workspace(b)
++}
++
+ type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
+ 
+ export function isLiveEntry(
+@@ -186,6 +132,19 @@ export function isLiveEntry(
    return isViewEntry(entry) || isLiveWorkspaceHistoryEntry(entry, state, snap)
  }
  
@@ -1790,7 +1868,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b
  // A duplicate returns the whole state, which would overwrite the activation's other changes.
  export function appendWorkspaceVisit(state: AppState, id: string): Partial<AppState> | null {
    const next = appendHistoryEntry(state, id)
-@@ -198,11 +148,17 @@ export function appendHistoryEntry(
+@@ -198,11 +157,17 @@ export function appendHistoryEntry(
    s: { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number },
    entry: WorktreeNavHistoryEntry
  ): { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number } {
@@ -1810,7 +1888,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b
      return s
    }
  
-@@ -223,19 +179,19 @@ export function findLastVisitedLiveWorkspaceId(
+@@ -223,19 +188,19 @@ export function findLastVisitedLiveWorkspaceId(
    catalog: WorkspaceCatalog
  ): string | null {
    for (let i = index; i >= 0; i--) {
@@ -1835,7 +1913,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b
        return i
      }
    }
-@@ -290,6 +246,10 @@ export function taskHistoryDetail(
+@@ -290,6 +255,10 @@ export function taskHistoryDetail(
            : null
  }
  
@@ -1846,7 +1924,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b
  /** Escape reveals the opener, which may be ahead of the composer after Back. */
  export function historyIndexAfterLeavingStartPage(
    state: AppState,
-@@ -302,12 +262,12 @@ export function historyIndexAfterLeavingStartPage(
+@@ -302,12 +271,12 @@ export function historyIndexAfterLeavingStartPage(
    }
    const matches = (entry: WorktreeNavHistoryEntry): boolean => {
      if (view === 'terminal') {
@@ -1861,7 +1939,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b
    }
    for (let distance = 1; distance < history.length; distance++) {
      if (cursor >= distance && matches(history[cursor - distance])) {
-@@ -360,10 +320,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
+@@ -360,10 +329,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
  
    recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
@@ -1891,7 +1969,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..46c1a052909a12ae7e71f5490e3ffb5b
  function navigateToIndex(
    get: () => AppState,
    set: (partial: Partial<AppState>) => void,
-@@ -406,10 +383,15 @@ function navigateToIndex(
+@@ -406,10 +392,15 @@ function navigateToIndex(
          )
          return
        }
