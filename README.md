@@ -216,7 +216,8 @@ never quits Orca itself: Orca offers to restart ([details](#updates-reach-every-
 in `/Applications` is the official one, it does nothing.
 
 The same run updates the plugins of this Mac and of every paired server while Orca is open
-([details](#updates-reach-every-computer)).
+([details](#updates-reach-every-computer)). It does so beside the app's update: an Orca or a server that
+does not answer, for example while macOS shows a keychain prompt, holds up only the plugins.
 
 Only one run works at a time. `install`, `update` and `official` stop a background run that is still
 waiting and do the work themselves. If another of these commands is already running, they stop with a
@@ -312,8 +313,10 @@ the Mac files get the same build without publishing.
 
 Macs take `orca-nq.sh` from `nq/automation` by themselves after each update. So those PRs also run
 `scripts/nq-mac-updater-test.sh` on a Mac runner, against a fake GitHub and a stand-in app: two runs
-that wait for the same quit, and a release that appears during the wait. Only `pr-check` is required,
-so wait for the `updater` job before you merge a change to that script.
+that wait for the same quit, a release that appears during the wait, and an Orca that does not answer.
+The `verify-release` job runs `scripts/nq-mac-lifecycle.sh` on the newest published app: it installs with
+the published script, then updates and goes back to the official app with the PR's. Only `pr-check` is required, so wait for
+both before you merge a change to that script.
 
 Every Mac build first rebuilds the key helper from source and stops if the bytes differ from
 `key-helper/dist`. After the build, the `vouch` job reads the app's cdhash and the zip's checksum from

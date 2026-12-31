@@ -31,6 +31,7 @@ KEY_HELPER_DIR="$NQ_HOME/key-helper"
 KEY_HELPER_PLIST="$HOME/Library/LaunchAgents/$KEY_HELPER.plist"
 LOGIN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 WORK=""
+PLUGINS_PID=""
 
 usage() {
   cat <<'USAGE'
@@ -46,6 +47,7 @@ USAGE
 say() { printf '%s\n' "$*"; }
 die() { printf 'orca-nq: %s\n' "$*" >&2; exit 1; }
 cleanup() {
+  plugins_stop
   if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
   # Only the run that waits for a quit writes it, with its own pid.
   if grep -qs "\"pid\":$$}" "$READY"; then rm -f "$READY"; fi
@@ -77,6 +79,14 @@ lock() {
     syswrite($lock, "@ARGV") or exit 1' "$$" "$1"
 }
 
+descendants() {
+  local child
+  for child in $(/usr/bin/pgrep -P "$1" 2>/dev/null || true); do
+    printf '%s\n' "$child"
+    descendants "$child"
+  done
+}
+
 # A command given by a person goes before a background run that downloads or waits for Orca to quit.
 take_over() {
   local holder pid child tries=0
@@ -91,7 +101,7 @@ take_over() {
     if [ "$tries" -gt 60 ]; then die "the background updater (process $pid) did not stop; run this again in a minute"; fi
     # bash acts on a signal only after the program it waits for, so that one is stopped too. Both
     # ignore this while they replace the app.
-    for child in "$pid" $(/usr/bin/pgrep -P "$pid" 2>/dev/null || true); do kill "$child" 2>/dev/null || true; done
+    for child in "$pid" $(descendants "$pid"); do kill "$child" 2>/dev/null || true; done
     sleep 1
   done
 }
@@ -409,7 +419,45 @@ plugin_answers() {
   done < <(app_node "$WORK/plugins.js" approved "$DECISIONS" "$ANSWERS" 2>/dev/null || true)
   # Also answers to decisions that are gone by now.
   rm -f "$ANSWERS"/*
-  plugin_updates
+  PLUGINS_ANSWERED=yes
+}
+
+# Orca, or a paired server, may take ten minutes to answer, and an Orca that waits for a keychain prompt
+# answers nothing. So plugin work runs beside the app's update, which never waits for it. One at a time.
+plugins_running() {
+  # Asked of bash, since macOS gives the number of an ended process to another one.
+  case " $(jobs -rp | tr '\n' ' ')" in *" ${PLUGINS_PID:-none} "*) return 0 ;; esac
+  return 1
+}
+plugins_start() {
+  if plugins_running; then return 0; fi
+  # Without the lock (9), which would otherwise outlive this run.
+  "$@" 9>&- &
+  PLUGINS_PID=$!
+}
+# plugins_wait [seconds] fails when the work is not done by then.
+plugins_wait() {
+  local waited=0
+  while plugins_running; do
+    if [ -n "${1:-}" ] && [ "$waited" -ge "$1" ]; then return 1; fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+# What Orca already started goes on inside Orca. The next run repeats an approval that was cut off.
+plugins_stop() {
+  local pid
+  if plugins_running; then
+    for pid in "$PLUGINS_PID" $(descendants "$PLUGINS_PID"); do kill "$pid" 2>/dev/null || true; done
+    wait "$PLUGINS_PID" 2>/dev/null || true
+  fi
+  PLUGINS_PID=""
+}
+# plugin_round answers|all: the approvals that wait, then the updates, if asked for or if any was given.
+plugin_round() {
+  PLUGINS_ANSWERED=no
+  plugin_answers
+  if [ "$1" = all ] || [ "$PLUGINS_ANSWERED" = yes ]; then plugin_updates; fi
 }
 
 refresh_script() {
@@ -517,26 +565,33 @@ cmd_update() {
   open_app
 }
 
-# The LaunchAgent's run, every few minutes: plugins first, then the app. A new app is downloaded in
+# The LaunchAgent's run, every few minutes: plugins, and beside them the app. A new app is downloaded in
 # the background and replaces the app only while it is closed; Orca offers to restart for it.
 cmd_background() {
-  local current tag version next checked past result=0
-  plugin_updates
+  local current tag version next checked past round result=0
+  plugins_start plugin_round all
   current=$(installed_version)
   # The owner went back to the official app, or removed it: leave it alone.
-  is_nq "$current" || return 0
+  is_nq "$current" || { plugins_wait; return 0; }
   # An update done by an older copy of this script did not do it.
   set_up_key_helper || true
-  tag=$(latest_tag)
-  version=$(tag_version "$tag")
-  if [ -z "$tag" ] || ! newer "$version" "$current"; then
+  while :; do
+    if ! tag=$(latest_tag); then
+      if plugins_wait "$CHECK_SECONDS"; then return 1; fi
+      touch "$WORK"
+      continue
+    fi
+    version=$(tag_version "$tag")
+    if [ -n "$tag" ] && newer "$version" "$current"; then break; fi
     past=$(past_intel "$tag")
     if [ -n "$past" ] && [ ! -e "$NQ_HOME/notified-intel" ]; then
       notify "nq builds of Orca are for Apple silicon only now, so this Intel Mac gets no more of them. For newer versions run ~/.orca-nq/orca-nq official in Terminal."
       : >"$NQ_HOME/notified-intel"
     fi
-    return 0
-  fi
+    # Slow plugins must not hide a release either.
+    if plugins_wait "$CHECK_SECONDS"; then return 0; fi
+    touch "$WORK"
+  done
   say "$(date '+%Y-%m-%d %H:%M:%S') $current -> $version"
   download_nq "$tag"
   checked=$(date +%s)
@@ -547,19 +602,21 @@ cmd_background() {
       printf '%s' "$version" >"$NQ_HOME/notified"
     fi
     sleep 5
-    plugin_answers
-    if [ "$(($(date +%s) - checked))" -lt "$CHECK_SECONDS" ]; then continue; fi
+    round=answers
+    if [ "$(($(date +%s) - checked))" -ge "$CHECK_SECONDS" ]; then round=all; fi
+    plugins_start plugin_round "$round"
+    if [ "$round" = answers ]; then continue; fi
     # One request, unless there is a newer release. This can go on for days: the touch keeps other
     # runs from clearing the download away as a leftover.
     checked=$(date +%s)
     touch "$WORK"
-    plugin_updates
     next=$(latest_tag "$tag") || continue
     if [ "$next" = "$tag" ]; then continue; fi
     download_nq "$next"
     tag=$next
     version=$(tag_version "$tag")
   done
+  plugins_stop
   rm -f "$READY"
   # The app may have been replaced by hand meanwhile.
   if [ "$(installed_version)" != "$current" ]; then return 0; fi

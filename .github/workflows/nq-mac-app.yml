@@ -100,12 +100,15 @@ jobs:
       arches: ${{ steps.plan.outputs.arches }}
       complete: ${{ steps.plan.outputs.complete }}
       reverify: ${{ steps.plan.outputs.reverify }}
+      installed: ${{ steps.plan.outputs.installed }}
     steps:
       - name: Find the release that needs a Mac app
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1: $2" >> "$GITHUB_STEP_SUMMARY"; }
@@ -113,6 +116,13 @@ jobs:
             tag="$(gh release view -R "$UPSTREAM_REPO" --json tagName -q .tagName)"
             out tag "$tag"; out app_version "${tag#v}+nq.0"; out patches_ref "$GITHUB_SHA"
             out release ''; out arches "$MAC_ARCHES"; out complete false
+            # A changed updater or install test runs against the newest published app, before it merges.
+            changed="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" -q '.files[].filename')"
+            if grep -qE '^scripts/(orca-nq\.sh|nq-mac-(lifecycle\.sh|smoke\.mjs))$' <<<"$changed"; then
+              newest="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" -q '.[] | select(.draft | not) | select(any(.assets[]; .name == "orca-nq-macos-arm64.zip.sha256")) | .tag_name' |
+                grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-nq\.[0-9]+$' | sed 's/-nq\./ /' | sort -k1,1V -k2,2n | tail -n 1 | sed 's/ /+nq./')"
+              out installed "${newest#v}"
+            fi
             exit 0
           fi
           none() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; out arches '[]'; out complete "$2"; exit 0; }
@@ -455,11 +465,11 @@ jobs:
   verify-release:
     needs: [plan, publish]
     # It tests arm64, so it also runs when only another architecture's build failed.
-    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.plan.outputs.reverify == 'true') }}
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.plan.outputs.reverify == 'true' || needs.plan.outputs.installed != '') }}
     runs-on: macos-15
     timeout-minutes: 30
     env:
-      APP_VERSION: ${{ needs.plan.outputs.app_version }}
+      APP_VERSION: ${{ needs.plan.outputs.installed || needs.plan.outputs.app_version }}
     steps:
       - uses: actions/checkout@v6
         with:
