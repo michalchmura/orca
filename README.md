@@ -570,8 +570,17 @@ paired computer is off. `action_failed` means the chat or its workspace is gone,
 host refuses or is too old. While a computer is off, a deleted chat on it is `unavailable` too.
 
 This needs the desktop app; the server does not need patch 0010. Official Orca refuses the new fields with
-`invalid_params`. The patch calls itself host API 1.11. Official Orca uses that number for something else
-from 1.4.328 on (stablyai/orca#91805), so check for the error, not the number.
+`invalid_params`. Check for that error, not for the number: from v1.4.329 on the patch calls itself host
+API 1.12, because official Orca uses 1.11 for its WSL workspaces (stablyai/orca#91805). Up to
+v1.4.326-nq.2 it was 1.11.
+
+The other calls this fork adds moved up with it: `badge.set` from 1.12 to 1.13, `history.*` from 1.13 to
+1.14, and `attachment.open` from 1.14 to 1.15. So `orca.api.minor` cannot tell them apart while some
+computers still run an older build. `orca.host.has('badge.set')` can, on every build. Official Orca may
+later use these numbers for something else too.
+
+A plugin that calls one of these without `host.has` and allows Orca before v1.4.329 in `engines` now gets a
+warning from `orca plugin validate`. It still installs and runs.
 
 ## Who answers a prompt
 
@@ -883,7 +892,7 @@ output much larger and may be downloaded first, and agents run the plain command
 
 ### Steps inside a plugin page
 
-Orca cannot see what is open inside a plugin's page, so the page says so (patch 0017, host API 1.13). This
+Orca cannot see what is open inside a plugin's page, so the page says so (patch 0017, host API 1.14). This
 works for HTML pages and sidebar panels, also when a paired server supplies them. Panels built from
 components do not have it.
 
@@ -1266,6 +1275,8 @@ On an **x64** host the self-updater runs, but from v1.4.324-nq.2 on a fork build
 0030): `remoteUpdateSupport` reports `disabled-by-host-policy`, the row has no **Update**, and a check,
 download or install answers that this is an nq build and changes nothing. The same holds once upstream
 lifts the arm64 gate. Before that release, do not press **Update all** for such a row.
+From v1.4.329 on, official Orca servers also look for updates by themselves and restart onto them when
+nothing runs. A fork build does not: patch 0030 never starts that search.
 
 The desktop app on the Mac can stay the official build. Plugin RPC, hooks, events and MCP sync run
 on the server. Manage the server's plugins from the Mac with `orca plugin … --environment <server>`,

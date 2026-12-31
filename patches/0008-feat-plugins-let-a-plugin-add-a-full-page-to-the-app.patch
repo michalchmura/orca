@@ -1,4 +1,4 @@
-From 92ad733c4087e4129e724edda80e22224c08720b Mon Sep 17 00:00:00 2001
+From fc652036a7ac8dda1784124c504a902884602e13 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
 Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
@@ -64,7 +64,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugin-panel-activity-items.ts            |   3 +-
  .../sidebar/sidebar-activity-body.tsx         |   2 +-
  .../threads/unified/UnifiedThreadList.tsx     |   2 +-
- .../threads/unified/UnifiedThreadsHost.tsx    |   2 +-
+ .../threads/unified/UnifiedThreadsHost.tsx    |   1 +
+ .../sidebar/threads/use-threads-engine.ts     |   2 +-
  .../use-worktree-cards-intro-notice.ts        |   2 +-
  ...e-worktree-jump-palette-project-targets.ts |   4 +-
  .../wsl-move/wsl-bridge-host-setup.ts         |   2 +-
@@ -75,7 +76,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/plugins/pages/plugin-pages.ts      | 109 +++++++++
  src/shared/plugins/plugin-list-entry.ts       |   4 +
  .../main-window-view-request.ts               |   8 +-
- 50 files changed, 1581 insertions(+), 37 deletions(-)
+ 51 files changed, 1582 insertions(+), 37 deletions(-)
  create mode 100644 examples/plugins/hello-page/orca-pages.json
  create mode 100644 examples/plugins/hello-page/orca-plugin.json
  create mode 100644 examples/plugins/hello-page/page.html
@@ -296,12 +297,12 @@ index 2a8a2bc0385b1cf50201e37e1a54545c99234197..780b01171563451e47dd6d93fa746bdd
    ]
    return {
 diff --git a/src/cli/plugins/view/plugin-open-reply.ts b/src/cli/plugins/view/plugin-open-reply.ts
-index 63c5da7d86816993bd58e229f16ed0b1ef5374a3..57d7316db163366dc0afbb746c54bbe84593fda1 100644
+index c4dad4dcb771fd831bfae1ecfc72ed79884fbe0b..7e460c17f3f6018f680161ba5597f6a9f4a0f924 100644
 --- a/src/cli/plugins/view/plugin-open-reply.ts
 +++ b/src/cli/plugins/view/plugin-open-reply.ts
-@@ -14,7 +14,7 @@ export type PluginOpenReply =
+@@ -2,7 +2,7 @@ import type { PluginViewOpenResult } from '#shared/plugins/view/plugin-view-repl
  
- export function formatPluginOpenReply(result: PluginOpenReply): string {
+ export function formatPluginOpenReply(result: PluginViewOpenResult): string {
    if (result.kind === 'panel') {
 -    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
 +    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca.`
@@ -362,10 +363,10 @@ index bade00e3ac385317f99749ae8bb41359752fa73d..b0793cd3e77e77a4c50d50bab9c1d7b0
        manifest,
        isDev
 diff --git a/src/main/plugins/discovery/plugin-list-projection.ts b/src/main/plugins/discovery/plugin-list-projection.ts
-index 6706e4b9fed390d78f27d4747817f40d2447f941..6d9e71cbfdee2964d89024e25e2ba62c7d1a34d6 100644
+index 8301174f52ad982ad9ee126c2660669daedf92e5..8fd65175670b9d4c8e4a2741dfa2bca2f931a995 100644
 --- a/src/main/plugins/discovery/plugin-list-projection.ts
 +++ b/src/main/plugins/discovery/plugin-list-projection.ts
-@@ -32,6 +32,7 @@ import {
+@@ -36,6 +36,7 @@ import {
    customEditorContentKind,
    customEditorFrame
  } from '../../../shared/plugins/contributions/plugin-custom-editor-contribution'
@@ -373,7 +374,7 @@ index 6706e4b9fed390d78f27d4747817f40d2447f941..6d9e71cbfdee2964d89024e25e2ba62c
  import { pluginExecutionProfile } from '../../../shared/plugins/contributions/plugin-execution-profile'
  import { isRequiredTeamPluginInstall } from '../installation/plugin-team-install-policy'
  import { installedPluginReleasePolicyError } from '../activation/plugin-activation-policy'
-@@ -230,7 +231,8 @@ export async function buildPluginList(
+@@ -281,7 +282,8 @@ export async function buildPluginList(
            title: panel.title,
            ...projectPluginPanelIcon(panel.icon),
            tabKey: pluginPanelTabKey(plugin.pluginKey, panel.id),
@@ -682,10 +683,10 @@ index 0000000000000000000000000000000000000000..81f09cd259402d40c39fb63c7a4a2183
 +  })
 +}
 diff --git a/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx b/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx
-index 112bb3743ea9f540c5ff84263f311fb8c1e0b216..a4e27b8e82f45728144931c8d061c81873cd5979 100644
+index 708ec224c4c2c310c04955fffc433dd4e8a12c54..2d72dd62e6e35b363a6c45382d529e7ec3f0968c 100644
 --- a/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx
 +++ b/src/renderer/src/app-shell/AppWorkspaceShellLazyHosts.tsx
-@@ -25,6 +25,7 @@ import { DiscordSetupMount } from '@/components/bots/discord/DiscordSetupMount'
+@@ -26,6 +26,7 @@ import { TeamsSetupMount } from '@/components/bots/teams/TeamsSetupMount'
  import { TelegramSetupMount } from '@/components/bots/telegram/TelegramSetupMount'
  import { SharedBotPendingPage } from '@/components/bots/sharing/SharedBotPendingPage'
  import { LazyBotNowProbe } from '@/components/bots/needs-you/LazyBotNowProbe'
@@ -693,7 +694,7 @@ index 112bb3743ea9f540c5ff84263f311fb8c1e0b216..a4e27b8e82f45728144931c8d061c818
  import {
    clampRightSidebarPanelWidth,
    computeMaxRightSidebarPanelWidth,
-@@ -103,7 +104,12 @@ function SendTaskToBotMount(): React.JSX.Element | null {
+@@ -104,7 +105,12 @@ function SendTaskToBotMount(): React.JSX.Element | null {
  
  /** Share the exact eager pending page and loading cue with fixtures so cold shared-bot opens never cover the page with a blank layer. */
  export function SharedBotPendingPageHost(): React.JSX.Element | null {
@@ -2011,10 +2012,10 @@ index f20b563ee2e1c2c1b458d5ac3bc2a58342db6b37..5448dd5038b153583ff82ce5bf16b792
    )
    const visible = props.active && !hiddenByRailPage
 diff --git a/src/renderer/src/components/sidebar/threads/unified/UnifiedThreadList.tsx b/src/renderer/src/components/sidebar/threads/unified/UnifiedThreadList.tsx
-index ed3f98c0dfc6d135b2d88a47dddc5a70aafd7150..f8a385551801d1845fe78ca6c3be4c678cdc556d 100644
+index c9f215be34a20be1eaf53a3ff0936ed944a18734..9a7292128afda3e78c16b1b6b0503cdddd83e603 100644
 --- a/src/renderer/src/components/sidebar/threads/unified/UnifiedThreadList.tsx
 +++ b/src/renderer/src/components/sidebar/threads/unified/UnifiedThreadList.tsx
-@@ -82,7 +82,7 @@ export default function UnifiedThreadList({
+@@ -100,7 +100,7 @@ export default function UnifiedThreadList({
      false
    )
    const listOpen = useAppStoreFields(
@@ -2024,11 +2025,23 @@ index ed3f98c0dfc6d135b2d88a47dddc5a70aafd7150..f8a385551801d1845fe78ca6c3be4c67
    )
    const actions = useUnifiedThreadActions()
 diff --git a/src/renderer/src/components/sidebar/threads/unified/UnifiedThreadsHost.tsx b/src/renderer/src/components/sidebar/threads/unified/UnifiedThreadsHost.tsx
-index f7566294368d1afbf8d6e1b227e84829a77eac01..09c1cdb0d8e8668212a899c36704abe829c57f6f 100644
+index fa68a239b89799b4fb8baebe2445385ef4113cd5..5f89e6f87ec1b1040ffa6d4b935b34a7bb14dfff 100644
 --- a/src/renderer/src/components/sidebar/threads/unified/UnifiedThreadsHost.tsx
 +++ b/src/renderer/src/components/sidebar/threads/unified/UnifiedThreadsHost.tsx
-@@ -221,7 +221,7 @@ export default function UnifiedThreadsHost({
- 
+@@ -82,6 +82,7 @@ function useUnifiedThreadSources() {
+       'sidebarBody',
+       'settings',
+       'appRailIntroStage',
++      'pluginPageKeepsWorkspaceList',
+       'orcaProfileAuthStatus',
+       'collapsedGroups'
+     ],
+diff --git a/src/renderer/src/components/sidebar/threads/use-threads-engine.ts b/src/renderer/src/components/sidebar/threads/use-threads-engine.ts
+index 236c2ffacfd3cb435fbd4374c66c3320dbff741c..b0d546edc029fa93d0aa7fc133279be527cb5e0c 100644
+--- a/src/renderer/src/components/sidebar/threads/use-threads-engine.ts
++++ b/src/renderer/src/components/sidebar/threads/use-threads-engine.ts
+@@ -50,7 +50,7 @@ export function useThreadsEngine({
+   )
    const listOpen = useAppStoreFieldsWhen(
      listsTerminals && threadListOnly,
 -    ['activeView', 'appRailIntroStage', 'settings', 'sidebarOpen'],
@@ -2150,10 +2163,10 @@ index 0000000000000000000000000000000000000000..f84625b88909f76abb8f35c63d4b2586
 +  return view === 'plugins' && usePluginPageRoute.getState().tabKey !== null
 +}
 diff --git a/src/renderer/src/store/slices/ui/ui-slice-contract-core.ts b/src/renderer/src/store/slices/ui/ui-slice-contract-core.ts
-index 9ce4afcb2d60717eff62647d5c14fb5795af00d0..bb79b4d45ce8b52f38e9dd003ee70ed7762e9317 100644
+index c6af48877c11bb8568f2c3e02e2ad779049387c8..fead72b95a4d98fab64aaaad1a79c565c569cdb0 100644
 --- a/src/renderer/src/store/slices/ui/ui-slice-contract-core.ts
 +++ b/src/renderer/src/store/slices/ui/ui-slice-contract-core.ts
-@@ -154,6 +154,9 @@ export type UISliceCore = {
+@@ -156,6 +156,9 @@ export type UISliceCore = {
    previousViewBeforeMobile: Exclude<UiViewHistory, 'mobile'>
    previousViewBeforePlugins: Exclude<UiViewHistory, 'plugins'>
    previousViewBeforeArtifacts: Exclude<UiViewHistory, 'artifacts'>

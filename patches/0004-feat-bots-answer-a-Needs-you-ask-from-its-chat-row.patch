@@ -1,4 +1,4 @@
-From 4e6c5ee6b1e06194bd0a30f0ea985eb68e39a372 Mon Sep 17 00:00:00 2001
+From 6b157cbcc9ea483c08e11e1e96b31c6b7e34a8ca Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sat, 19 Dec 2026 18:40:00 +0000
 Subject: [PATCH] feat(bots): answer a Needs you ask from its chat row
@@ -29,7 +29,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../bot-items/bot-item-live-read.ts           |  54 ++++--
  .../bot-items/bot-item-row-read.ts            |  33 ++++
  .../slots/native-chat-bot-chat-folds.ts       |  15 +-
- .../slots/native-chat-message-slot-height.ts  |  11 +-
+ .../slots/native-chat-message-slot-height.ts  |   4 +-
  .../slots/native-chat-transcript-input.ts     |   4 +
  .../slots/use-native-chat-transcript-slots.ts |   4 +
  .../native-chat-row-height-estimate.ts        |  52 ++++-
@@ -42,7 +42,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../bots/items/bot-item-pending-comments.ts   | 177 +++++++++--------
  .../bots/items/bot-item-question-answers.ts   |  15 ++
  .../bots/items/bot-item-view-rereads.ts       |   5 +
- 25 files changed, 1197 insertions(+), 164 deletions(-)
+ 25 files changed, 1191 insertions(+), 163 deletions(-)
  create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotAskAnswer.tsx
  create mode 100644 src/renderer/src/components/native-chat/bot-items/NativeChatBotNeedsYouCard.fixture.tsx
  create mode 100644 src/renderer/src/components/native-chat/bot-items/bot-item-inline-ask.ts
@@ -81,10 +81,10 @@ index 345cb6595f06f987a702ae4a9d22ffd64f3b81a0..ca699c9a4fe79b1e88527f34569d3700
        {clamped || open ? (
          variant === 'underlined' ? (
 diff --git a/src/renderer/src/components/bots/items/comments/use-bot-item-pending-comments.ts b/src/renderer/src/components/bots/items/comments/use-bot-item-pending-comments.ts
-index c9304686c98cf8515e7e7d83300953086acad5fb..b7047694ffeeee332bb05940be231ddbce61d764 100644
+index d991c5578d7134a52f91e5195e45c734eb92ae09..c5e756d3d540c9765fb4de7dd0a7981b6765b08a 100644
 --- a/src/renderer/src/components/bots/items/comments/use-bot-item-pending-comments.ts
 +++ b/src/renderer/src/components/bots/items/comments/use-bot-item-pending-comments.ts
-@@ -43,7 +43,13 @@ import {
+@@ -44,7 +44,13 @@ import {
    botItemClearDeliveredSkippedLines,
    botItemSkippedLinesScope
  } from '../questions/use-bot-item-skipped-lines'
@@ -99,7 +99,7 @@ index c9304686c98cf8515e7e7d83300953086acad5fb..b7047694ffeeee332bb05940be231ddb
  
  const usePendingComments = createBotItemPendingCommentsHook({ useEffect, useSyncExternalStore })
  
-@@ -97,7 +103,8 @@ export type BotItemPendingCommentAttachSession = {
+@@ -98,7 +104,8 @@ export type BotItemPendingCommentAttachSession = {
  export function useBotItemPendingComments(
    bot: BotRef & Partial<Pick<Bot, 'shareViewer'>>,
    uid: string,
@@ -109,16 +109,16 @@ index c9304686c98cf8515e7e7d83300953086acad5fb..b7047694ffeeee332bb05940be231ddb
    attachSession?: BotItemPendingCommentAttachSession | null
  ): BotItemPendingComments {
    const t = useTranslate()
-@@ -109,7 +116,7 @@ export function useBotItemPendingComments(
-         name: botSharePersonName({ shareViewer }, shareViewer.accountId)
-       }
-     : undefined
--  return usePendingComments(`${botRefKey(bot)}\0${uid}`, events, {
-+  return usePendingComments(`${botRefKey(bot)}\0${uid}`, events ?? NO_EVENTS, {
+@@ -113,7 +120,7 @@ export function useBotItemPendingComments(
+   // An answer refused after a handover goes back to the box of the bot that has the item now.
+   const currentBot = useLatestHandler(() => bot)
+   // Not by bot: a comment sent as the item goes to another bot stays with the item.
+-  return usePendingComments(`${bot.hostId}\0${uid}`, events, {
++  return usePendingComments(`${bot.hostId}\0${uid}`, events ?? NO_EVENTS, {
      prepareAttachments: (entry) => {
        if (
          !attachSession?.runtimeEnvironmentId ||
-@@ -150,6 +157,7 @@ export function useBotItemPendingComments(
+@@ -154,6 +161,7 @@ export function useBotItemPendingComments(
          entry.skills,
          entry.skipped
        ),
@@ -126,15 +126,15 @@ index c9304686c98cf8515e7e7d83300953086acad5fb..b7047694ffeeee332bb05940be231ddb
      failed: (error, replaced) =>
        toast.error(
          replaced
-@@ -167,12 +175,21 @@ export function useBotItemPendingComments(
+@@ -175,12 +183,21 @@ export function useBotItemPendingComments(
      },
      // The host has a question the item's view hasn't read: the view open now (maybe not the one this
      // was sent from, after Back and the item again) reads it, so its box stops naming the old one.
--    refresh: () => rereadBotItemView(bot, uid),
+-    refresh: () => rereadBotItemView(currentBot(), uid),
 +    // A chat row answering it reads the item again too.
 +    refresh: () => {
-+      rereadBotItemView(bot, uid)
-+      rereadLiveItem(bot, uid)
++      rereadBotItemView(currentBot(), uid)
++      rereadLiveItem(currentBot(), uid)
 +    },
      // Its answers leave the ask's held picks, skipped lines and drafts: the host has them.
 -    delivered: ({ intent, skipped }) => {
@@ -1301,13 +1301,13 @@ index 0000000000000000000000000000000000000000..ba539ed530b28bd1177fe74352c948ca
 +  }
 +}
 diff --git a/src/renderer/src/components/native-chat/conversation/slots/native-chat-bot-chat-folds.ts b/src/renderer/src/components/native-chat/conversation/slots/native-chat-bot-chat-folds.ts
-index a3523b3543d556ed33d7dcfab98de726e76093a7..143be4c97fdc1adc68908a5bf721ee2498ca1326 100644
+index a7b7185915a70c2bdaa00adf0071ceae0a86a708..e4981b902c0a41eb0cb96342891260c8fe1ba376 100644
 --- a/src/renderer/src/components/native-chat/conversation/slots/native-chat-bot-chat-folds.ts
 +++ b/src/renderer/src/components/native-chat/conversation/slots/native-chat-bot-chat-folds.ts
-@@ -16,7 +16,10 @@ import {
-   nativeChatBotNoteAskedItems,
-   type NativeChatBotAskedItem
- } from '../../../../../../shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
+@@ -18,7 +18,10 @@ import {
+ } from '#shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
+ import { nativeChatBotCardOf } from '#shared/native-chat/bot-cards/native-chat-bot-card-kind'
+ import { nativeChatNoticeBlock } from '#shared/native-chat/transcript/notices/native-chat-notice'
 -import { NATIVE_CHAT_ONE_LINE_ROW_PX } from '../../viewport/virtualization/native-chat-row-height-estimate'
 +import {
 +  estimateNativeChatNeedsYouAnswerPx,
@@ -1316,16 +1316,16 @@ index a3523b3543d556ed33d7dcfab98de726e76093a7..143be4c97fdc1adc68908a5bf721ee24
  import { nativeChatBotFoldDisclosureKey } from '../../messages/disclosure/native-chat-disclosure-keys'
  import { nativeChatMessageSlotHeight } from './native-chat-message-slot-height'
  import { timedSlotMessages } from './native-chat-timed-slot-messages'
-@@ -33,6 +36,8 @@ export type BotChatSlotFields = {
-   updates?: readonly NativeChatMessage[]
-   /** The items this note asked the owner about, drawn as Needs you cards. */
+@@ -37,6 +40,8 @@ export type BotChatSlotFields = {
    needsYou?: readonly NativeChatBotAskedItem[]
+   /** The owner needs Copy URL, so the saved automation draws as a card. */
+   webhookSetupCard?: boolean
 +  /** The height their inline answers add, as last read when the slots were built. */
 +  needsYouAnswersPx?: number
    botUpdateKey?: string
    /** A fold taking the place of its lone first row, which fades out over it. */
    replacesRow?: boolean
-@@ -121,6 +126,7 @@ export function nativeChatGroupedSlots(
+@@ -134,6 +139,7 @@ export function nativeChatGroupedSlots(
      | 'typography'
      | 'foldedRequestMail'
      | 'resolvedAskMessageIds'
@@ -1333,7 +1333,7 @@ index a3523b3543d556ed33d7dcfab98de726e76093a7..143be4c97fdc1adc68908a5bf721ee24
      | 'timedRows'
      | 'unfoldBotUpdates'
    >
-@@ -136,7 +142,12 @@ export function nativeChatGroupedSlots(
+@@ -149,7 +155,12 @@ export function nativeChatGroupedSlots(
      if (input.botChat && input.resolvedAskMessageIds?.has(slot.message.id)) {
        return slot
      }
@@ -1348,28 +1348,21 @@ index a3523b3543d556ed33d7dcfab98de726e76093a7..143be4c97fdc1adc68908a5bf721ee24
        ...next,
        estimatedHeight: nativeChatMessageSlotHeight(next.message, next, input.typography)
 diff --git a/src/renderer/src/components/native-chat/conversation/slots/native-chat-message-slot-height.ts b/src/renderer/src/components/native-chat/conversation/slots/native-chat-message-slot-height.ts
-index 376332c005fa47a90360280bd29a889b156554e4..c12e1cd5ebcbb6d542685bcfba5c7ac668d0abc4 100644
+index 12423bf91572bc6baa587630138724a387d0bdde..f7e575d17637713b2b0c945067190e3cd04d1c81 100644
 --- a/src/renderer/src/components/native-chat/conversation/slots/native-chat-message-slot-height.ts
 +++ b/src/renderer/src/components/native-chat/conversation/slots/native-chat-message-slot-height.ts
-@@ -11,7 +11,13 @@ export function nativeChatMessageSlotHeight(
-   message: NativeChatMessage,
-   slot: Pick<
-     NativeChatMessageSlot,
--    'receipt' | 'status' | 'turnDiff' | 'openedPullRequests' | 'folded' | 'needsYou'
-+    | 'receipt'
-+    | 'status'
-+    | 'turnDiff'
-+    | 'openedPullRequests'
-+    | 'folded'
-+    | 'needsYou'
+@@ -17,6 +17,7 @@ export function nativeChatMessageSlotHeight(
+     | 'openedPullRequests'
+     | 'folded'
+     | 'needsYou'
 +    | 'needsYouAnswersPx'
+     | 'webhookSetupCard'
    >,
    typography: NativeChatTranscriptSlotsInput['typography']
- ): number {
-@@ -24,7 +30,8 @@ export function nativeChatMessageSlotHeight(
-       turnDiffFileCount: slot.turnDiff?.files.length,
+@@ -31,7 +32,8 @@ export function nativeChatMessageSlotHeight(
        hasOpenedPullRequests: (slot.openedPullRequests?.length ?? 0) > 0,
        folded: slot.folded,
+       webhookSetupCard: slot.webhookSetupCard,
 -      needsYouCount: slot.needsYou?.length
 +      needsYouCount: slot.needsYou?.length,
 +      needsYouAnswersPx: slot.needsYouAnswersPx
@@ -1377,26 +1370,26 @@ index 376332c005fa47a90360280bd29a889b156554e4..c12e1cd5ebcbb6d542685bcfba5c7ac6
      typography
    )
 diff --git a/src/renderer/src/components/native-chat/conversation/slots/native-chat-transcript-input.ts b/src/renderer/src/components/native-chat/conversation/slots/native-chat-transcript-input.ts
-index fb52dae8654e9176bd3079a05d02a5bf9fd4178e..b47ec7f537a130c972218b11138bcb8fb66b8b34 100644
+index f5de50e7c52df442e1966c7be32f15207b702020..2d989b4deb0ee12cec5c6d3e99da3309275a45fa 100644
 --- a/src/renderer/src/components/native-chat/conversation/slots/native-chat-transcript-input.ts
 +++ b/src/renderer/src/components/native-chat/conversation/slots/native-chat-transcript-input.ts
 @@ -1,3 +1,5 @@
 +import type { NativeChatBotAskedItem } from '../../../../../../shared/native-chat/transcript/bot-chat/native-chat-bot-chat-rows'
 +import type { BotItemInlineAsk } from '../../bot-items/bot-item-inline-ask'
  import type { NativeChatShownPauses } from '../turns/NativeChatLiveClock'
- import type { NativeChatMessage } from '../../../../../../shared/native-chat/native-chat-types'
- import type { NativeChatTurnStatus } from '../../../../../../shared/native-chat/transcript/turns/native-chat-turn-status'
-@@ -68,6 +70,8 @@ export type NativeChatTranscriptSlotsInput = {
+ import type { NativeChatMessage } from '#shared/native-chat/native-chat-types'
+ import type { NativeChatTurnStatus } from '#shared/native-chat/transcript/turns/native-chat-turn-status'
+@@ -71,6 +73,8 @@ export type NativeChatTranscriptSlotsInput = {
    foldedRequestMail?: ReadonlySet<string>
    /** Ask messages whose live items no longer wait on that ask, so they fold with updates. */
    resolvedAskMessageIds?: ReadonlySet<string>
 +  /** The answer an ask's row draws inline by its last live read, for its height estimate. */
 +  inlineAskOf?: (item: NativeChatBotAskedItem, ownerBotId?: string) => BotItemInlineAsk | null
    timedRows?: readonly { key: string; at: number }[]
- }
- 
+   /** Whether an MCP App is on screen, so its call stays out of the turn's fold. */
+   showsMcpApp?: (app: NativeChatMcpAppRef) => boolean
 diff --git a/src/renderer/src/components/native-chat/conversation/slots/use-native-chat-transcript-slots.ts b/src/renderer/src/components/native-chat/conversation/slots/use-native-chat-transcript-slots.ts
-index 5203d06e8cf31761de5800d0e63e9d3c0caab38a..dafc9c205277e3ad2cc592db20429422acea5a63 100644
+index 9ed43a10ca8fae3e167132cece6a7b613f4b2819..bc1de2b0018c5f9fe082b540a7712c3da69d3286 100644
 --- a/src/renderer/src/components/native-chat/conversation/slots/use-native-chat-transcript-slots.ts
 +++ b/src/renderer/src/components/native-chat/conversation/slots/use-native-chat-transcript-slots.ts
 @@ -1,3 +1,4 @@
@@ -1404,23 +1397,23 @@ index 5203d06e8cf31761de5800d0e63e9d3c0caab38a..dafc9c205277e3ad2cc592db20429422
  import { NativeChatVisualOwnerContext } from '@/lib/agent-session/tab-identity/native-chat-visual-owner'
  import {
    nativeChatMarkdownImageSources,
-@@ -148,6 +149,7 @@ export function useNativeChatTranscriptSlots(
-   const workers = useNativeChatWorkers()
+@@ -154,6 +155,7 @@ export function useNativeChatTranscriptSlots(
+   const showsMcpApp = useNativeChatMcpAppShown()
    const botChat = useNativeChatInBotChat()
    const chatBot = useBotForChat(botChat ? visualOwner : null)
 +  const inlineAskOf = useBotItemInlineAskReader(visualOwner)
    const botAnswers = useContext(NativeChatBotAnswerContext) || botChat
    const { findActive } = useContext(NativeChatToolRunWindowContext)
    const unfoldedForFind = useDeferredValue(botChat && findActive, false)
-@@ -281,6 +283,7 @@ export function useNativeChatTranscriptSlots(
+@@ -309,6 +311,7 @@ export function useNativeChatTranscriptSlots(
        inSubagentSheet,
        foldedRequestMail,
        resolvedAskMessageIds,
 +      inlineAskOf,
-       timedRows: botChat ? timedRows : undefined
+       timedRows: botChat ? timedRows : undefined,
+       showsMcpApp
      }),
-     [
-@@ -290,6 +293,7 @@ export function useNativeChatTranscriptSlots(
+@@ -320,6 +323,7 @@ export function useNativeChatTranscriptSlots(
        inSubagentSheet,
        foldedRequestMail,
        resolvedAskMessageIds,
@@ -1429,22 +1422,22 @@ index 5203d06e8cf31761de5800d0e63e9d3c0caab38a..dafc9c205277e3ad2cc592db20429422
        leavingTurns,
        turnWatch,
 diff --git a/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts b/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
-index 7bf35f83145e2260de0c3bb3c266895bc680222f..f5cc57d7d2dd7dae23d020ca172cf0f0b90049d3 100644
+index 241dd814240053569ba49ca39bc54e3b143691df..454c77237acc7b8ceab43352695cdd8ae94aca6b 100644
 --- a/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
 +++ b/src/renderer/src/components/native-chat/viewport/virtualization/native-chat-row-height-estimate.ts
-@@ -39,6 +39,8 @@ export type NativeChatRowChromeMetrics = {
-   folded?: boolean
+@@ -40,6 +40,8 @@ type NativeChatRowChromeMetrics = {
    /** Clamped single-line Needs you cards drawn in place of the message body. */
    needsYouCount?: number
+   webhookSetupCard?: boolean
 +  /** What their inline answers (wrapped question, context, buttons) add to those lines. */
 +  needsYouAnswersPx?: number
  }
  
- export type NativeChatRowTypography = {
-@@ -68,6 +70,12 @@ export const NATIVE_CHAT_ONE_LINE_ROW_PX = 28
- /** One clamped `Needs you` row (`min-h-7`, matching other timeline rows) and the `gap-1.5` between items. */
- const NEEDS_YOU_ROW_PX = NATIVE_CHAT_ONE_LINE_ROW_PX
+ /** How many pictures share a row, by where they are drawn. */
+@@ -98,6 +100,12 @@ const NEEDS_YOU_ROW_PX = NATIVE_CHAT_ONE_LINE_ROW_PX
  const NEEDS_YOU_GAP_PX = 6
+ /** Closed setup card with a one-line name, hint and Copy URL. */
+ const WEBHOOK_SETUP_CARD_PX = 114
 +/** The answer's left indent plus the row's label, in characters. */
 +const NEEDS_YOU_LABEL_CHARS = 16
 +const NEEDS_YOU_CONTEXT_LINES = 3
@@ -1454,7 +1447,7 @@ index 7bf35f83145e2260de0c3bb3c266895bc680222f..f5cc57d7d2dd7dae23d020ca172cf0f0
  const SUBAGENT_ROW_PX = 32
  export const NATIVE_CHAT_SUBAGENT_HEAD_PX = SUBAGENT_ROW_PX
  const STATUS_ROW_PX = 28
-@@ -113,6 +121,46 @@ export function estimateNativeChatTextLines(
+@@ -143,6 +151,46 @@ function estimateNativeChatTextLines(
    return lines
  }
  
@@ -1501,7 +1494,7 @@ index 7bf35f83145e2260de0c3bb3c266895bc680222f..f5cc57d7d2dd7dae23d020ca172cf0f0
  const metricsCache = new WeakMap<
    NativeChatMessage,
    {
-@@ -233,7 +281,9 @@ export function estimateNativeChatRowHeight(
+@@ -273,7 +321,9 @@ export function estimateNativeChatRowHeight(
      partCount = height > 0 ? 1 : 0
    } else if ((chrome.needsYouCount ?? 0) > 0) {
      const count = chrome.needsYouCount!
@@ -1510,13 +1503,13 @@ index 7bf35f83145e2260de0c3bb3c266895bc680222f..f5cc57d7d2dd7dae23d020ca172cf0f0
 +      (count * NEEDS_YOU_ROW_PX + (count - 1) * NEEDS_YOU_GAP_PX) * scale +
 +      (chrome.needsYouAnswersPx ?? 0)
      partCount = 1
-   } else if (content.compactAgentMessage) {
-     height = NATIVE_CHAT_ONE_LINE_ROW_PX * scale
+   } else if (chrome.webhookSetupCard) {
+     height = WEBHOOK_SETUP_CARD_PX * scale
 diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
-index 37a0fcbf5bd9d73bc3f64d6a60201105e34f71c1..468a0433f27ff263afecfa42cddd6200cb2e70e9 100644
+index 9b4b6b643e319901bcd0c8e60b81ca3b5349d3df..8d36b743c537e145f773555881ddf50350754238 100644
 --- a/src/renderer/src/i18n/locales/en.json
 +++ b/src/renderer/src/i18n/locales/en.json
-@@ -25649,7 +25649,8 @@
+@@ -25966,7 +25966,8 @@
        "needsYou": {
          "tag": "Needs you",
          "answered": "Answered",
@@ -1664,19 +1657,19 @@ index 0000000000000000000000000000000000000000..2be939fb50539175809398e1f0e61316
 +  return { done, confirmed, floors }
 +}
 diff --git a/src/shared/bots/items/bot-item-pending-comment-uploads.ts b/src/shared/bots/items/bot-item-pending-comment-uploads.ts
-index 4450f1abae519348f530cd281abda2241440d64d..3bc6f2a4f03ba0ef25ae6441db321a7458f1b44a 100644
+index caac9f4df3c0eadb40a0158038f7bf54a5c7271d..c58a5b4edba8425efadad3044c4d14050e16343c 100644
 --- a/src/shared/bots/items/bot-item-pending-comment-uploads.ts
 +++ b/src/shared/bots/items/bot-item-pending-comment-uploads.ts
-@@ -31,6 +31,8 @@ export type BotItemPendingComment = {
-   uploadState?: 'uploading' | 'failed'
-   uploadFailureReason?: 'stalled'
+@@ -33,6 +33,8 @@ export type BotItemPendingComment = {
    mayHaveArrived?: true
+   /** From an earlier run of the app: failed only if the item's next read doesn't show it. */
+   returned?: true
 +  /** Its sender's cleanup once the host has it, whichever read shows that. */
 +  delivered?: (entry: BotItemPendingComment) => void
  }
  
- export type BotItemPendingPreparedUpload = {
-@@ -60,6 +62,8 @@ export type BotItemPendingCommentDelivery = {
+ type BotItemPendingPreparedUpload = {
+@@ -62,6 +64,8 @@ export type BotItemPendingCommentDelivery = {
    skipped?: boolean
    person?: BotChatPerson
    delivered?: (entry: BotItemPendingComment) => void
@@ -1713,7 +1706,7 @@ index ac3844e23287176dbaf7c39daf195cade5ee77ef..8bdbdb2ae52053df2764ba2a45ce2cac
    const key = 'no-request-id'
    const sender = delivery(key, {
 diff --git a/src/shared/bots/items/bot-item-pending-comments.ts b/src/shared/bots/items/bot-item-pending-comments.ts
-index c71d1d0a714b2120b077000bd33f8f89e158751e..1b46da9817b5cef12525f88b593c56170040ea89 100644
+index 6e84f723553243dfdc5b091f71443e461de6c3f0..5faba02711594954d8ae04fa87cfd9c39f717519 100644
 --- a/src/shared/bots/items/bot-item-pending-comments.ts
 +++ b/src/shared/bots/items/bot-item-pending-comments.ts
 @@ -3,12 +3,11 @@
@@ -1817,7 +1810,7 @@ index c71d1d0a714b2120b077000bd33f8f89e158751e..1b46da9817b5cef12525f88b593c5617
  /** A post's rejection when the connection dropped after the comment went out. */
  export class BotItemCommentMayHaveArrived extends Error {}
  
-@@ -178,10 +118,16 @@ function deliver(
+@@ -198,10 +138,16 @@ function deliver(
      }
      try {
        const eventId = hostEventId(await delivery.post(toPost))
@@ -1836,7 +1829,7 @@ index c71d1d0a714b2120b077000bd33f8f89e158751e..1b46da9817b5cef12525f88b593c5617
        const replaced = toPost.questionId !== null && hasErrorCode(error, 'item_changed')
        if (replaced) {
          update(key, id, null)
-@@ -208,6 +154,71 @@ function deliver(
+@@ -228,6 +174,71 @@ function deliver(
    void tail.then(() => queues.get(key) === tail && queues.delete(key))
  }
  
@@ -1908,7 +1901,7 @@ index c71d1d0a714b2120b077000bd33f8f89e158751e..1b46da9817b5cef12525f88b593c5617
  /** The hook takes each app's own React, as the phone's bundle resolves `react` apart from this file's. */
  export function createBotItemPendingCommentsHook({
    useEffect,
-@@ -233,26 +244,13 @@ export function createBotItemPendingCommentsHook({
+@@ -253,26 +264,13 @@ export function createBotItemPendingCommentsHook({
        },
        () => read(key)
      )
@@ -1938,7 +1931,7 @@ index c71d1d0a714b2120b077000bd33f8f89e158751e..1b46da9817b5cef12525f88b593c5617
        }
      })
  
-@@ -283,6 +281,7 @@ export function createBotItemPendingCommentsHook({
+@@ -303,6 +301,7 @@ export function createBotItemPendingCommentsHook({
              ? { skipped }
              : {}),
            ...(intent ? { intent } : {}),
@@ -1946,7 +1939,7 @@ index c71d1d0a714b2120b077000bd33f8f89e158751e..1b46da9817b5cef12525f88b593c5617
            failed: false
          }
          const upload = delivery.prepareAttachments?.(entry) ?? null
-@@ -315,7 +314,7 @@ export function createBotItemPendingCommentsHook({
+@@ -340,7 +339,7 @@ export function createBotItemPendingCommentsHook({
          discardBotItemPendingUpload(id)
          // It may be on the host: what it answered isn't offered to send again.
          if (entry?.mayHaveArrived) {
@@ -1956,10 +1949,10 @@ index c71d1d0a714b2120b077000bd33f8f89e158751e..1b46da9817b5cef12525f88b593c5617
          update(key, id, null)
        }
 diff --git a/src/shared/bots/items/bot-item-question-answers.ts b/src/shared/bots/items/bot-item-question-answers.ts
-index 129a3eb3bd259269344f0964d55fc09c64410b3f..7ab8bdbcd959d16a0fa51c1535e645156c21dc36 100644
+index 8f631b5496bed00b94a0fb742feaeab643d746ed..79ffb0f41b181eafadfd2b9c04c01b84314f3c95 100644
 --- a/src/shared/bots/items/bot-item-question-answers.ts
 +++ b/src/shared/bots/items/bot-item-question-answers.ts
-@@ -356,3 +356,18 @@ export function botItemWaitingLine(
+@@ -357,3 +357,18 @@ export function botItemWaitingLine(
        }
      : null
  }
