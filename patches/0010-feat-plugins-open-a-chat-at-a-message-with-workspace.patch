@@ -1,4 +1,4 @@
-From 085480ed04805d855e281fc97304c4afcf5e2294 Mon Sep 17 00:00:00 2001
+From 47e179edba173a1b4e29f35c830a9b25fb85b9d4 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 12:12:43 +0000
 Subject: [PATCH] feat(plugins): open a chat at a message with workspace.open
@@ -15,9 +15,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  resources/plugins/types/orca-host.d.ts        |   8 +-
  src/cli/skills/bundled-skill-guides.ts        |   8 +-
  .../references/host-api.md                    |   8 +-
- .../view/plugin-host-renderer-actions.ts      |  31 +-
- .../view/plugin-view-desktop-binding.test.ts  |  90 ++++++
- .../view/plugin-view-desktop-binding.ts       |  22 +-
+ .../backend/backend-plugin-window-actions.ts  |   2 +-
+ .../view/plugin-host-renderer-actions.ts      |  30 +-
+ .../plugins/view/plugin-host-window-key.ts    |  21 +-
+ .../view/plugin-view-desktop-binding.test.ts  |  94 ++++++
+ .../view/plugin-view-desktop-binding.ts       |   7 +-
  .../plugins/view/plugin-view-reply-schema.ts  |   8 +-
  .../plugin-host-workspace-method-bindings.ts  |  38 ++-
  .../plugin-host-workspace-open-chat.test.ts   |  54 ++++
@@ -48,7 +50,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/workers/plugin-host-api-1-12.ts   |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../plugin-host-api-workspace-methods.ts      |  16 +-
- 38 files changed, 1422 insertions(+), 70 deletions(-)
+ 40 files changed, 1429 insertions(+), 74 deletions(-)
  create mode 100644 src/main/plugins/view/plugin-view-desktop-binding.test.ts
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-workspace-open-chat.test.ts
  create mode 100644 src/renderer/src/components/bots/groups/use-bot-group-message-link.test.ts
@@ -74,7 +76,7 @@ index 3c5474d30e2bd2dd84bb8a3cc725e9a93a2708f8..8f8791dc25ecef31944a86d6eb422be8
          ? []
          : [`deprecated ${hostVersion(sources, spec.deprecatedSince)}`]),
 diff --git a/docs/reference/plugin-host-api.md b/docs/reference/plugin-host-api.md
-index a802a755c3c3ad43cc327a3f9eb000e34f149d0f..4cfbfafaf10e8b2c5deffe1f907bf2bca44297d5 100644
+index a802a755c3c3ad43cc327a3f9eb000e34f149d0f..8676ec7beb8d12acd18b2b6cb35572ee67012328 100644
 --- a/docs/reference/plugin-host-api.md
 +++ b/docs/reference/plugin-host-api.md
 @@ -2,7 +2,7 @@
@@ -112,7 +114,7 @@ index a802a755c3c3ad43cc327a3f9eb000e34f149d0f..4cfbfafaf10e8b2c5deffe1f907bf2bc
  | 1.9 | 1.4.259 |
  | 1.10 | 1.4.260 |
  | 1.11 | 1.4.328 |
-+| 1.12 | 1.4.328 |
++| 1.12 | 1.4.329 |
 diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
 index 57d73d37985f95603339785945ef3cfc0cef1856..7e4504fca473611c87f02f5fdfa230cd8371afda 100644
 --- a/resources/plugins/types/orca-host.d.ts
@@ -139,7 +141,7 @@ index 57d73d37985f95603339785945ef3cfc0cef1856..7e4504fca473611c87f02f5fdfa230cd
      }
      /** Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again. Since host API 1.5. */
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index ed47859d9e275f642b1364c2bff7c55e84636613..cc12efd29701478a4d0a09ba77ce75cd662d30f4 100644
+index 3be031a7d57ece447d3196375d4a7b4d3856ab1f..cd8aae31cc5a56e8c0f529fa863c1d11e3982e5e 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -3938,7 +3938,7 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
@@ -204,11 +206,24 @@ index f9b1eacdf94857ceecdb4d597a3c3034ad671cc2..4ba3a92de6ba40ceba21610111bdc0a7
  - `workspace.rename` (capability `workspace:write`; worker; since 1.5): Renames a workspace in Orca's sidebar, as renaming it by hand does; the name stays until it is renamed again.
    `(params: { workspaceId: string; name: string }) => { name: string }`
  - `terminal.create` (capability `terminal:send`; worker; since 1.3): Opens a terminal in a workspace, optionally running a command, in the background.
+diff --git a/src/main/backend/backend-plugin-window-actions.ts b/src/main/backend/backend-plugin-window-actions.ts
+index 35ed7ebe263aca4861997dd996ad2c22eb18f8a1..3d447e32e553be4ba6591b167cafd29324b6133f 100644
+--- a/src/main/backend/backend-plugin-window-actions.ts
++++ b/src/main/backend/backend-plugin-window-actions.ts
+@@ -102,7 +102,7 @@ export async function createPluginWindowActions(call: PluginDesktopCall, store:
+       (await import('../plugins/view/plugin-view-core')).pluginDevTools(service, call)
+     )
+     setPluginHostRendererRequest(async (body, pluginKey, scope) => {
+-      const key = pluginHostWindowKey(runtime, body)
++      const key = await pluginHostWindowKey(runtime, body)
+       scope.assertActive()
+       const reply = await call({ kind: 'view', pluginKey, key, body }, scope.signal)
+       scope.assertActive()
 diff --git a/src/main/plugins/view/plugin-host-renderer-actions.ts b/src/main/plugins/view/plugin-host-renderer-actions.ts
-index cb21912322cfebc5d7536a5678b05948434f6f8b..7bf562483f6d0cdcb6468d9b76fe9992804691fd 100644
+index 8435947f626fe28749bcccb4cd71aae84839df06..6eaa34b15a9c0a13adc750840d81acbf0fff73fe 100644
 --- a/src/main/plugins/view/plugin-host-renderer-actions.ts
 +++ b/src/main/plugins/view/plugin-host-renderer-actions.ts
-@@ -1,21 +1,37 @@
+@@ -1,10 +1,14 @@
  import {
 +  PLUGIN_CHAT_REFUSED_CODE,
 +  PLUGIN_CHAT_RETRY_CODE,
@@ -221,7 +236,9 @@ index cb21912322cfebc5d7536a5678b05948434f6f8b..7bf562483f6d0cdcb6468d9b76fe9992
  import type { PluginCommandAliasActionId } from '../../../shared/plugins/contributions/plugin-command-actions'
 +import type { PluginErrorCode } from '#shared/plugins/frames/plugin-protocol'
  import { errorMessage } from '../../../shared/errors/error-message'
- import { PluginHostCallError } from '../workers/host-api/plugin-host-call-scope'
+ import {
+   PluginHostCallError,
+@@ -13,12 +17,24 @@ import {
  
  type WslHosts = readonly PluginViewWslHost[] | null
  
@@ -246,33 +263,32 @@ index cb21912322cfebc5d7536a5678b05948434f6f8b..7bf562483f6d0cdcb6468d9b76fe9992
  }
  
  /** Sends one request to the main window's renderer; null when there is no window to ask. */
-@@ -30,7 +46,7 @@ export function setPluginHostRendererRequest(next: PluginHostRendererRequest | n
-   request = next
- }
- 
--async function ask(body: PluginViewRequestBody): Promise<void> {
-+async function askForReply(body: PluginViewRequestBody): Promise<PluginViewReply & { ok: true }> {
-   const pending = request?.(body) ?? null
-   if (!pending) {
-     throw new PluginHostCallError('unavailable', 'Orca has no window open to do this in')
-@@ -39,10 +55,13 @@ async function ask(body: PluginViewRequestBody): Promise<void> {
-     throw new PluginHostCallError('unavailable', errorMessage(error))
-   })
-   if (!reply.ok) {
--    const unavailable =
--      reply.code === PLUGIN_VIEW_NO_WORKSPACE_CODE || reply.code === 'action_unavailable'
--    throw new PluginHostCallError(unavailable ? 'unavailable' : 'action_failed', reply.message)
-+    throw new PluginHostCallError(FAILURE_CODES.get(reply.code) ?? 'action_failed', reply.message)
+@@ -39,7 +55,7 @@ export function getPluginHostRendererActions(
+   pluginKey: string,
+   scope: PluginHostCallScope
+ ): PluginHostRendererActions | null {
+-  async function ask(body: PluginViewRequestBody): Promise<void> {
++  async function askForReply(body: PluginViewRequestBody): Promise<PluginViewReply & { ok: true }> {
+     const pending = request?.(body, pluginKey, scope) ?? null
+     if (!pending) {
+       throw new PluginHostCallError('unavailable', 'Orca has no window open to do this in')
+@@ -48,10 +64,12 @@ export function getPluginHostRendererActions(
+       throw new PluginHostCallError('unavailable', errorMessage(error))
+     })
+     if (!reply.ok) {
+-      const unavailable =
+-        reply.code === PLUGIN_VIEW_NO_WORKSPACE_CODE || reply.code === 'action_unavailable'
+-      throw new PluginHostCallError(unavailable ? 'unavailable' : 'action_failed', reply.message)
++      throw new PluginHostCallError(FAILURE_CODES.get(reply.code) ?? 'action_failed', reply.message)
+     }
++    return reply
++  }
++  async function ask(body: PluginViewRequestBody): Promise<void> {
++    await askForReply(body)
    }
-+  return reply
-+}
-+
-+async function ask(body: PluginViewRequestBody): Promise<void> {
-+  await askForReply(body)
- }
- 
- export function getPluginHostRendererActions(): PluginHostRendererActions | null {
-@@ -54,7 +73,9 @@ export function getPluginHostRendererActions(): PluginHostRendererActions | null
+   return request
+     ? {
+@@ -61,7 +79,9 @@ export function getPluginHostRendererActions(
          openFolderWorkspace: (folderWorkspaceId, wslHosts) =>
            ask({ kind: 'open-folder-workspace', folderWorkspaceId, wslHosts }),
          openWslHostWorkspace: (workspaceId, wslHosts) =>
@@ -283,12 +299,57 @@ index cb21912322cfebc5d7536a5678b05948434f6f8b..7bf562483f6d0cdcb6468d9b76fe9992
        }
      : null
  }
+diff --git a/src/main/plugins/view/plugin-host-window-key.ts b/src/main/plugins/view/plugin-host-window-key.ts
+index 9ee7de4c07234fddd1ffe74f1c2e1fe0d4acc742..a3c040435bba63ded2af116104d4b2af27cb672b 100644
+--- a/src/main/plugins/view/plugin-host-window-key.ts
++++ b/src/main/plugins/view/plugin-host-window-key.ts
+@@ -1,14 +1,15 @@
+ import { relativePathInsideRoot } from '#shared/file-access/cross-platform-path'
+ import { posix, win32 } from 'node:path'
+ import { MAIN_WINDOW_KEY } from '#shared/window-ownership/window-claims'
++import { structuredAgentSessionTabId } from '#shared/agent-session/view/chat-pane-address'
+ import { folderWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
+ import type { PluginViewRequestBody } from '#shared/plugins/view/plugin-view-protocol'
+ import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
+ 
+-export function pluginHostWindowKey(
++export async function pluginHostWindowKey(
+   runtime: OrcaRuntimeService,
+   body: PluginViewRequestBody
+-): string {
++): Promise<string> {
+   const ownership = runtime.parts.window.windowOwnership
+   let key: string = MAIN_WINDOW_KEY
+   if (ownership.hasNonMainOwners()) {
+@@ -16,6 +17,22 @@ export function pluginHostWindowKey(
+       key = ownership.ownerOf(
+         runtime.parts.catalog.resolveWorkspaceIdentity(folderWorkspaceKey(body.folderWorkspaceId))
+       )
++    } else if (body.kind === 'open-chat') {
++      // A listed id (`identity:...`) and a folder on a paired host name their window's workspace only
++      // through the catalog; one it doesn't list keeps its plain id.
++      const { workspaceId } = body
++      const { catalog } = runtime.parts
++      const listed = catalog.peekPublishedWorkspaceFileTarget({ workspaceId, relativePath: '' })
++      let [id, hostId] = [listed?.worktree.id, listed?.executionHostId]
++      if (listed === undefined && workspaceId.startsWith('identity:')) {
++        // No list is published right now, and this id names nothing without one.
++        const found = await catalog.showManagedWorktree(workspaceId).catch(() => null)
++        ;[id, hostId] = [found?.id, found?.hostId]
++      }
++      key = ownership.groups.ownerOfTab(
++        catalog.resolveWorkspaceIdentity(id ?? workspaceId, hostId),
++        structuredAgentSessionTabId(body.sessionId)
++      )
+     } else if (body.kind === 'open-file') {
+       const target = runtime.parts.catalog.peekPublishedWorkspaceFileTarget({
+         workspaceId: body.worktreeId,
 diff --git a/src/main/plugins/view/plugin-view-desktop-binding.test.ts b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..caa2e0111c29d83bab5eab894a66a542747fa539
+index 0000000000000000000000000000000000000000..1333426462348867706362f078fc7d187783ebff
 --- /dev/null
 +++ b/src/main/plugins/view/plugin-view-desktop-binding.test.ts
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,94 @@
 +import { afterEach, expect, it, vi } from 'vitest'
 +import { structuredAgentSessionTabId } from '#shared/agent-session/view/structured-agent-session-projection'
 +import { partialRuntimeStore } from '../../runtime/construction/test-context/runtime-store-partial-fixture'
@@ -296,6 +357,7 @@ index 0000000000000000000000000000000000000000..caa2e0111c29d83bab5eab894a66a542
 +import { setPluginViewForRpc } from '../../runtime/rpc/methods/plugins/plugin-rpc-slots'
 +import { setPluginFrameGuestLogSink } from '../panels/guest-isolation/plugin-frame-guest-diagnostics'
 +import type { PluginService } from '../plugin-service'
++import { UNSCOPED_PLUGIN_HOST_CALL } from '../workers/host-api/plugin-host-call-scope'
 +import {
 +  getPluginHostRendererActions,
 +  setPluginHostRendererRequest
@@ -327,7 +389,7 @@ index 0000000000000000000000000000000000000000..caa2e0111c29d83bab5eab894a66a542
 +    const reply = { requestId: 'r', ok: false, code, message: 'why' } as const
 +    vi.mocked(requestPluginViewFromRenderer).mockResolvedValueOnce(reply)
 +    const chat = { workspaceId: 'repo-1::/work/a', sessionId: 'chat-1' }
-+    return getPluginHostRendererActions()!
++    return getPluginHostRendererActions('p', UNSCOPED_PLUGIN_HOST_CALL)!
 +      .openChat(chat, null)
 +      .catch((error: unknown) => error)
 +  }
@@ -366,7 +428,10 @@ index 0000000000000000000000000000000000000000..caa2e0111c29d83bab5eab894a66a542
 +  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: opening a chat calls no plugin service method.
 +  bindPluginDesktopViews(false, {} as PluginService, () => null, runtime)
 +  const open = (workspaceId: string) =>
-+    getPluginHostRendererActions()!.openChat({ workspaceId, sessionId: 'chat-1' }, null)
++    getPluginHostRendererActions('p', UNSCOPED_PLUGIN_HOST_CALL)!.openChat(
++      { workspaceId, sessionId: 'chat-1' },
++      null
++    )
 +
 +  await open('identity:wt2:env-1:uuid-1')
 +  expect(vi.mocked(requestPluginViewFromRenderer).mock.lastCall![0]).toEqual({ key: 'second' })
@@ -380,52 +445,36 @@ index 0000000000000000000000000000000000000000..caa2e0111c29d83bab5eab894a66a542
 +  expect(vi.mocked(requestPluginViewFromRenderer).mock.lastCall![0]).toEqual({ key: 'second' })
 +})
 diff --git a/src/main/plugins/view/plugin-view-desktop-binding.ts b/src/main/plugins/view/plugin-view-desktop-binding.ts
-index 3ff69eb4115ddfc6837d3d0e116d619fae43a984..cdb2d6fb6a525abc2c024a5250f6f442b4f9228b 100644
+index 7f6c6f8aea63bf92ce46f0fe52666cce3063fa93..e00328219bf3e564cd74589453c80323266e91b9 100644
 --- a/src/main/plugins/view/plugin-view-desktop-binding.ts
 +++ b/src/main/plugins/view/plugin-view-desktop-binding.ts
-@@ -12,7 +12,9 @@ import {
-   livePluginFrameGuests,
+@@ -13,6 +13,7 @@ import {
    setPluginFrameGuestLogSink
  } from '../panels/guest-isolation/plugin-frame-guest-diagnostics'
-+import { structuredAgentSessionTabId } from '#shared/agent-session/view/structured-agent-session-projection'
  import { setPluginHostRendererRequest } from './plugin-host-renderer-actions'
 +import { PLUGIN_OPEN_CHAT_TIMEOUT_MS } from '#shared/plugins/view/plugin-view-protocol'
  import { requestPluginViewFromRenderer } from './plugin-view-renderer-relay'
  
- const HOST_ACTION_TIMEOUT_MS = 10_000
-@@ -49,6 +51,22 @@ export function bindPluginDesktopViews(
-         key = ownership.ownerOf(
-           runtime.parts.catalog.resolveWorkspaceIdentity(folderWorkspaceKey(body.folderWorkspaceId))
-         )
-+      } else if (body.kind === 'open-chat') {
-+        // A listed id (`identity:...`) and a folder on a paired host name their window's workspace only
-+        // through the catalog; one it doesn't list keeps its plain id.
-+        const { workspaceId } = body
-+        const { catalog } = runtime.parts
-+        const listed = catalog.peekPublishedWorkspaceFileTarget({ workspaceId, relativePath: '' })
-+        let [id, hostId] = [listed?.worktree.id, listed?.executionHostId]
-+        if (listed === undefined && workspaceId.startsWith('identity:')) {
-+          // No list is published right now, and this id names nothing without one.
-+          const found = await catalog.showManagedWorktree(workspaceId).catch(() => null)
-+          ;[id, hostId] = [found?.id, found?.hostId]
-+        }
-+        key = ownership.groups.ownerOfTab(
-+          catalog.resolveWorkspaceIdentity(id ?? workspaceId, hostId),
-+          structuredAgentSessionTabId(body.sessionId)
-+        )
-       } else if (body.kind === 'open-file') {
-         const target = runtime.parts.catalog.peekPublishedWorkspaceFileTarget({
-           workspaceId: body.worktreeId,
-@@ -65,9 +83,9 @@ export function bindPluginDesktopViews(
-       }
-     }
-     return requestPluginViewFromRenderer(
--      contents(key, body.kind === 'open-folder-workspace'),
-+      contents(key, body.kind === 'open-folder-workspace' || body.kind === 'open-chat'),
-       body,
--      HOST_ACTION_TIMEOUT_MS
-+      body.kind === 'open-chat' ? PLUGIN_OPEN_CHAT_TIMEOUT_MS : HOST_ACTION_TIMEOUT_MS
-     )
+ export function pluginWindowContents(key: string = MAIN_WINDOW_KEY, reveal = false) {
+@@ -30,9 +31,9 @@ const HOST_ACTION_TIMEOUT_MS = 10_000
+ 
+ export function requestPluginHostAction(key: string, body: PluginViewRequestBody) {
+   return requestPluginViewFromRenderer(
+-    pluginWindowContents(key, body.kind === 'open-folder-workspace'),
++    pluginWindowContents(key, body.kind === 'open-folder-workspace' || body.kind === 'open-chat'),
+     body,
+-    HOST_ACTION_TIMEOUT_MS
++    body.kind === 'open-chat' ? PLUGIN_OPEN_CHAT_TIMEOUT_MS : HOST_ACTION_TIMEOUT_MS
+   )
+ }
+ 
+@@ -51,7 +52,7 @@ export function bindPluginDesktopViews(
+     return
+   }
+   setPluginHostRendererRequest(async (body) => {
+-    const key = pluginHostWindowKey(runtime, body)
++    const key = await pluginHostWindowKey(runtime, body)
+     return requestPluginHostAction(key, body)
    })
    setPluginViewForRpc(async () => {
 diff --git a/src/main/plugins/view/plugin-view-reply-schema.ts b/src/main/plugins/view/plugin-view-reply-schema.ts
@@ -454,7 +503,7 @@ index dfb68b2cb3defd51d0255b7544246acb74e27709..cf20acb17913dbd37664f35f126355ef
      z.object({
        requestId: z.string().max(128),
 diff --git a/src/main/plugins/workers/host-api/plugin-host-workspace-method-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-workspace-method-bindings.ts
-index 877c451a1f7a1d28b5264d862dc602dc32bbd985..00155182fdd3d3936cf385455b66713fe56e2dd4 100644
+index 63b9a66d1a2a77276c05bf53e297554fc45ffc8a..2eb537361b57023948f666203eeecd59b0ccc38c 100644
 --- a/src/main/plugins/workers/host-api/plugin-host-workspace-method-bindings.ts
 +++ b/src/main/plugins/workers/host-api/plugin-host-workspace-method-bindings.ts
 @@ -84,10 +84,12 @@ async function runningWslHosts({ wslHosts }: PluginHostServices) {
@@ -695,7 +744,7 @@ index 5ce5ea9e3e88788fddf6bb7d5f125ef7063ff370..df1b47fe4c9c70f416db7a601b80fc25
      [revealRow, scrollMessageToTop]
    )
 diff --git a/src/renderer/src/components/bots/groups/BotGroupChat.tsx b/src/renderer/src/components/bots/groups/BotGroupChat.tsx
-index 9950eaf0a7d4b951626ae8e295b74de6d0ba73c1..05a35544345bf91bba2a337fa76954c05bee8fe5 100644
+index 0977a991eda8663c060f9c0657fc75f3fc02d462..1d39dd4987e579d65a61ad2943ad903decf41b01 100644
 --- a/src/renderer/src/components/bots/groups/BotGroupChat.tsx
 +++ b/src/renderer/src/components/bots/groups/BotGroupChat.tsx
 @@ -46,6 +46,7 @@ import { useBotGroupLinkContextFor, type BotGroupRoomLinks } from './use-bot-gro
@@ -706,7 +755,7 @@ index 9950eaf0a7d4b951626ae8e295b74de6d0ba73c1..05a35544345bf91bba2a337fa76954c0
  import { BotGroupMessageList } from './BotGroupMessageList'
  import { botErrorText } from '../core/bot-presentation'
  import { BotGroupTranscriptRows, useBotGroupTranscriptRows } from './bot-group-transcript-rows'
-@@ -162,10 +163,14 @@ export function BotGroupChat({
+@@ -166,10 +167,14 @@ export function BotGroupChat({
    }, [messages, ownerRows])
    useBotGroupTranscriptRows(rows, 'room', ownerRowList)
    const revealRow = useRef<((messageId: string) => boolean) | null>(null)
@@ -722,7 +771,7 @@ index 9950eaf0a7d4b951626ae8e295b74de6d0ba73c1..05a35544345bf91bba2a337fa76954c0
      itemCount: messages.reduce(
        (count, message) =>
          count +
-@@ -198,6 +203,17 @@ export function BotGroupChat({
+@@ -202,6 +207,17 @@ export function BotGroupChat({
    })
    const { onLinkClick } = surface
    const { scrollRef } = follow
@@ -741,7 +790,7 @@ index 9950eaf0a7d4b951626ae8e295b74de6d0ba73c1..05a35544345bf91bba2a337fa76954c0
      (messageId: string, focus: boolean) =>
        loadEarlierUntil(() =>
 diff --git a/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx b/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
-index f39780cc06a703703ee4d714e568cae7b2313235..26d2e154cf4e2089f8cffeeb99f8ff8c86630367 100644
+index 09d35cefd9dff5733a3aa0dc17e85bc5a032b8b1..84c3468cec9ba0e816a3b0a5b5a9955673683044 100644
 --- a/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
 +++ b/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
 @@ -29,6 +29,7 @@ import type { BotGroupTranscriptRows } from './bot-group-transcript-rows'
@@ -794,7 +843,7 @@ index f39780cc06a703703ee4d714e568cae7b2313235..26d2e154cf4e2089f8cffeeb99f8ff8c
  
    return (
 diff --git a/src/renderer/src/components/bots/groups/BotGroupTurn.tsx b/src/renderer/src/components/bots/groups/BotGroupTurn.tsx
-index 449d586fb78cb0f1394e476bf1a04d8fe0201167..2727972e83c8772b86718c5df2225a611e0286c6 100644
+index 04c6792d98c9c7159a0ef816bba6c1597f96ccd7..33d8eb9a4b0eefe03d2bbb078a113ff492406c88 100644
 --- a/src/renderer/src/components/bots/groups/BotGroupTurn.tsx
 +++ b/src/renderer/src/components/bots/groups/BotGroupTurn.tsx
 @@ -13,7 +13,7 @@ import type { NativeChatTranscriptRowContext } from '../../native-chat/messages/
@@ -806,7 +855,7 @@ index 449d586fb78cb0f1394e476bf1a04d8fe0201167..2727972e83c8772b86718c5df2225a61
  import { useNativeChatSubagentView } from '../../native-chat/subagents/use-native-chat-subagent-scope'
  import {
    closeNativeChatSubagentOnEscape,
-@@ -52,6 +52,7 @@ import { NativeChatReplyBotContext } from '../../native-chat/composer/reply/nati
+@@ -57,6 +57,7 @@ import { NativeChatReplyBotContext } from '../../native-chat/composer/reply/nati
  import type { CommentMarkdownLinkClickHandler } from '@/components/comment-markdown/comment-markdown-element-renderers'
  import { routeNativeChatHref } from '../../../../../shared/native-chat/file-access/native-chat-href-routing'
  import type { BotGroupRoomLinks } from './use-bot-group-room-links'
@@ -814,19 +863,19 @@ index 449d586fb78cb0f1394e476bf1a04d8fe0201167..2727972e83c8772b86718c5df2225a61
  import { type BotGroupTranscriptRows, useBotGroupTranscriptRows } from './bot-group-transcript-rows'
  import { botCodedText } from '../../../../../shared/bots/core/bot-failure-copy'
  import { isQuietBotGroupWake } from '../../../../../shared/bots/groups/bot-group-quiet-wake'
-@@ -253,9 +254,9 @@ const BotGroupTurnContent = memo(function BotGroupTurnContent({
-     [expanded, turn.operationId]
-   )
-   const showsMcpApp = useNativeChatMcpAppShown()
+@@ -285,9 +286,9 @@ const BotGroupTurnContent = memo(function BotGroupTurnContent({
+   // One that wrote to another member did not have "nothing to report" either.
+   const partialTurnKey =
+     subagentOpen || quietAfterChanges || turn.mailed?.length ? undefined : turn.operationId
 -  const slots = useMemo(
 +  const { slots, foldedTurnOf } = useMemo(
      () =>
 -      buildNativeChatTranscriptSlots({
 +      buildNativeChatTranscript({
          messages: scopeMessages,
+         partialTurnKey,
          // A subagent's own rows sit in no turn of the room's.
-         turnKeys: scopeMessages.map(() => (subagentOpen ? undefined : turn.operationId)),
-@@ -286,6 +287,13 @@ const BotGroupTurnContent = memo(function BotGroupTurnContent({
+@@ -320,6 +321,13 @@ const BotGroupTurnContent = memo(function BotGroupTurnContent({
        showsMcpApp
      ]
    )
@@ -1138,7 +1187,7 @@ index 0000000000000000000000000000000000000000..078fc700b20327d2c084f8002e043efe
 +  }, [folded, itemId, rootRef, scrollMessageToTop])
 +}
 diff --git a/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx b/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
-index 8ceaa30d78a54c095e44bd9102d8e728a08a6a6b..cbe4e44a74dbb8553f64c70380a03a9475cb28ab 100644
+index 954d02ebb4b65a0209d10b658e2fccec9f030af3..64fb0fa32b7eb488a533681ed912ecebcb619610 100644
 --- a/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
 +++ b/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
 @@ -1,7 +1,7 @@
@@ -1274,7 +1323,7 @@ index e6a2c8be2907b01ebd95a5c581d5debe95e7275a..65f8cccff9c48aced592301480bbf7f4
            return
          }
 diff --git a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-history-jump.ts b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-history-jump.ts
-index e97cddd16878a51efb012026f506e2fff04ce113..01f207a22d5dcfeb10872cdde32a4855488d1139 100644
+index 487d010fc07a2ff7a8f3044e3eaa73082d54dc2a..2f37d07f67b47172baf74f8495494376d6cddd85 100644
 --- a/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-history-jump.ts
 +++ b/src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-history-jump.ts
 @@ -20,6 +20,10 @@ export type NativeChatHistoryJumpTarget =
@@ -2127,7 +2176,7 @@ index 0000000000000000000000000000000000000000..dbb9873f6f91c1607a982a56b8361efa
 +  return prompt
 +}
 diff --git a/src/renderer/src/lib/agent-session/open/open-bot-group-member-room.ts b/src/renderer/src/lib/agent-session/open/open-bot-group-member-room.ts
-index 73b80dec6431291e571b338d67ed49c721b3dae1..c2f2a6c7b170d9c19888feb94770194906ff2311 100644
+index 7210215e5d51ce53ea78c7cfa17fa125fbc2d6e0..109c8cf0cc7759d2727a971767edfa867502ba5a 100644
 --- a/src/renderer/src/lib/agent-session/open/open-bot-group-member-room.ts
 +++ b/src/renderer/src/lib/agent-session/open/open-bot-group-member-room.ts
 @@ -116,6 +116,8 @@ export function openBotGroupMemberRoom(
@@ -2203,7 +2252,7 @@ index 4855ac7e02a03701cea3f899cfca85c89d855dc1..5afe16c0cc72eabe732418e7ec4c2def
  }
  
 diff --git a/src/shared/plugins/view/plugin-view-protocol.ts b/src/shared/plugins/view/plugin-view-protocol.ts
-index 7ca31b8fa4880807cb667fb8b1269cc0a685f350..e231099dce53684be1bb49a71530d95207ec5a59 100644
+index d00d725ee8b253ae2dafca476778143efb0f88f2..b71d63d91c6ecf77517601f60bbc6392d84fd615 100644
 --- a/src/shared/plugins/view/plugin-view-protocol.ts
 +++ b/src/shared/plugins/view/plugin-view-protocol.ts
 @@ -56,6 +56,10 @@ export type PluginViewEditorCapture = {
@@ -2230,7 +2279,7 @@ index 7ca31b8fa4880807cb667fb8b1269cc0a685f350..e231099dce53684be1bb49a71530d952
 +      wslHosts: readonly PluginViewWslHost[] | null
 +    }
  
- export type PluginViewReplay = {
+ type PluginViewReplay = {
    tree: PluginDeclarativeNode | null
 @@ -138,9 +150,23 @@ export type PluginViewDrawnPanel = {
    guestContentsId?: number
@@ -2259,12 +2308,12 @@ index 7ca31b8fa4880807cb667fb8b1269cc0a685f350..e231099dce53684be1bb49a71530d952
  /** The renderer could not show the view; `code` is a stable reason callers may branch on. */
 diff --git a/src/shared/plugins/workers/plugin-host-api-1-12.ts b/src/shared/plugins/workers/plugin-host-api-1-12.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..6c31c82703917094e224e16b8516b6e2b63bd570
+index 0000000000000000000000000000000000000000..26046511b47d7a9800c215066086240702468a5f
 --- /dev/null
 +++ b/src/shared/plugins/workers/plugin-host-api-1-12.ts
 @@ -0,0 +1,2 @@
 +/** Release floor for host API 1.12 (`workspace.open({ sessionId, messageId })`), for plugins that require it in `engines.orca`. */
-+export const PLUGIN_HOST_API_1_12_SINCE = '1.4.328'
++export const PLUGIN_HOST_API_1_12_SINCE = '1.4.329'
 diff --git a/src/shared/plugins/workers/plugin-host-api-releases.ts b/src/shared/plugins/workers/plugin-host-api-releases.ts
 index 9e0fac5ed347f0be2cc42074cd46f29533a2dc89..951279ae28f3f3ea1a8ebf2c144d66a41be5916c 100644
 --- a/src/shared/plugins/workers/plugin-host-api-releases.ts

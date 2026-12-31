@@ -1,4 +1,4 @@
-From 1aa53b025dd8391507bc29445abb5fdedf63b4c7 Mon Sep 17 00:00:00 2001
+From c283437a0e94560495a4b53c5a815daece62ab1f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -30,29 +30,30 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../src/app-shell/AppBackgroundServices.tsx   |  10 +
  .../app-commands/app-command-handlers.ts      |   4 +-
  .../titlebar-worktree-history-controls.ts     |   8 +-
- .../routed-group-room-open.ts                 |  24 +-
+ .../routed-group-room-open.ts                 |  29 ++-
  .../bots/items/use-bot-item-walk.ts           |  52 +++-
  .../shortcuts/keybinding-title-copy.ts        |   2 +
  .../shortcuts/shortcut-definition-catalog.ts  |  15 +-
  .../shortcuts/use-keybinding-action-editor.ts |   8 +-
  .../use-unregistered-system-bindings.ts       |  27 ++
- .../navigation/worktree-keyboard-cycle.ts     |   8 +-
- .../reopen-closed-workspace-tab.ts            |   6 +-
+ .../navigation/worktree-keyboard-cycle.ts     |  12 +-
+ .../reopen-closed-workspace-tab.ts            |   9 +-
  .../ai-vault-session-resume-in-chat-launch.ts |   4 +-
  .../src/lib/keyboard/tab-number-shortcuts.ts  |   7 +-
- .../worktree-activation-nav-registration.ts   |  13 +-
+ .../worktree-activation-nav-registration.ts   |   2 +-
  .../worktree-nav-view-history-replay.ts       |   8 +
  .../WorkspaceScreenRecorderGate.tsx           |   7 +
  .../saved-screen-history.test.ts              |  60 +++++
  .../screen-history/saved-screen-history.ts    | 113 +++++++++
  .../screen-history/workspace-screen-layout.ts | 122 +++++++++
  .../workspace-screen-recorder.ts              | 149 +++++++++++
- .../slices/ui/app-rail-preview-history.ts     |  16 +-
- .../slices/ui/workspace-navigation-entry.ts   | 136 ++++++++++
- .../slices/ui/workspace-navigation-history.ts | 235 +++++++++---------
- .../ui/workspace-navigation-live-entry.ts     |   4 +-
+ .../slices/ui/app-rail-preview-history.ts     |  25 +-
+ .../slices/ui/workspace-navigation-entry.ts   | 137 ++++++++++
+ .../slices/ui/workspace-navigation-history.ts | 233 ++++++++----------
+ .../ui/workspace-navigation-live-entry.ts     |  18 +-
+ .../workspace-navigation-workspace-entry.ts   |  18 +-
  .../slices/ui/workspace-screen-entry.test.ts  | 223 +++++++++++++++++
- .../store/slices/ui/workspace-screen-entry.ts | 135 ++++++++++
+ .../store/slices/ui/workspace-screen-entry.ts | 139 +++++++++++
  src/shared/keybindings/definitions-core-2.ts  |  25 +-
  src/shared/keybindings/definitions-core-3.ts  |   4 +-
  src/shared/keybindings/definitions-core-4.ts  |  15 +-
@@ -60,7 +61,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 +++++
  src/shared/keybindings/types.ts               |   1 +
- 42 files changed, 1631 insertions(+), 180 deletions(-)
+ 43 files changed, 1659 insertions(+), 197 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
@@ -100,7 +101,7 @@ index fa726a5d818db410b81ab92718a81b0e88fc92cb..ca8da23ca0764ac48311086f12eb7784
      rebuildAppMenu()
    } catch (error) {
 diff --git a/src/main/menu/app-menu-shortcut-hint.ts b/src/main/menu/app-menu-shortcut-hint.ts
-index 0fc12195474581b3af9a2214657a91ef0eaf4dd5..beca86c1090773628a20645d9887120ed468b52b 100644
+index 896095938f7c826d89c229cce7958ce1a890efc5..b34ad652f5fcd39425d3eebbfd44f3c5d252da2b 100644
 --- a/src/main/menu/app-menu-shortcut-hint.ts
 +++ b/src/main/menu/app-menu-shortcut-hint.ts
 @@ -28,7 +28,8 @@ const ELECTRON_KEY_TOKENS: Record<string, string> = {
@@ -194,10 +195,10 @@ index 7a8c438a1bd1d3e4ec88038d4da886335fb28e14..2984fdac28a9b843c5699cd949e6f9bc
      // Repair rewrites renderer DACLs; second-click activation during a blank launch must wait for the gated opener.
      // A window opened after committed quit teardown binds to dying services and hangs the exit (#37625).
 diff --git a/src/main/startup/main-window/main-window-controller.ts b/src/main/startup/main-window/main-window-controller.ts
-index 441205cc78e4c32ac73c0690609fa4ad296052fc..4f0a46cee6e2196ada7aeaa4b8d6cc768ad3df4a 100644
+index 23d7c9b647ef10565dabf531e16b7de983f4296e..168387e15f3d1016faf5783e00cb29e64e186cd9 100644
 --- a/src/main/startup/main-window/main-window-controller.ts
 +++ b/src/main/startup/main-window/main-window-controller.ts
-@@ -23,6 +23,7 @@ import {
+@@ -27,6 +27,7 @@ import {
  } from '../../window/visibility/main-window-visibility'
  import { clearTrayAttentionOnFocus, setTrayAttention } from '../../tray/system-tray'
  import { createSystemTrayDeferred } from './main-window-actions'
@@ -205,7 +206,7 @@ index 441205cc78e4c32ac73c0690609fa4ad296052fc..4f0a46cee6e2196ada7aeaa4b8d6cc76
  import { showRendererRecoveryPrompt } from './main-window-renderer-recovery-prompt'
  import { installMainWindowAgentStatusListeners } from './main-window-agent-status'
  import { mainProcessState as state } from '../main-process-state'
-@@ -216,6 +217,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
+@@ -231,6 +232,7 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
    if (!state.hasOpenedMainWindow && !state.isServeMode && !isWindowlessLaunch()) {
      watchMainWindowLaunch(window, { isQuitting: () => state.isQuitting })
    }
@@ -457,7 +458,7 @@ index 0000000000000000000000000000000000000000..a9ba244201d4541c6ed4ba1c9d363bf9
 +  registerAppVisibilityShortcut()
 +}
 diff --git a/src/preload/api/preferences/keybindings-bridge.ts b/src/preload/api/preferences/keybindings-bridge.ts
-index febe0fd03fc3897c4e96be1807dfec20d13fea98..daa4e48cbaccb222d159b9643975110d78872547 100644
+index 07a1da600151d20add6240ed374af7abea1bee16..1a581f84bd366cfcf167812f530b029d20ea73c0 100644
 --- a/src/preload/api/preferences/keybindings-bridge.ts
 +++ b/src/preload/api/preferences/keybindings-bridge.ts
 @@ -12,6 +12,8 @@ export const keybindingsApi = {
@@ -470,7 +471,7 @@ index febe0fd03fc3897c4e96be1807dfec20d13fea98..daa4e48cbaccb222d159b9643975110d
    onChanged: (callback: (snapshot: KeybindingFileSnapshot) => void): (() => void) => {
      const listener = (_event: Electron.IpcRendererEvent, snapshot: KeybindingFileSnapshot): void =>
 diff --git a/src/preload/api/preferences/settings-api.ts b/src/preload/api/preferences/settings-api.ts
-index 17e4eade4a5820ccf623b81e67160f14d79b2cac..95a696782fdabdcced585a0a8bf172d5ccfc8827 100644
+index 0ab4c79ad9a7bda9c1c0d607f5ef0c8584f0fa63..956315ce4b97ea6111c834d72ada9ed419461e65 100644
 --- a/src/preload/api/preferences/settings-api.ts
 +++ b/src/preload/api/preferences/settings-api.ts
 @@ -50,6 +50,8 @@ export type SettingsApi = {
@@ -511,7 +512,7 @@ index 7e84f44db16e030a12011fd54b882a28af91cf6a..630d88dafd5bf1fb2962abc268cc2d48
        {desktop && window.api?.platform?.get().platform === 'darwin' ? (
          <LazyBackgroundService boundaryId="app.background.macos-tcc-prompt-notice">
 diff --git a/src/renderer/src/app-shell/app-commands/app-command-handlers.ts b/src/renderer/src/app-shell/app-commands/app-command-handlers.ts
-index c229d4d9308647550541570f048e46b7ebe6c3f3..ff90ddb1f4c0f70cb1d34bcdf4ccfa684f9c7624 100644
+index 48db1a3b58bc398332315ffb7b6ba0bb65de66aa..7f9a180025636470405db7ce25df723fd112fc40 100644
 --- a/src/renderer/src/app-shell/app-commands/app-command-handlers.ts
 +++ b/src/renderer/src/app-shell/app-commands/app-command-handlers.ts
 @@ -117,7 +117,7 @@ export function createAppCommandHandlers(
@@ -550,10 +551,10 @@ index a53ac32661e5d43fa37a0b0e7fe88297f3fdf920..0801ea8a482506c7e7b8e1411680f885
 +  return state.activeModal === 'none'
  }
 diff --git a/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts b/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
-index f2e997fdac93e3ac50140ce78617e8f6a3b24b2b..5fc482594fa1b0f480fc5d2531febfed21d5372f 100644
+index 33563edc85fbd499e7ee0a060a87ea4df313dc2e..0e3154af1d4ea45fb076240c9ad3a5f2a9c4d649 100644
 --- a/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
 +++ b/src/renderer/src/app-shell/window-ownership/routed-group-room-open.ts
-@@ -15,11 +15,24 @@ import { waitForWorkspaceSessionReady } from '@/lib/workspace/activation/worktre
+@@ -16,11 +16,24 @@ import { waitForWorkspaceSessionReady } from '@/lib/workspace/activation/worktre
  import { runFromOwnerRouting } from '@/lib/workspace/ownership/route-bot-open'
  import { teammateViewRevision } from '@/runtime/teammate-view/teammate-view-owner'
  import { useAppStore } from '@/store/index'
@@ -578,7 +579,7 @@ index f2e997fdac93e3ac50140ce78617e8f6a3b24b2b..5fc482594fa1b0f480fc5d2531febfed
  /** Opens the group room another window routed here, or with none named the one this window last showed,
   *  never sending it back; false when something newer came first. */
  export async function openRoutedGroupRoom(
-@@ -39,16 +52,21 @@ export async function openRoutedGroupRoom(
+@@ -40,16 +53,26 @@ export async function openRoutedGroupRoom(
      ['worktreeNavHistory', 'worktreeNavHistoryIndex', 'startupSessionHydrated'],
      () => {
        const state = useAppStore.getState()
@@ -587,11 +588,16 @@ index f2e997fdac93e3ac50140ce78617e8f6a3b24b2b..5fc482594fa1b0f480fc5d2531febfed
 +      const front = shownInFront(state)
        movedOn ||=
          previous.startupSessionHydrated &&
--        front !== request.homeWorkspaceKey &&
+-        !workspaceHistoryEntryMatches(state, front, request.homeWorkspaceKey, request.hostId) &&
 -        front !== previous.worktreeNavHistory[previous.worktreeNavHistoryIndex]
 +        (front === null
 +          ? state.activeView !== previous.activeView
-+          : front !== request.homeWorkspaceKey && front !== shownInFront(previous))
++          : !workspaceHistoryEntryMatches(
++              state,
++              state.worktreeNavHistory[state.worktreeNavHistoryIndex],
++              request.homeWorkspaceKey,
++              request.hostId
++            ) && front !== shownInFront(previous))
        previous = state
      }
    )
@@ -604,7 +610,7 @@ index f2e997fdac93e3ac50140ce78617e8f6a3b24b2b..5fc482594fa1b0f480fc5d2531febfed
      signal?.aborted ||
      movedOn ||
 diff --git a/src/renderer/src/components/bots/items/use-bot-item-walk.ts b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
-index e78a0d8b9b1815cf034e15e806384fcc1d428301..52e892b98db3dbaa8fb1de0cdc7ccbea15ba1814 100644
+index 00ef6c244797a11c77902e8b2e8f08904bac6c3f..4534579fa0cb4ff7e7a152376b5d9a717d50462f 100644
 --- a/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 +++ b/src/renderer/src/components/bots/items/use-bot-item-walk.ts
 @@ -1,7 +1,7 @@
@@ -619,7 +625,7 @@ index e78a0d8b9b1815cf034e15e806384fcc1d428301..52e892b98db3dbaa8fb1de0cdc7ccbea
 @@ -10,6 +10,7 @@ import {
    botItemWalkStep,
    type BotItemWalk
- } from '../../../../../shared/bots/items/bot-item-walk'
+ } from '#shared/bots/items/bot-item-walk'
 +import { useLatestHandler } from '@/lib/use-latest-handler'
  import type { GroupClosedPaging, GroupClosedWalk } from '../groups/bot-group-closed-page-load'
  import { track } from '@/diagnostics/telemetry/telemetry'
@@ -695,7 +701,7 @@ index e78a0d8b9b1815cf034e15e806384fcc1d428301..52e892b98db3dbaa8fb1de0cdc7ccbea
      uid: to,
      expected: select(botKey, to),
 diff --git a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
-index 62523c9607648d9e36c06fcf59743fd0ac62f91e..13379134b3d477e602b6b4e028eea1d58d1f2154 100644
+index e33bbe9053801f03cc7ff9db43da191cb1e31fb1..f98bea034f3c6075a377b0d4bc7ff3f0ad28f889 100644
 --- a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
 +++ b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
 @@ -62,6 +62,8 @@ const STATIC_TITLE_COPY = {
@@ -708,7 +714,7 @@ index 62523c9607648d9e36c06fcf59743fd0ac62f91e..13379134b3d477e602b6b4e028eea1d5
    'worktree.history.forward': () =>
      translate('keybindings.title.57c4fb0edd', 'Worktree history forward'),
 diff --git a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
-index c388d09ee7c3c0c25a638092c9a55d61dad8bc4f..7a4d10b1193cc348d936763e4af5d4e0a9d57210 100644
+index 6fb12fe2ec362adf333615244b84acb1620284ef..56031fed9b0ddc590cf5a483ff096197964617d7 100644
 --- a/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
 +++ b/src/renderer/src/components/settings/shortcuts/shortcut-definition-catalog.ts
 @@ -43,6 +43,8 @@ export function buildShortcutDefinitionCatalog(
@@ -748,7 +754,7 @@ index c388d09ee7c3c0c25a638092c9a55d61dad8bc4f..7a4d10b1193cc348d936763e4af5d4e0
      groups,
      definitions,
 diff --git a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
-index 8efed25a234c9c9e52f65fe64cdc70093ffd2711..d1ce044dede63aaf3897eecd116c8c5ce8c8658b 100644
+index b5ddfc2d68529cb639806fda4dc23a3f2373304b..1978890e374f0b4b5800ec8a8476bbbaadff2d5e 100644
 --- a/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
 +++ b/src/renderer/src/components/settings/shortcuts/use-keybinding-action-editor.ts
 @@ -30,6 +30,7 @@ import { useTranslate } from '@/i18n/use-translate'
@@ -821,23 +827,27 @@ index 0000000000000000000000000000000000000000..7a7b791e111d5d382a8aa0b6850309d9
 +  return read ? bindings : null
 +}
 diff --git a/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts b/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts
-index a0e00ab53849dd5b46797a9aca19beaf4280b55e..48dad97bf9ffd8e07a44e018e0494fd4f2e06e1b 100644
+index e5984ba79afcb793823a55b51766a03b28a20868..f358ee8fcd63bfe9a04236b473cbdc35eb929d33 100644
 --- a/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts
 +++ b/src/renderer/src/components/sidebar/worktree-list/navigation/worktree-keyboard-cycle.ts
-@@ -1,5 +1,5 @@
+@@ -1,6 +1,5 @@
+-import { readWorkspaceHistoryEntry } from '@/store/slices/ui/workspace-navigation-workspace-entry'
  import {
 -  isViewEntry,
 +  historyEntryWorkspaceId,
    type WorktreeNavHistoryEntry
  } from '@/store/slices/ui/workspace-navigation-history'
  import type { HostSectionRow } from '../../../../../../shared/sidebar-list/hosts/host-section-rows'
-@@ -62,9 +62,9 @@ export function resolveCycleAnchorWorktreeId(args: {
+@@ -63,12 +62,9 @@ export function resolveCycleAnchorWorktreeId(args: {
      index >= 0;
      index--
    ) {
 -    const entry = args.navHistory[index]
--    if (entry !== undefined && !isViewEntry(entry) && cyclable.has(entry)) {
--      return entry
+-    if (entry !== undefined && !isViewEntry(entry)) {
+-      const { worktreeId } = readWorkspaceHistoryEntry(entry)
+-      if (cyclable.has(worktreeId)) {
+-        return worktreeId
+-      }
 +    const workspaceId = historyEntryWorkspaceId(args.navHistory[index])
 +    if (workspaceId !== null && cyclable.has(workspaceId)) {
 +      return workspaceId
@@ -845,10 +855,15 @@ index a0e00ab53849dd5b46797a9aca19beaf4280b55e..48dad97bf9ffd8e07a44e018e0494fd4
    }
    return null
 diff --git a/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts b/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
-index 5405c441160a1457f98971e929fa3c0a0fc79541..b60b36accce5f618ac13a0c7b14b4bd52c3afaac 100644
+index eb25ca11d2728deffef8c8d0338d2af514a50ec5..b60b36accce5f618ac13a0c7b14b4bd52c3afaac 100644
 --- a/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
 +++ b/src/renderer/src/components/terminal/tab-lifecycle/reopen-closed-workspace-tab.ts
-@@ -6,8 +6,8 @@ import { parseExecutionHostId } from '#shared/execution-host/execution-host'
+@@ -1,4 +1,3 @@
+-import { readWorkspaceHistoryEntry } from '@/store/slices/ui/workspace-navigation-workspace-entry'
+ import { showsThreadListOnly } from '#shared/settings/unified-sidebar-view'
+ import { isFloatingWorkspaceId } from '#shared/workspace/identity/floating-workspace-worktree'
+ import { parseWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
+@@ -7,8 +6,8 @@ import { parseExecutionHostId } from '#shared/execution-host/execution-host'
  import { withTimeout } from '#shared/concurrency/promise-timeout-fallback'
  import {
    findLastVisitedLiveWorkspaceId,
@@ -859,27 +874,29 @@ index 5405c441160a1457f98971e929fa3c0a0fc79541..b60b36accce5f618ac13a0c7b14b4bd5
  } from '@/store/slices/ui/workspace-navigation-history'
  import { shownStartPage } from '@/store/slices/ui/start-page-state'
  import { useAppStore } from '@/store'
-@@ -140,7 +140,7 @@ function lastWorkspaceInHistory(state: AppState): string | null {
+@@ -141,9 +140,7 @@ function lastWorkspaceInHistory(state: AppState): string | null {
    if (typeof current === 'object' && current.kind === 'start-page') {
      return findLastVisitedLiveWorkspaceId(history, index, state)
    }
--  return typeof current === 'string' && !isViewEntry(current) ? current : null
+-  return typeof current === 'string' && !isViewEntry(current)
+-    ? readWorkspaceHistoryEntry(current).worktreeId
+-    : null
 +  return historyEntryWorkspaceId(current)
  }
  
  /** Undefined when main has nothing left to answer, so the press can act at once. */
 diff --git a/src/renderer/src/lib/agent-session/resume/history/ai-vault-session-resume-in-chat-launch.ts b/src/renderer/src/lib/agent-session/resume/history/ai-vault-session-resume-in-chat-launch.ts
-index 4f32e5226b369b1ced4cb14241a7e287554d40ce..4c43cbcbcd4f6cfa319a43f895de9898f1e62407 100644
+index a0bc585a7e4dfdc9fd9abf25e19549be6127dc6c..02ad7180990ad7d6b421a1a9ed0c2753ee0b9e48 100644
 --- a/src/renderer/src/lib/agent-session/resume/history/ai-vault-session-resume-in-chat-launch.ts
 +++ b/src/renderer/src/lib/agent-session/resume/history/ai-vault-session-resume-in-chat-launch.ts
-@@ -4,6 +4,7 @@ import { parseRoutableExecutionHostId } from '../../../../../../shared/execution
- import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+@@ -4,6 +4,7 @@ import { parseRoutableExecutionHostId } from '#shared/execution-host/execution-h
+ import type { ExecutionHostId } from '#shared/execution-host/execution-host'
  import { translate } from '@/i18n/i18n'
  import { useAppStore } from '@/store/index'
 +import { isSameHistoryStep } from '@/store/slices/ui/workspace-navigation-history'
- import { CLI_CONVERSATION_ADOPTING_AGENTS } from '../../../../../../shared/agent-session/view/structured-agent-cli-conversation-adoption'
- import type { CliConversationRowAgent } from '../../../../../../shared/agent-session/view/structured-agent-cli-conversation-adoption'
- import { hasRuntimeRpcErrorCode } from '../../../../../../shared/remote-runtime/rpc/runtime-rpc-error-code'
+ import { CLI_CONVERSATION_ADOPTING_AGENTS } from '#shared/agent-session/view/structured-agent-cli-conversation-adoption'
+ import type { CliConversationRowAgent } from '#shared/agent-session/view/structured-agent-cli-conversation-adoption'
+ import { hasRuntimeRpcErrorCode } from '#shared/remote-runtime/rpc/runtime-rpc-error-code'
 @@ -180,8 +181,7 @@ export async function resumeAiVaultSessionInNewChat(
            state.activeWorktreeId === selection.activeWorktreeId &&
            state.activeWorkspaceExecutionHostId === selection.activeWorkspaceExecutionHostId &&
@@ -891,7 +908,7 @@ index 4f32e5226b369b1ced4cb14241a7e287554d40ce..4c43cbcbcd4f6cfa319a43f895de9898
              resolveWebSessionVisibleTabId(selection, selection.activeWorktreeId ?? '')
          if (
 diff --git a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
-index 64c530d13f1de48c7d8381fd033721229edaa7b8..0aa5cfa7e67344a07021bd3b9f6d623d3654f44c 100644
+index c67774ea95e39b35679b0cdf3761a5ae5a4f0dea..2cede427a5cda7a59bdba56142c6fdb709a464f3 100644
 --- a/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
 +++ b/src/renderer/src/lib/keyboard/tab-number-shortcuts.ts
 @@ -74,7 +74,13 @@ export function activateTabNumberShortcut(index: number, workspaceId?: string):
@@ -917,36 +934,20 @@ index 64c530d13f1de48c7d8381fd033721229edaa7b8..0aa5cfa7e67344a07021bd3b9f6d623d
  
  // setActiveFile activates only these in the focused group.
 diff --git a/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts b/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
-index 9cd2bd026e707fc3a719b05038d80272d967205e..44d142a75ddebb43a63bc920c59d90b57abc3eca 100644
+index 508ac882b48c3c54a120f7ade081ac4efe0f3459..d13f91ee57c1f2ba4c3217dd83582ac310f24d9d 100644
 --- a/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
 +++ b/src/renderer/src/lib/workspace/activation/worktree-activation-nav-registration.ts
-@@ -3,8 +3,12 @@ import {
+@@ -1,9 +1,9 @@
+-import type { ExecutionHostId } from '#shared/execution-host/execution-host'
+ import {
+   setWorktreeNavActivator,
    setWorktreeNavViewActivator
  } from '@/store/slices/ui/workspace-navigation-history'
  import type { WorktreeNavHistoryViewEntry } from '@/store/slices/ui/workspace-navigation-history'
-+import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
++import type { ExecutionHostId } from '#shared/execution-host/execution-host'
  
--type ActivateFn = (worktreeId: string, opts: { navigationIntent: 'user-open' }) => unknown
-+type ActivateFn = (
-+  worktreeId: string,
-+  opts: { navigationIntent: 'user-open'; executionHostId?: ExecutionHostId }
-+) => unknown
- type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
- 
- export function registerWorktreeActivation(
-@@ -12,6 +16,11 @@ export function registerWorktreeActivation(
-   activateView: ViewActivateFn
- ): void {
-   // Why: back/forward is the user reopening a workspace they chose, like a sidebar click.
--  setWorktreeNavActivator((worktreeId) => activate(worktreeId, { navigationIntent: 'user-open' }))
-+  setWorktreeNavActivator((worktreeId, executionHostId) =>
-+    activate(worktreeId, {
-+      navigationIntent: 'user-open',
-+      ...(executionHostId ? { executionHostId } : {})
-+    })
-+  )
-   setWorktreeNavViewActivator(activateView)
- }
+ type ActivateFn = (
+   worktreeId: string,
 diff --git a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
 index e5943f1e2958cb80fc90247bf41f4e2702f5abb8..488e088d53e24b9d220719b4826b1c5eb2143561 100644
 --- a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
@@ -1452,62 +1453,80 @@ index 0000000000000000000000000000000000000000..25293da2cc9527999836965f728485c9
 +  }
 +}
 diff --git a/src/renderer/src/store/slices/ui/app-rail-preview-history.ts b/src/renderer/src/store/slices/ui/app-rail-preview-history.ts
-index 7639e327a279b361727c9c8f79aed66d5ad961d0..d2ff159db0ad6977c9233cb156ebbe4a054acc0e 100644
+index 37aa450d44767083ab1a2b6ce751b1c9a9c5f161..e96d69bd813744d4f9d065700a68443b428f3f47 100644
 --- a/src/renderer/src/store/slices/ui/app-rail-preview-history.ts
 +++ b/src/renderer/src/store/slices/ui/app-rail-preview-history.ts
-@@ -1,6 +1,6 @@
+@@ -1,9 +1,14 @@
  import type { AppState } from '../../types'
  import type { AppRailPreview } from './ui-slice-contract-contextual'
--import type { appendHistoryEntry } from './workspace-navigation-history'
-+import { historyEntryWorkspaceId, type appendHistoryEntry } from './workspace-navigation-history'
+ import type { appendHistoryEntry } from './workspace-navigation-history'
++import {
++  readWorkspaceHistoryEntry,
++  workspaceHistoryEntryMatches
++} from './workspace-navigation-workspace-entry'
  
  export function previewWorkspaceHistory(
-   state: Pick<AppState, 'appRailPreview' | 'worktreeNavHistory'>,
-@@ -17,20 +17,24 @@ export function previewWorkspaceHistory(
+-  state: Pick<AppState, 'appRailPreview' | 'worktreeNavHistory'>,
++  state: Pick<AppState, 'appRailPreview' | 'worktreeNavHistory'> &
++    Parameters<typeof workspaceHistoryEntryMatches>[0],
+   id: string,
+   navigation: 'back' | 'forward' | typeof appendHistoryEntry,
+   targetIndex?: number
+@@ -12,14 +17,18 @@ export function previewWorkspaceHistory(
+   if (!preview) {
+     return {}
+   }
++  const isVisitOf = (entry: unknown, visit: string): boolean => {
++    const { worktreeId, executionHostId } = readWorkspaceHistoryEntry(visit)
++    return workspaceHistoryEntryMatches(state, entry, worktreeId, executionHostId)
++  }
+   // Only real workspace visits advance this stack. Preview pages cannot truncate its Forward entries.
+   const { history, workspaceEntryAtCursor } = preview
    const current = preview.workspaceHistory ?? {
      worktreeNavHistory: history.worktreeNavHistory,
-     worktreeNavHistoryIndex: workspaceIdAtCursor
--      ? history.worktreeNavHistory.lastIndexOf(workspaceIdAtCursor, history.worktreeNavHistoryIndex)
+     worktreeNavHistoryIndex: workspaceEntryAtCursor
+-      ? history.worktreeNavHistory.lastIndexOf(
+-          workspaceEntryAtCursor,
+-          history.worktreeNavHistoryIndex
 +      ? history.worktreeNavHistory.findLastIndex(
 +          (entry, i) =>
-+            i <= history.worktreeNavHistoryIndex &&
-+            historyEntryWorkspaceId(entry) === workspaceIdAtCursor
-+        )
++            i <= history.worktreeNavHistoryIndex && isVisitOf(entry, workspaceEntryAtCursor)
+         )
        : -1
    }
-   const { worktreeNavHistory: visits, worktreeNavHistoryIndex: cursor } = current
+@@ -27,13 +36,13 @@ export function previewWorkspaceHistory(
    // Opening a page copies the stack but preserves replay positions in its unchanged prefix.
    if (
      targetIndex !== undefined &&
 -    visits[targetIndex] === id &&
-+    historyEntryWorkspaceId(visits[targetIndex]) === id &&
++    isVisitOf(visits[targetIndex], id) &&
      visits.slice(0, targetIndex).every((entry, i) => entry === state.worktreeNavHistory[i])
    ) {
      const workspaceHistory = { worktreeNavHistory: visits, worktreeNavHistoryIndex: targetIndex }
      return { appRailPreview: { ...preview, workspaceHistory } }
    }
 -  if (visits[cursor] === id || (navigation === 'back' && cursor <= 0)) {
-+  if (historyEntryWorkspaceId(visits[cursor]) === id || (navigation === 'back' && cursor <= 0)) {
++  if (isVisitOf(visits[cursor], id) || (navigation === 'back' && cursor <= 0)) {
      return {}
    }
    if (typeof navigation === 'function') {
-@@ -38,7 +42,9 @@ export function previewWorkspaceHistory(
+@@ -41,7 +50,9 @@ export function previewWorkspaceHistory(
      return workspaceHistory === current ? {} : { appRailPreview: { ...preview, workspaceHistory } }
    }
    const index =
 -    navigation === 'back' ? visits.lastIndexOf(id, cursor - 1) : visits.indexOf(id, cursor + 1)
 +    navigation === 'back'
-+      ? visits.findLastIndex((entry, i) => i < cursor && historyEntryWorkspaceId(entry) === id)
-+      : visits.findIndex((entry, i) => i > cursor && historyEntryWorkspaceId(entry) === id)
++      ? visits.findLastIndex((entry, i) => i < cursor && isVisitOf(entry, id))
++      : visits.findIndex((entry, i) => i > cursor && isVisitOf(entry, id))
    if (index < 0) {
      return {}
    }
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..4add4dc6c444223f5db5beab09a0d52ff8d7717d
+index 0000000000000000000000000000000000000000..9a159921a08d720631ddebbce6e9ac4bf5b151c2
 --- /dev/null
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,137 @@
 +import type { GitHubWorkItem } from '../../../../../shared/github/work-items/work-item-types'
 +import type { JiraIssue } from '../../../../../shared/jira/jira-types'
 +import type { LinearIssue } from '../../../../../shared/linear/issue-types'
@@ -1521,6 +1540,7 @@ index 0000000000000000000000000000000000000000..4add4dc6c444223f5db5beab09a0d52f
 +  automationsPageLocationKey,
 +  type AutomationsPageLocation
 +} from './automations-page-location'
++import { readWorkspaceHistoryEntry } from './workspace-navigation-workspace-entry'
 +import { isScreenEntry, screenEntryKey, type WorkspaceScreenEntry } from './workspace-screen-entry'
 +
 +// Why: entries may be page sentinels, not just worktree IDs; names keep the "worktree" prefix for call-site stability.
@@ -1598,7 +1618,7 @@ index 0000000000000000000000000000000000000000..4add4dc6c444223f5db5beab09a0d52f
 +  if (entry === undefined || isViewEntry(entry)) {
 +    return null
 +  }
-+  return isScreenEntry(entry) ? entry.worktreeId : entry
++  return readWorkspaceHistoryEntry(entry).worktreeId
 +}
 +
 +export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
@@ -1645,39 +1665,48 @@ index 0000000000000000000000000000000000000000..4add4dc6c444223f5db5beab09a0d52f
 +  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 +}
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07ae70e47d3 100644
+index eb3d1a4b4c93022ce13d03a4f576837a86d86730..e7ba796addf0de77e6634eae6e5493ab133cccd3 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-@@ -2,72 +2,44 @@ import { isStartPageHandingOver } from './start-page-state'
+@@ -2,81 +2,53 @@ import { isStartPageHandingOver } from './start-page-state'
  import { previewWorkspaceHistory } from './app-rail-preview-history'
  import type { StateCreator } from 'zustand'
  import type { AppState } from '../../types'
--import type { GitHubWorkItem } from '../../../../../shared/github/work-items/work-item-types'
--import type { JiraIssue } from '../../../../../shared/jira/jira-types'
--import type { LinearIssue } from '../../../../../shared/linear/issue-types'
--import type { GitLabWorkItem } from '../../../../../shared/gitlab/gitlab-types'
+-import type { GitHubWorkItem } from '#shared/github/work-items/work-item-types'
+-import type { JiraIssue } from '#shared/jira/jira-types'
+-import type { LinearIssue } from '#shared/linear/issue-types'
+-import type { GitLabWorkItem } from '#shared/gitlab/gitlab-types'
 -import {
 -  getTaskSourceCacheScope,
 -  type TaskSourceContext
--} from '../../../../../shared/work-items/task-source-context'
- import { isPersonWorkspaceKey } from '../../../../../shared/workspace/identity/person-workspace-key'
+-} from '#shared/work-items/task-source-context'
+ import { isPersonWorkspaceKey } from '#shared/workspace/identity/person-workspace-key'
 -import {
 -  automationsPageLocationKey,
 -  isAutomationsHistoryEntry,
 -  type AutomationsPageLocation
 -} from './automations-page-location'
 +import { isAutomationsHistoryEntry } from './automations-page-location'
- import type { WindowOwnershipSnapshot as OwnershipSnap } from '../../../../../shared/window-ownership/window-claims'
- import { isLiveWorkspaceHistoryEntry } from './workspace-navigation-live-entry'
+ import type { WindowOwnershipSnapshot as OwnershipSnap } from '#shared/window-ownership/window-claims'
+ import type { ExecutionHostId } from '#shared/execution-host/execution-host'
+ import {
+   isLiveWorkspaceHistoryEntry,
+   type WorkspaceNavigationCatalog
+ } from './workspace-navigation-live-entry'
 +import {
 +  isScreenEntry,
 +  recordWorkspaceScreen,
 +  screenTabClosed,
 +  type WorkspaceScreenEntry
 +} from './workspace-screen-entry'
-+import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 +import { leaveSettingsThen } from '../../../components/settings/page/settings-leave-guard'
-+
+ import {
+   readWorkspaceHistoryEntry,
++  workspaceEntryText,
+   workspaceHistoryEntry,
+   workspaceHistoryEntryMatches
+ } from './workspace-navigation-workspace-entry'
+ 
 +import {
 +  getHistoryEntryKey,
 +  historyEntryWorkspaceId,
@@ -1699,19 +1728,19 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
 +  type WorktreeNavHistoryTaskDetailEntry,
 +  type WorktreeNavHistoryViewEntry
 +} from './workspace-navigation-entry'
- 
++
  // Why: bound per-session history growth; 50 keeps goBack/goForward's linear scans cheap yet is never hit in normal use.
  export const MAX_WORKSPACE_HISTORY = 50
  
 -// Why: entries may be page sentinels, not just worktree IDs; names keep the "worktree" prefix for call-site stability.
--export type WorktreeNavHistorySimpleViewEntry = 'tasks' | 'automations' | 'artifacts' | 'skills'
+-type WorktreeNavHistorySimpleViewEntry = 'tasks' | 'automations' | 'artifacts' | 'skills'
 -const SIMPLE_VIEW_ENTRIES: readonly WorktreeNavHistorySimpleViewEntry[] = [
 -  'tasks',
 -  'automations',
 -  'artifacts',
 -  'skills'
 -]
--export type WorktreeNavHistoryTaskDetailEntry =
+-type WorktreeNavHistoryTaskDetailEntry =
 -  | {
 -      kind: 'task-detail'
 -      source: 'github'
@@ -1738,7 +1767,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
 -      sourceContext?: TaskSourceContext | null
 -    }
 -/** One Automations sub-page, so titlebar Back steps through them like any other page. */
--export type WorktreeNavHistoryAutomationsPageEntry = {
+-type WorktreeNavHistoryAutomationsPageEntry = {
 -  kind: 'automations-page'
 -  location: AutomationsPageLocation
 -}
@@ -1752,9 +1781,9 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
  export type WorktreeNavHistorySlice = {
    // Linear history, oldest -> newest.
    worktreeNavHistory: WorktreeNavHistoryEntry[]
-@@ -78,16 +50,28 @@ export type WorktreeNavHistorySlice = {
+@@ -87,16 +59,28 @@ export type WorktreeNavHistorySlice = {
  
-   recordWorktreeVisit: (worktreeId: string) => void
+   recordWorktreeVisit: (worktreeId: string, executionHostId?: ExecutionHostId) => void
    recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
 +  /** `landed`: the first record after Back/Forward, which updates that step instead of adding one. */
 +  recordScreenVisit: (screen: WorkspaceScreenEntry, landed: boolean) => void
@@ -1766,8 +1795,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
    goForwardWorktree: () => void
  }
  
--type ActivateFn = (worktreeId: string) => unknown
-+type ActivateFn = (worktreeId: string, hostId?: ExecutionHostId) => unknown
+ type ActivateFn = (worktreeId: string, executionHostId?: ExecutionHostId) => unknown
  type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
 +/** The screen recorder: `capture` records the shown screen before it is left, `restore` lays one out. */
 +export type WorktreeNavScreenHooks = {
@@ -1782,7 +1810,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
  
  export function setWorktreeNavActivator(fn: ActivateFn | null): void {
    activator = fn
-@@ -98,61 +82,14 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
+@@ -107,61 +91,14 @@ export function setWorktreeNavViewActivator(fn: ViewActivateFn | null): void {
    viewActivator = fn
  }
  
@@ -1846,7 +1874,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
  function isSameHistoryEntry(
    a: WorktreeNavHistoryEntry | undefined,
    b: WorktreeNavHistoryEntry
-@@ -164,6 +101,15 @@ function isSameHistoryEntry(
+@@ -173,6 +110,15 @@ function isSameHistoryEntry(
    return getHistoryEntryKey(a) === getHistoryEntryKey(b)
  }
  
@@ -1859,10 +1887,10 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
 +  return a.worktreeNavHistoryIndex === b.worktreeNavHistoryIndex && workspace(a) === workspace(b)
 +}
 +
- type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
- 
  export function isLiveEntry(
-@@ -186,6 +132,19 @@ export function isLiveEntry(
+   entry: WorktreeNavHistoryEntry,
+   state: WorkspaceNavigationCatalog &
+@@ -193,6 +139,19 @@ export function isLiveEntry(
    return isViewEntry(entry) || isLiveWorkspaceHistoryEntry(entry, state, snap)
  }
  
@@ -1880,41 +1908,51 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
 +}
 +
  // A duplicate returns the whole state, which would overwrite the activation's other changes.
- export function appendWorkspaceVisit(state: AppState, id: string): Partial<AppState> | null {
-   const next = appendHistoryEntry(state, id)
-@@ -198,11 +157,17 @@ export function appendHistoryEntry(
+ export function appendWorkspaceVisit(
+   state: AppState,
+@@ -201,12 +160,14 @@ export function appendWorkspaceVisit(
+ ): Partial<AppState> | null {
+   const current = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
+   // A restored entry can predate the row that spells its host.
+-  const entry =
+-    typeof current === 'string' && workspaceHistoryEntryMatches(state, current, id, executionHostId)
++  // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
++  const isShown = workspaceHistoryEntryMatches(state, current, id, executionHostId)
++  const visit =
++    isShown && typeof current === 'string'
+       ? current
+       : workspaceHistoryEntry(state, id, executionHostId)
+-  const next = appendHistoryEntry(state, entry)
+-  const preview = state.appRailPreview && previewWorkspaceHistory(state, entry, appendHistoryEntry)
++  const next = isShown ? state : appendHistoryEntry(state, visit)
++  const preview = state.appRailPreview && previewWorkspaceHistory(state, visit, appendHistoryEntry)
+   const patch = next === state ? null : next
+   return preview?.appRailPreview ? { ...patch, ...preview } : patch
+ }
+@@ -215,10 +176,8 @@ export function appendHistoryEntry(
    s: { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number },
    entry: WorktreeNavHistoryEntry
  ): { worktreeNavHistory: WorktreeNavHistoryEntry[]; worktreeNavHistoryIndex: number } {
--  if (typeof entry === 'string' && isPersonWorkspaceKey(entry)) {
+-  if (
+-    typeof entry === 'string' &&
+-    isPersonWorkspaceKey(readWorkspaceHistoryEntry(entry).worktreeId)
+-  ) {
 +  const workspaceId = historyEntryWorkspaceId(entry)
 +  if (workspaceId !== null && isPersonWorkspaceKey(workspaceId)) {
      return s
    }
    // Why: de-dup only against the current entry so A -> B -> A stays a valid stack.
--  if (isSameHistoryEntry(s.worktreeNavHistory[s.worktreeNavHistoryIndex], entry)) {
-+  const current = s.worktreeNavHistory[s.worktreeNavHistoryIndex]
-+  if (isSameHistoryEntry(current, entry)) {
-+    return s
-+  }
-+  // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
-+  if (typeof entry === 'string' && historyEntryWorkspaceId(current) === entry) {
-     return s
-   }
- 
-@@ -223,19 +188,19 @@ export function findLastVisitedLiveWorkspaceId(
-   catalog: WorkspaceCatalog
- ): string | null {
+@@ -245,7 +204,7 @@ export function findLastVisitedLiveWorkspaceEntry(
    for (let i = index; i >= 0; i--) {
--    const entry = history[i]
--    if (!isViewEntry(entry) && isLiveEntry(entry, catalog)) {
+     const entry = history[i]
+     if (!isViewEntry(entry) && isLiveEntry(entry, catalog)) {
 -      return entry
-+    const workspaceId = historyEntryWorkspaceId(history[i])
-+    if (workspaceId !== null && isLiveEntry(workspaceId, catalog)) {
-+      return workspaceId
++      return workspaceEntryText(entry)
      }
    }
    return null
+@@ -260,11 +219,11 @@ export function findLastVisitedLiveWorkspaceId(
+   return entry === null ? null : readWorkspaceHistoryEntry(entry).worktreeId
  }
  
 -/** Nearest live entry in the `step` direction, skipping repeats of the current one left by a deleted entry between them. */
@@ -1927,7 +1965,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
        return i
      }
    }
-@@ -290,6 +255,10 @@ export function taskHistoryDetail(
+@@ -319,6 +278,10 @@ export function taskHistoryDetail(
            : null
  }
  
@@ -1938,13 +1976,7 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
  /** Escape reveals the opener, which may be ahead of the composer after Back. */
  export function historyIndexAfterLeavingStartPage(
    state: AppState,
-@@ -302,12 +271,12 @@ export function historyIndexAfterLeavingStartPage(
-   }
-   const matches = (entry: WorktreeNavHistoryEntry): boolean => {
-     if (view === 'terminal') {
--      return entry === state.activeWorktreeId
-+      return historyEntryWorkspaceId(entry) === state.activeWorktreeId
-     }
+@@ -341,7 +304,7 @@ export function historyIndexAfterLeavingStartPage(
      if (view === 'tasks') {
        return isSameHistoryEntry(entry, taskHistoryDetail(state.taskPageData) ?? 'tasks')
      }
@@ -1953,9 +1985,9 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
    }
    for (let distance = 1; distance < history.length; distance++) {
      if (cursor >= distance && matches(history[cursor - distance])) {
-@@ -360,10 +329,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
- 
-   recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
+@@ -395,10 +358,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
+   recordWorktreeVisit: (id, executionHostId) =>
+     set((s) => appendWorkspaceVisit(s, id, executionHostId) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
 -  goBackWorktree: () => navigateToIndex(get, set, 'back'),
 -  goForwardWorktree: () => navigateToIndex(get, set, 'forward')
@@ -1983,17 +2015,18 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
  function navigateToIndex(
    get: () => AppState,
    set: (partial: Partial<AppState>) => void,
-@@ -406,10 +392,15 @@ function navigateToIndex(
+@@ -441,11 +421,16 @@ function navigateToIndex(
          )
          return
        }
+-      // Why: `false` is the activator's only failure signal — advance the index only on success.
 +      const screen = typeof targetEntry === 'object' ? targetEntry : null
-+      const workspaceId = typeof targetEntry === 'object' ? targetEntry.worktreeId : targetEntry
-       // Why: `false` is the activator's only failure signal — advance the index only on success.
--      if (activator(targetEntry) !== false) {
+       const { worktreeId, executionHostId } = readWorkspaceHistoryEntry(targetEntry)
++      // Why: `false` is the activator's only failure signal — advance the index only on success.
+       if (activator(worktreeId, executionHostId) !== false) {
 -        const preview = previewWorkspaceHistory(get(), targetEntry, direction, targetIndex)
-+      if (activator(workspaceId, screen?.hostId ?? undefined) !== false) {
-+        const preview = previewWorkspaceHistory(get(), workspaceId, direction, targetIndex)
++        const visit = workspaceHistoryEntry(get(), worktreeId, executionHostId)
++        const preview = previewWorkspaceHistory(get(), visit, direction, targetIndex)
          set({ worktreeNavHistoryIndex: targetIndex, ...preview })
 +        if (screen) {
 +          screenHooks?.restore(screen)
@@ -2002,30 +2035,108 @@ index 21a01330d341f2f2c74183149404898de0a9b2ae..f635efea5dc0599acf68f4566595b07a
      }
    } finally {
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
-index 8a90fb7e3edf218f062eadf59bac2d74e72d8095..589e41c080d0d18d84387007bce82b0968d0eb37 100644
+index 71d4c908f8774c647bdb0fc6ede83bbc19588ffa..af9ae8ddea0b39779b1aa61081eaf60ee1ea5332 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-live-entry.ts
-@@ -4,6 +4,7 @@ import { findFirstIndexedWorktree } from '../../../lib/workspace/ownership/workt
- import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
- import { findFolderWorkspaceRecord } from '../../workspaces/catalog/folder-workspace-record-index'
- import type { AppState } from '../../types'
+@@ -10,6 +10,7 @@ import {
+   type WorkspaceRecordState
+ } from '../../workspaces/selection/workspace-host-target'
+ import { readWorkspaceHistoryEntry } from './workspace-navigation-workspace-entry'
 +import type { WorkspaceScreenEntry } from './workspace-screen-entry'
  import {
    selectFolderWorkspaces,
    selectWorktreesByRepo
-@@ -13,10 +14,11 @@ type WorkspaceCatalog = Pick<AppState, 'folderWorkspaces' | 'worktreesByRepo'>
+@@ -19,7 +20,7 @@ export type WorkspaceNavigationCatalog = WorkspaceRecordState
  
  /** True when a workspace history entry still exists and is owned by the current window. */
  export function isLiveWorkspaceHistoryEntry(
 -  entry: string,
-+  historyEntry: string | WorkspaceScreenEntry,
-   state: WorkspaceCatalog,
++  entry: string | WorkspaceScreenEntry,
+   state: WorkspaceNavigationCatalog,
    ownershipSnapshot?: WindowOwnershipSnapshot
  ): boolean {
-+  const entry = typeof historyEntry === 'string' ? historyEntry : historyEntry.worktreeId
-   const workspaceScope = parseWorkspaceKey(entry)
+@@ -27,11 +28,14 @@ export function isLiveWorkspaceHistoryEntry(
+   if (executionHostId) {
+     const target = hostWorktreeTarget({ id: worktreeId, hostId: executionHostId })
+     const worktree = selectWorkspaceByHostTarget(state, target)
+-    return (
+-      worktree !== undefined &&
+-      !isWorktreeRetiredByRemoval(worktree) &&
+-      isWorkspaceOwnedByThisWindow(worktreeId, executionHostId, ownershipSnapshot)
+-    )
++    // A screen names its host even when its row does not.
++    if (worktree || typeof entry === 'string') {
++      return (
++        worktree !== undefined &&
++        !isWorktreeRetiredByRemoval(worktree) &&
++        isWorkspaceOwnedByThisWindow(worktreeId, executionHostId, ownershipSnapshot)
++      )
++    }
+   }
+   const workspaceScope = parseWorkspaceKey(worktreeId)
    if (workspaceScope?.type === 'folder') {
-     const folder = findFolderWorkspaceRecord(
+@@ -41,12 +45,14 @@ export function isLiveWorkspaceHistoryEntry(
+     )
+     return (
+       folder !== undefined &&
++      !(executionHostId && folder.executionHostId) &&
+       isWorkspaceOwnedByThisWindow(worktreeId, folder.executionHostId ?? null, ownershipSnapshot)
+     )
+   }
+   const worktree = findFirstIndexedWorktree(selectWorktreesByRepo(state), worktreeId)
+   return (
+     worktree !== undefined &&
++    !(executionHostId && worktree.hostId) &&
+     !isWorktreeRetiredByRemoval(worktree) &&
+     isWorkspaceOwnedByThisWindow(worktreeId, worktree.hostId ?? null, ownershipSnapshot)
+   )
+diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-workspace-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-workspace-entry.ts
+index 58ae60af4b006cf802e0603741ca4b199a815859..4f442dbea2c17e6169a61ee712eb78c06eab6af7 100644
+--- a/src/renderer/src/store/slices/ui/workspace-navigation-workspace-entry.ts
++++ b/src/renderer/src/store/slices/ui/workspace-navigation-workspace-entry.ts
+@@ -7,6 +7,7 @@ import {
+ } from '#shared/worktree/host-qualified-identity'
+ import { worktreeOwnerHostIds } from '@/lib/workspace/ownership/workspace-catalog-owner-index'
+ import { selectWorkspaceByHostTarget } from '@/store/workspaces/selection/workspace-host-target'
++import { isScreenEntry, type WorkspaceScreenEntry } from './workspace-screen-entry'
+ import { findKnownWorktreeById } from '../worktrees/listing/detected-worktree-meta'
+ 
+ type KnownWorktreeState = Parameters<typeof findKnownWorktreeById>[0]
+@@ -31,11 +32,24 @@ export function workspaceHistoryEntry(
+   return hostId ? composeWorktreeHostIdentity(hostId, worktreeId) : worktreeId
+ }
+ 
++/** A screen as the visit of its workspace. */
++export function workspaceEntryText(entry: string | WorkspaceScreenEntry): string {
++  if (typeof entry === 'string') {
++    return entry
++  }
++  return entry.hostId
++    ? composeWorktreeHostIdentity(entry.hostId, entry.worktreeId)
++    : entry.worktreeId
++}
++
+ /** An entry whose row names no host is a bare workspace ID. */
+-export function readWorkspaceHistoryEntry(entry: string): {
++export function readWorkspaceHistoryEntry(entry: string | WorkspaceScreenEntry): {
+   worktreeId: string
+   executionHostId: ExecutionHostId | undefined
+ } {
++  if (typeof entry === 'object') {
++    return { worktreeId: entry.worktreeId, executionHostId: entry.hostId ?? undefined }
++  }
+   const executionHostId = getExecutionHostIdFromWorktreeHostIdentity(entry)
+   return {
+     worktreeId: executionHostId ? getWorktreeIdFromHostIdentity(entry) : entry,
+@@ -49,7 +63,7 @@ export function workspaceHistoryEntryMatches(
+   worktreeId: string | null,
+   executionHostId?: ExecutionHostId | null
+ ): boolean {
+-  if (typeof entry !== 'string' || worktreeId === null) {
++  if ((typeof entry !== 'string' && !isScreenEntry(entry)) || worktreeId === null) {
+     return false
+   }
+   const target = readWorkspaceHistoryEntry(entry)
 diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..af20a9a345c952e4600f1039aadd069dee9ef931
@@ -2257,15 +2368,16 @@ index 0000000000000000000000000000000000000000..af20a9a345c952e4600f1039aadd069d
 +})
 diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..53a499059c4948bfa78fdaed50d4d542783de2b7
+index 0000000000000000000000000000000000000000..a3bb2dc96c4ee6b316d391c24b16896fe1a641c9
 --- /dev/null
 +++ b/src/renderer/src/store/slices/ui/workspace-screen-entry.ts
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,139 @@
 +import type { AppState } from '../../types'
 +import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 +import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 +import type { ActiveRightSidebarTab } from '../../../../../shared/ui-chrome/ui-chrome-types'
 +import type { WorktreeNavHistoryEntry } from './workspace-navigation-entry'
++import { readWorkspaceHistoryEntry } from './workspace-navigation-workspace-entry'
 +
 +export type ScreenTabRef = Pick<Tab, 'id' | 'contentType' | 'entityId'>
 +
@@ -2291,10 +2403,13 @@ index 0000000000000000000000000000000000000000..53a499059c4948bfa78fdaed50d4d542
 +export type ScreenTabsState = Pick<AppState, 'unifiedTabsByWorktree'>
 +type History = Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
 +
-+export function isScreenEntry(
-+  entry: WorktreeNavHistoryEntry | null | undefined
-+): entry is WorkspaceScreenEntry {
-+  return typeof entry === 'object' && entry !== null && entry.kind === 'workspace-screen'
++export function isScreenEntry(entry: unknown): entry is WorkspaceScreenEntry {
++  return (
++    typeof entry === 'object' &&
++    entry !== null &&
++    'kind' in entry &&
++    entry.kind === 'workspace-screen'
++  )
 +}
 +
 +/** Moving focus between visible splits is the same screen, so order and focus are left out. */
@@ -2344,7 +2459,7 @@ index 0000000000000000000000000000000000000000..53a499059c4948bfa78fdaed50d4d542
 +): boolean {
 +  return isScreenEntry(entry)
 +    ? entry.worktreeId === screen.worktreeId && entry.hostId === screen.hostId
-+    : entry === screen.worktreeId
++    : typeof entry === 'string' && readWorkspaceHistoryEntry(entry).worktreeId === screen.worktreeId
 +}
 +
 +/**

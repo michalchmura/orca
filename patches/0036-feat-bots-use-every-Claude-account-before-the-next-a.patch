@@ -1,4 +1,4 @@
-From 042074e4afd653c14282f1283e74aa5c9611438a Mon Sep 17 00:00:00 2001
+From 39623749ca72e052f115b2bb2e968f1266451e85 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Wed, 23 Dec 2026 12:10:39 +0000
 Subject: [PATCH] feat(bots): use every Claude account before the next agent,
@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/cli/specs/bot-show.ts                     |   2 +-
  src/cli/specs/orchestration-worker-specs.ts   |   2 +-
  src/main/bots/bot-agent-fallback.ts           |  90 ++++++--
- src/main/bots/bot-agent-room.ts               | 134 ++++++++++++
+ src/main/bots/bot-agent-room.ts               | 135 ++++++++++++
  src/main/bots/bot-agent-routing-host.ts       |  33 +++
  src/main/bots/bot-agent-routing.test.ts       | 153 +++++++++++++
  src/main/bots/bot-agent-routing.ts            | 207 ++++++++++++++++++
@@ -33,12 +33,12 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  src/main/bots/bot-worker-fallback.ts          |  18 ++
  .../bots/chats/bot-provider-switch-sync.ts    |  11 +-
  ...agent-session-account-switch-controller.ts |   6 +
- ...session-usage-limit-fallback-order.test.ts |  76 +++++++
+ ...session-usage-limit-fallback-order.test.ts |  95 ++++++++
  ...gent-session-usage-limit-fallback-types.ts |   7 +
- ...ured-agent-session-usage-limit-fallback.ts |  23 +-
+ ...ured-agent-session-usage-limit-fallback.ts |  43 +++-
  .../agent-session/runtime-bots-part.ts        |   2 +
  .../start/local-worker-start-dispatch.ts      |  24 +-
- 18 files changed, 790 insertions(+), 43 deletions(-)
+ 18 files changed, 830 insertions(+), 43 deletions(-)
  create mode 100644 src/main/bots/bot-agent-room.ts
  create mode 100644 src/main/bots/bot-agent-routing-host.ts
  create mode 100644 src/main/bots/bot-agent-routing.test.ts
@@ -60,7 +60,7 @@ index 646412e2bf63598b2a7e517f87a901a42f656dcd..1861aa3994ec4998a4677c9db5906276
  
  export const BOT_SHOW_COMMAND_SPECS: CommandSpec[] = [
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 3428f09fea4feff429eb9d1d9c1f4797051ecd5c..e99c4249dcf3bd9e41938643d9a88e9eb44c7188 100644
+index b65a390ebb7da70da48a1f5d1ea4cffcc54611cf..8503999ef23be3c1e5c3b1ab957f3e69dc9f3202 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -53,7 +53,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -211,11 +211,12 @@ index 9fb091880fb33e6b8148229ddabb60c19067af7b..c4f187c84d443fc8d0923606c5204a93
    }
 diff --git a/src/main/bots/bot-agent-room.ts b/src/main/bots/bot-agent-room.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..df8a0e2e553c9a3d3412c621457c9dcc23740889
+index 0000000000000000000000000000000000000000..1b4a0743dce0c88d4627393bc50b2ffc9ba5c910
 --- /dev/null
 +++ b/src/main/bots/bot-agent-room.ts
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,135 @@
 +// Which of a bot's agents has usage left: every saved account of an agent counts before the next agent does.
++import { isAutomaticSwitchingOn } from '#shared/settings/automatic-account-switching'
 +import { deriveAccountQuotaDemand } from '../../shared/agent-accounts/next-account-in-order'
 +import type { AccountQuotaDemand } from '../../shared/agent-accounts/next-account-in-order'
 +import * as cooldowns from '../../shared/agent-accounts/account-cooldown-codec'
@@ -289,7 +290,7 @@ index 0000000000000000000000000000000000000000..df8a0e2e553c9a3d3412c621457c9dcc
 +          : own
 +    const paused = readPausedAccountIds(settings, agent)
 +    const others =
-+      scope === 'any' && settings.automaticAccountSwitching === true
++      scope === 'any' && isAutomaticSwitchingOn(settings, agent)
 +        ? roster.filter((account) => !switchDestinationBlock(account, paused)).map(({ id }) => id)
 +        : []
 +    const demand = deriveAccountQuotaDemand({ provider: agent, ...(model ? { model } : {}) })
@@ -849,10 +850,10 @@ index eedc24c5f06d832d154fe9f0efc1a6996fc7f2ad..da119d5f2add9a1d402ca4d41d731c1b
      }
    }
 diff --git a/src/main/bots/bot-claude-stand-in.ts b/src/main/bots/bot-claude-stand-in.ts
-index 7edcecb80dd3e3b8cfa2f5c0eab486fc04f86166..2489b6d95950cd4e9d48ff9d89ae61f938955895 100644
+index af08e950f365206e86eb4ba66970e46b79dac5b6..9bbee74da607d9ffbc58be7e58994dd00de33f77 100644
 --- a/src/main/bots/bot-claude-stand-in.ts
 +++ b/src/main/bots/bot-claude-stand-in.ts
-@@ -105,7 +105,7 @@ export class BotClaudeStandIns {
+@@ -106,7 +106,7 @@ export class BotClaudeStandIns {
    }
  
    /** Removed, or signed out since it last signed in. */
@@ -861,7 +862,7 @@ index 7edcecb80dd3e3b8cfa2f5c0eab486fc04f86166..2489b6d95950cd4e9d48ff9d89ae61f9
      if (this.unusable.has(account)) {
        this.recheckLogin(account)
        return true
-@@ -113,7 +113,7 @@ export class BotClaudeStandIns {
+@@ -114,7 +114,7 @@ export class BotClaudeStandIns {
      if (account === CLAUDE_SYSTEM_SIGN_IN) {
        return false
      }
@@ -870,7 +871,7 @@ index 7edcecb80dd3e3b8cfa2f5c0eab486fc04f86166..2489b6d95950cd4e9d48ff9d89ae61f9
      const usage = this.host.usage()
      const reading =
        usage &&
-@@ -198,6 +198,11 @@ export class BotClaudeStandIns {
+@@ -199,6 +199,11 @@ export class BotClaudeStandIns {
        return current
      }
      if ('reason' in next) {
@@ -942,10 +943,10 @@ index 929a6c9884f97153e9b92f5f4efa7c6520e91f49..b9b500b0784e92f2d9cc9d1e53177285
    }
  }
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-index 5ce879fc1d399be36a0a691285dc8453d286f0c3..a1576ea9d074d30a5283840b5fa7b68e32e1739c 100644
+index 3dd3f227e6f9a9a4cecd5dc972dee61785ee8e5a..b351d7f6d2bc733e86518cf20f9206a1c5b99a18 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts
-@@ -286,6 +286,12 @@ export function createAccountSwitchController(
+@@ -312,6 +312,12 @@ export function createAccountSwitchController(
            const canNote = (cut: AutomaticAccountSwitchCut) =>
              cut.cut.turnEndedAt > adapter.after() &&
              isCurrent(cut) &&
@@ -960,10 +961,10 @@ index 5ce879fc1d399be36a0a691285dc8453d286f0c3..a1576ea9d074d30a5283840b5fa7b68e
              result && 'reasons' in result && active()
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-order.test.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-order.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b81db1742d818507d9b3f4cc2ad6f9d0d4eff12b
+index 0000000000000000000000000000000000000000..93506b0b2c972595b140877eace5a8187dd3e149
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-order.test.ts
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,95 @@
 +/* oxlint-disable typescript/consistent-type-assertions -- SAFETY: fixtures supply only the fields the fallback runner reads. */
 +import { expect, it } from 'vitest'
 +import type { HostUsageLimitCut } from './structured-agent-session-usage-limit-chain'
@@ -978,7 +979,13 @@ index 0000000000000000000000000000000000000000..b81db1742d818507d9b3f4cc2ad6f9d0
 +  fence: 7
 +}
 +
-+async function sentAgents(cut: HostUsageLimitCut, hold: false | 'pending' | 'moved', on = true) {
++async function sentAgents(
++  cut: HostUsageLimitCut,
++  hold: false | 'pending' | 'moved' | 'held',
++  on = true,
++  passesAt = [NOW]
++) {
++  let now = NOW
 +  const sent: string[] = []
 +  const record = {
 +    sessionId: 'chat',
@@ -988,7 +995,10 @@ index 0000000000000000000000000000000000000000..b81db1742d818507d9b3f4cc2ad6f9d0
 +  }
 +  const deps = {
 +    sessions: new Map([['chat', {}]]),
-+    accountSwitch: { holdsEnd: () => hold },
++    accountSwitch: {
++      holdsEnd: () => (hold === 'held' ? false : hold),
++      isMoved: () => hold === 'held' || hold === 'moved'
++    },
 +    host: {
 +      logger: { warn: () => {} },
 +      usageLimitAutoContinue: {
@@ -1012,7 +1022,7 @@ index 0000000000000000000000000000000000000000..b81db1742d818507d9b3f4cc2ad6f9d0
 +      return { ok: true }
 +    },
 +    publish: () => {},
-+    now: () => NOW
++    now: () => now
 +  }
 +  const cold = { has: () => true, read: async () => cut, readForSweep: async () => cut }
 +  const runner = new UsageLimitProviderFallbackRunner(
@@ -1021,7 +1031,9 @@ index 0000000000000000000000000000000000000000..b81db1742d818507d9b3f4cc2ad6f9d0
 +    (_id, read) => read,
 +    new Map()
 +  )
-+  await runner.remaining(['chat'])
++  for (now of passesAt) {
++    await runner.remaining(['chat'])
++  }
 +  return sent
 +}
 +
@@ -1029,6 +1041,14 @@ index 0000000000000000000000000000000000000000..b81db1742d818507d9b3f4cc2ad6f9d0
 +  expect(await sentAgents(limited, 'pending')).toEqual([])
 +  expect(await sentAgents(limited, 'moved')).toEqual([])
 +  expect(await sentAgents(limited, false)).toEqual(['codex'])
++})
++
++it('gives a switch that open work holds up half an hour', async () => {
++  const minutes = (n: number) => NOW + n * 60_000
++  expect(await sentAgents(limited, 'held', true, [NOW, minutes(29)])).toEqual([])
++  expect(await sentAgents(limited, 'held', true, [NOW, minutes(29), minutes(30)])).toEqual([
++    'codex'
++  ])
 +})
 +
 +it('moves on when the account it was switched to failed as well', async () => {
@@ -1064,7 +1084,7 @@ index ccae1543b6e68bb886defb3749778df9e4c3559c..11841b364fda32f7e1596927c88ac612
  
  export type UsageLimitProviderFallbackDeps = {
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
-index dc6717699ad581953c0a3ee80ef8194ca1266547..c4b335c8069de71c8c3d5d085eb0b274994b92f6 100644
+index 0d1ca34a704aae9c6656034f5b9c0ed275422641..539ae3adfdb399bbad08b4520b5e104d2c966d43 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback.ts
 @@ -15,6 +15,7 @@ import {
@@ -1075,7 +1095,16 @@ index dc6717699ad581953c0a3ee80ef8194ca1266547..c4b335c8069de71c8c3d5d085eb0b274
  import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
  import { usageLimitContinueMutation } from './structured-agent-session-usage-limit-continue-message'
  import {
-@@ -88,6 +89,7 @@ export async function sendUsageLimitProviderFallback(args: {
+@@ -42,6 +43,8 @@ export type UsageLimitFallbackAttempt = {
+ /** Tries a few times, one minute apart, before the chat is left to wait out its limit as before. */
+ const FALLBACK_MAX_ATTEMPTS = 3
+ const FALLBACK_RETRY_MS = 60_000
++/** An account switch that open work holds up keeps the chat this long, as a worker's reminder does. */
++const HELD_SWITCH_MS = 30 * 60_000
+ 
+ /** 'none': this cut is not one to move on, so the usual continue applies. 'sent' or 'waiting':
+  *  the move is made or in the making, and nothing else should send for this cut. */
+@@ -100,6 +103,7 @@ export async function sendUsageLimitProviderFallback(args: {
      if (!prior) {
        attempts.delete(id)
      }
@@ -1083,28 +1112,31 @@ index dc6717699ad581953c0a3ee80ef8194ca1266547..c4b335c8069de71c8c3d5d085eb0b274
      return 'none'
    }
    if (args.admit?.(id) === false) {
-@@ -183,6 +185,9 @@ function failedAttempt(
+@@ -197,6 +201,9 @@ function failedAttempt(
    return attempt.count >= FALLBACK_MAX_ATTEMPTS ? 'none' : 'waiting'
  }
  
-+const switchesAccounts = (deps: UsageLimitContinueDeps) =>
-+  deps.host.usageLimitAutoContinue?.isAutomaticAccountSwitchingOn?.() === true
++const switchesAccounts = (deps: UsageLimitContinueDeps, provider: string | undefined) =>
++  deps.host.usageLimitAutoContinue?.isAutomaticAccountSwitchingOn?.(provider) === true
 +
  /** A confirmed usage limit of this chat's own agent, which no person's pick or cancel stands against. */
  function isMovableCut(
    deps: UsageLimitContinueDeps,
-@@ -191,7 +196,8 @@ function isMovableCut(
+@@ -205,7 +212,8 @@ function isMovableCut(
  ): boolean {
    const { host } = deps
    return (
 -    cut.signedOut === undefined &&
 +    // A continue that failed on the account it was switched to: that switch ended before this move.
-+    (cut.signedOut === undefined || switchesAccounts(deps)) &&
++    (cut.signedOut === undefined || switchesAccounts(deps, record.provider)) &&
      cut.switchOnly !== true &&
      cut.explicitPick !== true &&
      cut.chain < USAGE_LIMIT_CONTINUE_CHAIN_LIMIT &&
-@@ -216,7 +222,7 @@ export class UsageLimitProviderFallbackRunner {
+@@ -230,9 +238,10 @@ type FallbackSweepArgs = {
+ /** Keeps each chat's fallback attempts for the sweep, which hands it the chats it is about to read. */
+ export class UsageLimitProviderFallbackRunner {
    private readonly attempts = new Map<string, UsageLimitFallbackAttempt>()
++  private readonly held = new Map<string, { identity: string; since: number }>()
  
    constructor(
 -    private readonly deps: UsageLimitContinueDeps,
@@ -1112,7 +1144,30 @@ index dc6717699ad581953c0a3ee80ef8194ca1266547..c4b335c8069de71c8c3d5d085eb0b274
      private readonly cold: UsageLimitColdCuts,
      private readonly activeCut: (
        id: string,
-@@ -273,12 +279,19 @@ export class UsageLimitProviderFallbackRunner {
+@@ -278,6 +287,22 @@ export class UsageLimitProviderFallbackRunner {
+ 
+   clear(): void {
+     this.attempts.clear()
++    this.held.clear()
++  }
++
++  private accountStillTried(id: string, cut: HostUsageLimitCut): boolean {
++    if (!this.deps.accountSwitch?.isMoved(id, cut)) {
++      this.held.delete(id)
++      return false
++    }
++    const identity = attemptIdentity(cut)
++    const now = this.deps.now()
++    let held = this.held.get(id)
++    if (held?.identity !== identity) {
++      held = { identity, since: now }
++      this.held.set(id, held)
++    }
++    return now - held.since < HELD_SWITCH_MS
+   }
+ 
+   private async moveIfLimited(
+@@ -289,12 +314,20 @@ export class UsageLimitProviderFallbackRunner {
        return null
      }
      const raw = await cold.readForSweep(id)
@@ -1124,9 +1179,10 @@ index dc6717699ad581953c0a3ee80ef8194ca1266547..c4b335c8069de71c8c3d5d085eb0b274
 +    if (
 +      !cut ||
 +      !record ||
-+      (raw !== 'unreadable' && raw?.signedOut && !switchesAccounts(deps)) ||
++      (raw !== 'unreadable' && raw?.signedOut && !switchesAccounts(deps, record.provider)) ||
 +      // Every other account of its agent goes first: that switch answers for this limit before a move.
-+      deps.accountSwitch?.holdsEnd(id, cut)
++      deps.accountSwitch?.holdsEnd(id, cut) ||
++      this.accountStillTried(id, cut)
 +    ) {
        attempts.delete(id)
        return null
@@ -1156,7 +1212,7 @@ index fa3aa4f21fefeaec8092573d03d549ef4434dabd..09e5bfc0c68b5220ace020e046c4b98c
        this.botItems.needsYouCounts(Date.now())
      )
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index b0f7fe64b431597fa6bdf1c7bb59155899537074..97dabaa831634886ac4cb4feb1e297ce7f87f9b6 100644
+index 9b8a50109080c9bea95f5c1117d9f0dbf58cf102..e1a34c18fe94eee5b94e181e0725b85c4216c56a 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 @@ -7,8 +7,10 @@ import {
@@ -1192,9 +1248,9 @@ index b0f7fe64b431597fa6bdf1c7bb59155899537074..97dabaa831634886ac4cb4feb1e297ce
 +        ? (ofBot ?? runtime.parts.orchestration.getSharedFallbackAgents())
 +        : [],
      movedByFallback: params.agentFallbackFrom !== undefined,
-     modelPinned: params.model !== undefined,
+     modelPinned: params.model !== undefined && !params.modelFromBotChat,
      reusedTerminal: Boolean(params.terminal),
-@@ -132,6 +139,13 @@ export function createLocalWorkerStartDispatch(
+@@ -133,6 +140,13 @@ export function createLocalWorkerStartDispatch(
          { kind: 'setup', action: 'not_applicable', state: 'not_applicable' }
        ]
      : []
@@ -1208,7 +1264,7 @@ index b0f7fe64b431597fa6bdf1c7bb59155899537074..97dabaa831634886ac4cb4feb1e297ce
    const startOptions = {
      itemWaitEvent,
      worktree: requestedWorktree,
-@@ -142,7 +156,7 @@ export function createLocalWorkerStartDispatch(
+@@ -143,7 +157,7 @@ export function createLocalWorkerStartDispatch(
      baseBranch: params.baseBranch ?? null,
      terminal: params.terminal ?? null,
      agent: agent ?? null,
@@ -1217,7 +1273,7 @@ index b0f7fe64b431597fa6bdf1c7bb59155899537074..97dabaa831634886ac4cb4feb1e297ce
      launch: launchReceipt,
      timeoutMs: params.timeoutMs ?? 60_000,
      setup: createsWorktree ? (params.setup ?? 'run') : 'not_applicable',
-@@ -153,7 +167,7 @@ export function createLocalWorkerStartDispatch(
+@@ -154,7 +168,7 @@ export function createLocalWorkerStartDispatch(
        : 'existing_worktree'
    }
    const started = db.workerStarts.createStartingWorkerDispatch({

@@ -1,4 +1,4 @@
-From 3810be1d269ba66d796ea0660d17c2c6fba32112 Mon Sep 17 00:00:00 2001
+From 19de2df0a49587e809f60b363936c09016428fcf Mon Sep 17 00:00:00 2001
 From: chuck <cblasek@gmail.com>
 Date: Sat, 19 Dec 2026 10:15:01 +0000
 Subject: [PATCH] feat(orcad): host plugins on headless orca serve
@@ -25,33 +25,26 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../server-bundle/orcad-entry-build.mjs       |   4 +-
  .../orcad/host-runtime/orcad-plugin-host.ts   | 232 ++++++++++++++++++
  .../host-runtime/orcad-runtime-attachments.ts |   4 +
- .../events/plugin-worktree-lifecycle-event.ts |  37 +++
  .../plugins/hooks/plugin-hook-dispatch.ts     |   9 +
  .../plugins/plugin-service-store-options.ts   |  34 +++
- .../storage/plugin-secrets-store.test.ts      |  29 ++-
- .../plugins/storage/plugin-secrets-store.ts   |  38 +--
- .../host-api/plugin-host-service-bindings.ts  |   2 +-
+ .../storage/plugin-secrets-store.test.ts      |  18 +-
  .../agent-launch-execution-outcome.ts         |  10 +-
  .../agent-launch/agent-launch-failure-code.ts |  11 +
  .../agent-launch-veto-replay.test.ts          |  53 ++++
  .../runtime/rpc/responses/rpc-response.ts     |   2 +
  .../lazy-plugin-marketplace-services.ts       |  12 +-
- .../plugin-startup/main-process-plugin-rpc.ts |  21 +-
- .../plugin-startup/main-process-plugins.ts    |  10 +-
+ .../plugin-startup/main-process-plugin-rpc.ts |   7 +-
+ .../plugin-startup/main-process-plugins.ts    |  21 +-
  .../plugin-startup-background-tasks.ts        |   2 +-
- .../register-plugin-image-protocol.ts         |  23 +-
- .../team-plugin-policy-reconciliation.ts      |  10 +-
- .../pty-startup/main-process-pty-startup.ts   |  30 +--
  .../orcad-distribution/orcad-artifacts.ts     |   2 +
  .../orcad-standalone-artifacts.ts             |   1 +
- 22 files changed, 507 insertions(+), 69 deletions(-)
+ 16 files changed, 396 insertions(+), 26 deletions(-)
  create mode 100644 src/main/orcad/host-runtime/orcad-plugin-host.ts
- create mode 100644 src/main/plugins/events/plugin-worktree-lifecycle-event.ts
  create mode 100644 src/main/plugins/plugin-service-store-options.ts
  create mode 100644 src/main/runtime/rpc/methods/agent-launch/agent-launch-veto-replay.test.ts
 
 diff --git a/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs b/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
-index fb6fe3ffeb58b0b6e8abceb90b208283c30d7b24..b4c0e146842ec00a87ce154c2a0414fe368948a6 100644
+index 5900f960da75d2b15c4f36715d75ecb4dccb4e0d..a92d17764d7d1cbbc0b75a6f361406f4b40fe96e 100644
 --- a/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
 +++ b/config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs
 @@ -78,7 +78,9 @@ export const ORCAD_CHILD_ENTRY_POINTS = {
@@ -67,7 +60,7 @@ index fb6fe3ffeb58b0b6e8abceb90b208283c30d7b24..b4c0e146842ec00a87ce154c2a0414fe
  /** Each child ships flat beside orcad.js under its source basename; the runtime resolvers look there. */
 diff --git a/src/main/orcad/host-runtime/orcad-plugin-host.ts b/src/main/orcad/host-runtime/orcad-plugin-host.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..adf359466bfb63c757155f8c8503c759183f2149
+index 0000000000000000000000000000000000000000..3ad702e6ef97d6dc35371ce934c8797a048fd93c
 --- /dev/null
 +++ b/src/main/orcad/host-runtime/orcad-plugin-host.ts
 @@ -0,0 +1,232 @@
@@ -96,7 +89,7 @@ index 0000000000000000000000000000000000000000..adf359466bfb63c757155f8c8503c759
 +} from '../../plugins/runtime/plugin-runtime-binding'
 +import { setPluginHookRunner } from '../../plugins/hooks/plugin-hook-dispatch'
 +import { projectPluginAgentStatusChangedPayload } from '../../plugins/events/plugin-agent-status-event'
-+import { emitPluginWorktreeLifecycle } from '../../plugins/events/plugin-worktree-lifecycle-event'
++import { emitPluginWorktreeLifecycle } from '../../startup/plugin-startup/emit-plugin-worktree-lifecycle'
 +import {
 +  currentWorkerEntryLayout,
 +  resolveWorkerThreadEntryPath
@@ -234,7 +227,7 @@ index 0000000000000000000000000000000000000000..adf359466bfb63c757155f8c8503c759
 +    setPluginServiceForRpc(null)
 +    setPluginInstallServicesForRpc(null)
 +  })
-+  bindPluginRpcServices(store, service, ensureMarketplaceServices)
++  bindPluginRpcServices(store, service, ensureMarketplaceServices, {})
 +  const forwardAgentStatus = createPluginAgentStatusForwarder(delegate, service)
 +  cleanups.push(
 +    agentHookServer.subscribeEnrichedStatus((enriched) =>
@@ -318,51 +311,8 @@ index 86bf285d709631bef39a75c585417ac26112310b..ee3542f83a8e82c50c29bae5539dfef7
    return services
  }
  
-diff --git a/src/main/plugins/events/plugin-worktree-lifecycle-event.ts b/src/main/plugins/events/plugin-worktree-lifecycle-event.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..88bebbdb7a1fea7941ec3b36ff8a31632665ec5e
---- /dev/null
-+++ b/src/main/plugins/events/plugin-worktree-lifecycle-event.ts
-@@ -0,0 +1,37 @@
-+import { parseWorkspaceKey } from '../../../shared/workspace/identity/workspace-scope'
-+import { shortPluginBranchName } from '../../../shared/plugins/events/plugin-events'
-+import type { RuntimeWorktreeLifecycleEvent } from '../../runtime/workspaces/lifecycle/worktree-lifecycle-event'
-+import { notifyWorkspaceCreatedPluginHook } from '../hooks/workspace-create-plugin-hook'
-+import { pluginListedWorkspaceId } from '../workers/host-api/plugin-workspace-projection'
-+import type { PluginService } from '../plugin-service'
-+
-+/** `workspace.create.after` and `workspace.created`/`.removed` for the desktop and orcad hosts. */
-+export function emitPluginWorktreeLifecycle(
-+  pluginService: Pick<PluginService, 'emitEvent'> | null | undefined,
-+  event: RuntimeWorktreeLifecycleEvent
-+): void {
-+  const folder = parseWorkspaceKey(event.worktreeId)?.type === 'folder'
-+  if (event.kind === 'created') {
-+    notifyWorkspaceCreatedPluginHook({ ...event, folder })
-+  }
-+  // Public worktree events retain their Git-only scope.
-+  if (folder) {
-+    return
-+  }
-+  const workspaceListId = pluginListedWorkspaceId({
-+    id: event.worktreeId,
-+    identityKey: event.identityKey
-+  })
-+  const identity = {
-+    workspaceId: event.worktreeId,
-+    ...(workspaceListId ? { workspaceListId } : {}),
-+    kind: 'worktree',
-+    path: event.path
-+  }
-+  pluginService?.emitEvent(
-+    event.kind === 'created' ? 'workspace.created' : 'workspace.removed',
-+    event.kind === 'created'
-+      ? { ...identity, branch: shortPluginBranchName(event.branch) }
-+      : identity
-+  )
-+}
 diff --git a/src/main/plugins/hooks/plugin-hook-dispatch.ts b/src/main/plugins/hooks/plugin-hook-dispatch.ts
-index 994b9d5881815debc322def1c41fb6bac2c1be89..9861b558e0209cb552502df9a94199a066e2f608 100644
+index bbeb98f24784232c8e0bc25ce81478d8621c19cc..2e5ffedabb1d45a6e32eed3a2e086edab98c148b 100644
 --- a/src/main/plugins/hooks/plugin-hook-dispatch.ts
 +++ b/src/main/plugins/hooks/plugin-hook-dispatch.ts
 @@ -1,5 +1,6 @@
@@ -371,7 +321,7 @@ index 994b9d5881815debc322def1c41fb6bac2c1be89..9861b558e0209cb552502df9a94199a0
 +  isPluginHookName,
    PLUGIN_HOOK_DENIED_CODE,
    type PluginHookName
- } from '../../../shared/plugins/contributions/plugin-hook-contribution'
+ } from '#shared/plugins/contributions/plugin-hook-contribution'
 @@ -43,6 +44,14 @@ export class PluginHookDeniedError extends Error {
      this.name = 'PluginHookDeniedError'
      this.data = { event, pluginKey, reason }
@@ -428,40 +378,19 @@ index 0000000000000000000000000000000000000000..42deb321f4c3c2affacb902f62802e90
 +  }
 +}
 diff --git a/src/main/plugins/storage/plugin-secrets-store.test.ts b/src/main/plugins/storage/plugin-secrets-store.test.ts
-index 31b53450d79d37adc6656317d8cc0a3c943e7104..5cb5e1e6fd8a0b3fca70a62c373aacda2901a9e3 100644
+index 0d97accc6cdb3a7276d81bbbef0146167416bfe9..287879615b4471cec2f865f8964fc1c87ac49144 100644
 --- a/src/main/plugins/storage/plugin-secrets-store.test.ts
 +++ b/src/main/plugins/storage/plugin-secrets-store.test.ts
-@@ -26,7 +26,12 @@ vi.mock('electron', () => ({
- }))
+@@ -1,7 +1,7 @@
+ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+ import { tmpdir } from 'node:os'
+ import { join } from 'node:path'
+-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  
- import { PLUGIN_STORAGE_TOTAL_MAX_BYTES } from '../../../shared/plugins/workers/plugin-host-api-storage-schemas'
--import { PluginSecretsStore } from './plugin-secrets-store'
-+import { PluginSecretsStore, pluginSecretsProtection } from './plugin-secrets-store'
-+import { ElectronSecretStore } from '../../host/electron-secret-store'
-+import {
-+  _resetSecretStoreForTests,
-+  setSecretStore
-+} from '../../../shared/secure-storage/secret-store'
- import { PluginKvStore } from './plugin-storage-store'
- 
- const roots: string[] = []
-@@ -39,6 +44,7 @@ async function tempRoot(): Promise<string> {
- }
- 
- beforeEach(() => {
-+  setSecretStore(new ElectronSecretStore())
-   storageMocks.available = true
-   storageMocks.backend = 'gnome_libsecret'
-   storageMocks.encryptString.mockImplementation((value) =>
-@@ -54,6 +60,7 @@ beforeEach(() => {
- })
- 
- afterEach(async () => {
-+  _resetSecretStoreForTests()
-   Object.defineProperty(process, 'platform', { value: originalPlatform })
-   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
- })
-@@ -86,6 +93,26 @@ describe('PluginSecretsStore', () => {
+ import { PLUGIN_STORAGE_TOTAL_MAX_BYTES } from '#shared/plugins/workers/plugin-host-api-storage-schemas'
+ import { getSecretStore, setSecretStore } from '#shared/secure-storage/secret-store'
+@@ -53,6 +53,22 @@ describe('PluginSecretsStore', () => {
      })
    })
  
@@ -475,125 +404,17 @@ index 31b53450d79d37adc6656317d8cc0a3c943e7104..5cb5e1e6fd8a0b3fca70a62c373aacda
 +      describeProtectionGap: () => 'sealed with a key stored on this host',
 +      describeSealing: () => ({ kind: 'host-key', warning: 'anyone who can read this host' })
 +    })
-+    const store = new PluginSecretsStore(root, 'acme.demo')
++    const store = new PluginSecretsStore(root, 'acme.demo', UNSCOPED_PLUGIN_HOST_CALL)
 +
-+    expect(pluginSecretsProtection()).toBe('unavailable')
-+    expect(store.set('token', 'secret')).toMatchObject({ ok: false })
++    expect(await store.set('token', 'secret')).toMatchObject({ ok: false })
 +    expect(encryptString).not.toHaveBeenCalled()
-+    await expect(readFile(join(root, 'acme.demo', 'secrets.json.enc'))).rejects.toMatchObject({
-+      code: 'ENOENT'
-+    })
 +  })
 +
-   it('refuses to overwrite an oversized vault instead of treating it as empty', async () => {
+   it('keeps both secrets when separate calls save to the same vault concurrently', async () => {
      const root = await tempRoot()
-     const vaultDir = join(root, 'acme.demo')
-diff --git a/src/main/plugins/storage/plugin-secrets-store.ts b/src/main/plugins/storage/plugin-secrets-store.ts
-index bb4acba890b5cc4bf3efaff109c014d481de168d..cc3d591fee771e05fae98015b697215c23f7f7d3 100644
---- a/src/main/plugins/storage/plugin-secrets-store.ts
-+++ b/src/main/plugins/storage/plugin-secrets-store.ts
-@@ -1,17 +1,17 @@
- import { join } from 'node:path'
- import { isPlainRecord } from '#shared/validation/plain-record'
--import { guardedSafeStorage as safeStorage } from '../../host/safe-storage-availability'
- import {
--  assessSecretProtection,
--  type SecretProtectionAssessment
--} from '../../host/electron-secret-store'
-+  getSecretStore,
-+  hasSecretStore,
-+  type SecretStore
-+} from '../../../shared/secure-storage/secret-store'
- import {
-   PLUGIN_STORAGE_KEY_LIMIT,
-   PLUGIN_STORAGE_TOTAL_MAX_BYTES
- } from '../../../shared/plugins/workers/plugin-host-api-storage-schemas'
- import { pluginDataDir, PluginStoreFile } from './plugin-storage-store'
- 
--// SafeStorage vault writes fail without OS encryption; never fall back to plaintext.
-+// Vault writes fail without OS-keychain sealing; never fall back to plaintext or a host key.
- 
- type PersistedSecretsFile = {
-   version: 1
-@@ -36,9 +36,17 @@ function isNewerSecretsFile(parsed: unknown): boolean {
-   return isPlainRecord(parsed) && typeof parsed.version === 'number' && parsed.version > 1
- }
- 
-+/** The host's sealer (the OS keychain on desktop, orcad's own store when headless), if installed. */
-+function sealer(): SecretStore | null {
-+  return hasSecretStore() ? getSecretStore() : null
-+}
-+
- /** At-rest protection plugin secrets get; backs the `secrets.protection` host method. */
--export function pluginSecretsProtection(): SecretProtectionAssessment {
--  return assessSecretProtection()
-+export function pluginSecretsProtection(): 'os-keyring' | 'unavailable' {
-+  const store = sealer()
-+  return store?.isEncryptionAvailable() && store.describeSealing?.().kind === 'os-keychain'
-+    ? 'os-keyring'
-+    : 'unavailable'
- }
- 
- export class PluginSecretsStore {
-@@ -62,26 +70,28 @@ export class PluginSecretsStore {
-     if (typeof ciphertext !== 'string') {
-       return { ok: true, value: null }
-     }
--    if (!safeStorage.isEncryptionAvailable()) {
-+    const store = sealer()
-+    if (!store?.isEncryptionAvailable()) {
-       return { ok: false, error: 'OS-backed encryption is unavailable' }
-     }
-     try {
--      return { ok: true, value: safeStorage.decryptString(Buffer.from(ciphertext, 'base64')) }
-+      return { ok: true, value: store.decryptString(Buffer.from(ciphertext, 'base64')) }
-     } catch {
-       return { ok: false, error: 'failed to decrypt stored secret' }
-     }
-   }
- 
-   set(key: string, value: string): PluginSecretsResult<true> {
--    if (!safeStorage.isEncryptionAvailable()) {
-+    const store = sealer()
-+    if (!store?.isEncryptionAvailable()) {
-       return { ok: false, error: 'OS-backed encryption is unavailable; secret not stored' }
-     }
--    // Why: Linux basic_text seals with a built-in key, which is plaintext to anyone reading the file.
--    if (pluginSecretsProtection().level === 'obfuscated') {
-+    // Why: Linux basic_text and host keys seal with a key anyone reading this host can use.
-+    if (pluginSecretsProtection() !== 'os-keyring') {
-       return {
-         ok: false,
-         error:
--          'OS keyring is unavailable (Linux basic_text backend); secret not stored. Install and unlock gnome-keyring or kwallet, then restart Orca.'
-+          `OS keyring is unavailable; secret not stored. ${store.describeProtectionGap() ?? ''}`.trim()
-       }
-     }
-     const stored = this.file.read()
-@@ -95,7 +105,7 @@ export class PluginSecretsStore {
-     ) {
-       return { ok: false, error: `secret vault exceeds the ${PLUGIN_STORAGE_KEY_LIMIT}-key limit` }
-     }
--    file.ciphertexts[key] = safeStorage.encryptString(value).toString('base64')
-+    file.ciphertexts[key] = store.encryptString(value).toString('base64')
-     const nextFile = JSON.stringify(file, null, 2)
-     if (Buffer.byteLength(nextFile, 'utf8') > PLUGIN_STORAGE_TOTAL_MAX_BYTES) {
-       return { ok: false, error: `secret vault exceeds ${PLUGIN_STORAGE_TOTAL_MAX_BYTES} bytes` }
-diff --git a/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
-index 3883ec1b6c23c8b773fe968d38639e6b74c38e7f..288209e2392c182632d8c131e8530602b24c20cc 100644
---- a/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
-+++ b/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
-@@ -130,7 +130,7 @@ export function bindPluginHostServices(input: {
-       get: (key, itemKey) => new PluginSecretsStore(pluginsDataDir, key).get(itemKey),
-       set: (key, itemKey, value) => new PluginSecretsStore(pluginsDataDir, key).set(itemKey, value),
-       delete: (key, itemKey) => new PluginSecretsStore(pluginsDataDir, key).delete(itemKey),
--      protection: () => (pluginSecretsProtection().level === 'os' ? 'os-keyring' : 'unavailable')
-+      protection: () => pluginSecretsProtection()
-     },
-     settings: {
-       getAll: (key) => ({
+     const local = getSecretStore()
 diff --git a/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts b/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
-index ac33556708186b92f0657f855c50b4e4ac8bf006..7e59a2df2a1960f5b8134c806cedd87404faaef6 100644
+index 4bb1e4f0191b58c6f282dc6bc9670bae6e829e46..f20a910f8c6ab6876192c8bcfeea47c0e35f997b 100644
 --- a/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
 +++ b/src/main/runtime/rpc/methods/agent-launch/agent-launch-execution-outcome.ts
 @@ -11,6 +11,8 @@ import { markEffectFreeRefusal } from '../../responses/effect-free-refusal'
@@ -739,16 +560,16 @@ index 13442b3b6e22433af0e84268b2fa52f4d815de75..0e12238fb595dca8d91c4a82d726ac8c
    // A workspace selector's choices ride in data; a plain Error('selector_ambiguous') keeps the bare code.
    'selector_ambiguous',
 diff --git a/src/main/startup/plugin-startup/lazy-plugin-marketplace-services.ts b/src/main/startup/plugin-startup/lazy-plugin-marketplace-services.ts
-index ae6f787ff0775172d7a984790e1815c770397958..7582624352a0e90ddbd5a454817043580ff1100f 100644
+index 50ef3560b4acf45f0f9707114efea31bd17b26e3..aaba317bfc3a68d5c01e8c1998fcb7a3655d3ceb 100644
 --- a/src/main/startup/plugin-startup/lazy-plugin-marketplace-services.ts
 +++ b/src/main/startup/plugin-startup/lazy-plugin-marketplace-services.ts
 @@ -11,8 +11,18 @@ export type PluginMarketplaceServicesPair = {
    installer: PluginMarketplaceInstaller
  }
  
-+/** The host's plugin services the loader reads and fills; the desktop core or orcad's own. */
++/** What the loader reads and fills in; orcad has no desktop core. */
 +export type PluginMarketplaceServicesHost = Pick<
-+  DesktopCore,
++  PluginStartupState,
 +  | 'pluginService'
 +  | 'pluginKillListService'
 +  | 'pluginMarketplaceService'
@@ -757,226 +578,113 @@ index ae6f787ff0775172d7a984790e1815c770397958..7582624352a0e90ddbd5a45481704358
 +>
 +
  export function createLazyPluginMarketplaceServicesLoader(deps: {
--  core: DesktopCore
+-  core: PluginStartupState
 +  core: PluginMarketplaceServicesHost
    store: Store
    pluginsDataDir: string
    userDataPath: string
 diff --git a/src/main/startup/plugin-startup/main-process-plugin-rpc.ts b/src/main/startup/plugin-startup/main-process-plugin-rpc.ts
-index 6a85e66b9f4f8d58e22152cb1f0ac842b2e1d1ab..5b07e091c2663decb8d0ecc5a91ab7797e4c92a4 100644
+index 53940147f54f0fbac147081955fcfeb031e095fa..453ff5785a324fe4b977af81b570c3157609ce16 100644
 --- a/src/main/startup/plugin-startup/main-process-plugin-rpc.ts
 +++ b/src/main/startup/plugin-startup/main-process-plugin-rpc.ts
-@@ -10,11 +10,18 @@ import {
-   type PluginCliCatalogsSource
- } from '../../runtime/rpc/methods/plugins/plugin-rpc-slots'
+@@ -13,7 +13,8 @@ import {
  
-+/** Panel and editor frames: only hosts that draw them (the desktop) pass these. */
-+export type PluginRpcFrameServices = {
-+  openDevTools: (pluginKey: string) => Promise<number>
-+  clearStorage: (pluginKey: string) => Promise<void>
-+}
-+
- /** Headless RPC resolves these too; consent shares the desktop hash-keyed write path. */
- export function bindPluginRpcServices(
-   store: Store,
-   pluginService: PluginService,
--  catalogs: PluginCliCatalogsSource
-+  catalogs: PluginCliCatalogsSource,
-+  frames?: PluginRpcFrameServices
- ): void {
-   setPluginServiceForRpc(pluginService, {
-     applyConsent: (request) => applyPluginConsent({ store, pluginService, ...request }),
-@@ -24,21 +31,13 @@ export function bindPluginRpcServices(
-       store.updateSettings({ pluginSystemEnabled }, { notifyListeners: true }),
-     setDevPluginPaths: (devPluginPaths) =>
-       store.updateSettings({ devPluginPaths }, { notifyListeners: true }),
--    openFrameDevTools: async (pluginKey) => {
--      const { openPluginFrameGuestDevTools } =
--        await import('../../plugins/panels/guest-isolation/plugin-frame-guest-diagnostics')
--      return openPluginFrameGuestDevTools(pluginKey)
--    }
-+    ...(frames ? { openFrameDevTools: frames.openDevTools } : {})
-   })
-   setPluginInstallServicesForRpc({
-     pluginService,
-     catalogs,
-     applyConsent: (request) => applyPluginConsent({ store, pluginService, ...request }),
+ export type PluginRpcHost = {
+   openFrameDevTools?: PluginServiceRpcWrites['openFrameDevTools']
+-  loadFrameStorageClear: () => Promise<(pluginKey: string) => Promise<void>>
++  /** Absent on orcad, which draws no frames. */
++  loadFrameStorageClear?: () => Promise<(pluginKey: string) => Promise<void>>
+   flushPluginSettings?: () => Promise<void>
+ }
+ 
+@@ -44,8 +45,8 @@ export function bindPluginRpcServices(
+     applyConsent,
      store,
--    afterUninstall: async (pluginKey) => {
--      const { clearPluginFrameStorage } =
--        await import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions')
--      return clearPluginFrameStorage(pluginKey)
--    }
-+    ...(frames ? { afterUninstall: frames.clearStorage } : {})
+     afterUninstall: async (pluginKey) => {
+-      const clearPluginFrameStorage = await host.loadFrameStorageClear()
+-      return persist(clearPluginFrameStorage(pluginKey))
++      const clearPluginFrameStorage = await host.loadFrameStorageClear?.()
++      return persist(clearPluginFrameStorage?.(pluginKey) ?? Promise.resolve())
+     }
    })
  }
 diff --git a/src/main/startup/plugin-startup/main-process-plugins.ts b/src/main/startup/plugin-startup/main-process-plugins.ts
-index 2636f4d3ae0e584d5e70e3b64c95522850d1d756..6625c12ea6a4bdaa7372efdfc0d5f86adbfaf864 100644
+index cb7082b61b95ac08ae1b9879ad04e06727d3412b..7d6cbffb0c14af54af65eeb5d266aa22aaa818ba 100644
 --- a/src/main/startup/plugin-startup/main-process-plugins.ts
 +++ b/src/main/startup/plugin-startup/main-process-plugins.ts
-@@ -276,7 +276,15 @@ export async function initializeMainProcessPlugins(
-           scanId: initialRefreshScanId,
-           promise: initialRefresh
-         },
--        onPolicyChanged: () => effectiveEnablementSync.sync()
-+        onPolicyChanged: () => effectiveEnablementSync.sync(),
-+        onRequiredPluginFailuresChanged: () => {
-+          const event = { contentPacksChanged: false, requiredPluginFailuresChanged: true }
-+          for (const window of BrowserWindow.getAllWindows()) {
-+            if (!window.isDestroyed()) {
-+              window.webContents.send('plugins:changed', event)
-+            }
-+          }
-+        }
-       }
-     )
-     core.stopTeamPluginPolicy = stopTeamPluginPolicy
+@@ -6,6 +6,7 @@ import { broadcastToAllWindows } from '../../host/full-window-broadcast-port'
+ import type { PluginServiceOptions } from '../../plugins/plugin-service-options'
+ import { performance } from 'node:perf_hooks'
+ import { PluginService } from '../../plugins/plugin-service'
++import { pluginServiceStoreOptions } from '../../plugins/plugin-service-store-options'
+ import {
+   fetchPluginKillList,
+   PluginKillListService
+@@ -14,7 +15,6 @@ import {
+   fetchPluginInstallStats,
+   PluginInstallStatsService
+ } from '../../plugins/catalog/plugin-install-stats-service'
+-import { getCatalogManagingTeams } from '../../plugins/catalog/plugin-marketplace-team-policy'
+ import { createLazyPluginMarketplaceServicesLoader } from './lazy-plugin-marketplace-services'
+ import { LazyPluginAutoUpdater } from './lazy-plugin-auto-updater'
+ import { isPluginAutoUpdateOn } from '../../../shared/plugins/catalog/plugin-update-policy'
+@@ -26,10 +26,6 @@ import {
+   type BindPluginRuntimeInput
+ } from './bind-plugin-runtime-events'
+ import { createLazyPluginImageHandler } from './lazy-plugin-image-handler'
+-import {
+-  normalizePluginConsents,
+-  normalizePluginIdList
+-} from '../../../shared/plugins/approval/plugin-consent-state'
+ import { logStartupMilestone } from '../../diagnostics/startup-diagnostics'
+ import type { PluginStartupState } from './plugin-startup-state'
+ import type { Store } from '../../persistence/loading-store/store'
+@@ -40,15 +36,11 @@ import {
+   createPluginEditorTypographySource,
+   watchPluginEditorTypography
+ } from '../../plugins/appearance/plugin-editor-typography'
+-import { getActiveTeamCapabilities } from '../../orca-profiles/cloud-auth/active-team-capabilities'
+ import {
+   teamPluginPolicySnapshot,
+   watchTeamPluginPolicy
+ } from './team-plugin-policy-reconciliation'
+-import {
+-  findTeamPluginBlock,
+-  getRequiredTeamPlugins
+-} from '../../plugins/installation/plugin-team-install-policy'
++import { findTeamPluginBlock } from '../../plugins/installation/plugin-team-install-policy'
+ import { isPluginSystemEffectivelyEnabled } from './idle-plugin-inventory'
+ import {
+   createOfficialMarketplaceSeedRequester,
+@@ -179,14 +171,7 @@ export async function initializeMainProcessPlugins(
+     core.pluginService = new PluginService({
+       userDataPath: host.userDataPath,
+       hostVersion: host.hostVersion,
+-      // Feature flag: with the setting off or team policy disabled, discovery returns nothing.
+-      isPluginSystemEnabled: () => isPluginSystemEffectivelyEnabled(store.getSettings()),
+-      getDisabledPlugins: () => normalizePluginIdList(store.getSettings().disabledPlugins),
+-      getRequiredPlugins: getRequiredTeamPlugins,
+-      getCatalogManagingTeams: (source) =>
+-        getCatalogManagingTeams(source, getActiveTeamCapabilities()),
+-      getPluginConsents: () => normalizePluginConsents(store.getSettings().pluginConsents),
+-      getDevPluginPaths: () => normalizePluginIdList(store.getSettings().devPluginPaths),
++      ...pluginServiceStoreOptions(store),
+       getKeybindings: () => core.keybindings?.getOverrides() ?? {},
+       getFloatingWorkspaceShortcutsActive: () =>
+         core.keybindings?.committedFloatingWorkspaceShortcutsActive() === true,
 diff --git a/src/main/startup/plugin-startup/plugin-startup-background-tasks.ts b/src/main/startup/plugin-startup/plugin-startup-background-tasks.ts
-index b85f9873505d3372debd6369b12e680ce653ca90..84556b12a536f83ff6c004fdd6680614ae6782ae 100644
+index 84451c2a3096d5a9713d2d2e6088155ad25f21d2..4f912ee755c36c9fca6023965b92a930ca6c16de 100644
 --- a/src/main/startup/plugin-startup/plugin-startup-background-tasks.ts
 +++ b/src/main/startup/plugin-startup/plugin-startup-background-tasks.ts
 @@ -5,7 +5,7 @@ import type { PluginMarketplaceServicesPair } from './lazy-plugin-marketplace-se
  import { isPluginSystemEffectivelyEnabled } from './idle-plugin-inventory'
  
  export function createOfficialMarketplaceSeedRequester(input: {
--  core: DesktopCore
-+  core: Pick<DesktopCore, 'ensurePluginMarketplaceServices'>
+-  core: PluginStartupState
++  core: Pick<PluginStartupState, 'ensurePluginMarketplaceServices'>
    store: Store
    ensureMarketplaceServices: () => Promise<PluginMarketplaceServicesPair>
  }): () => void {
-diff --git a/src/main/startup/plugin-startup/register-plugin-image-protocol.ts b/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
-index 8af2feb1de1fa3d04101d7ad2c34689232d62355..a2d5220adaa36528b7444564c65a92c3e45c7a16 100644
---- a/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
-+++ b/src/main/startup/plugin-startup/register-plugin-image-protocol.ts
-@@ -25,7 +25,7 @@ import { mainWindow } from '../../window/app-window-registry'
- import { mainProcessState as state } from '../main-process-state'
- import { emitPluginWorktreeLifecycle } from '../pty-startup/main-process-pty-startup'
- import { bindDesktopPluginNotices } from './desktop-plugin-notices'
--import { bindPluginRpcServices } from './main-process-plugin-rpc'
-+import { bindPluginRpcServices, type PluginRpcFrameServices } from './main-process-plugin-rpc'
- import {
-   setPluginInstallServicesForRpc,
-   setPluginServiceForRpc,
-@@ -69,6 +69,20 @@ export function registerPluginImageProtocol(
-   }
- }
- 
-+/** Desktop frames, loaded on first use and kept out of orcad's bundle. */
-+const desktopPluginRpcFrameServices: PluginRpcFrameServices = {
-+  openDevTools: async (pluginKey) => {
-+    const { openPluginFrameGuestDevTools } =
-+      await import('../../plugins/panels/guest-isolation/plugin-frame-guest-diagnostics')
-+    return openPluginFrameGuestDevTools(pluginKey)
-+  },
-+  clearStorage: async (pluginKey) => {
-+    const { clearPluginFrameStorage } =
-+      await import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions')
-+    return clearPluginFrameStorage(pluginKey)
-+  }
-+}
-+
- export function bindMainProcessPluginRuntimeAndEvents(input: {
-   pluginService: PluginService
-   runtime: OrcaRuntimeService
-@@ -94,7 +108,12 @@ export function bindMainProcessPluginRuntimeAndEvents(input: {
-     setPluginServiceForRpc(null)
-     setPluginInstallServicesForRpc(null)
-   })
--  bindPluginRpcServices(store, pluginService, ensureMarketplaceServices)
-+  bindPluginRpcServices(
-+    store,
-+    pluginService,
-+    ensureMarketplaceServices,
-+    desktopPluginRpcFrameServices
-+  )
-   registerRollback(() => {
-     setPluginFrameGuestLogSink(null)
-     setPluginHostRendererRequest(null)
-diff --git a/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts b/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
-index 82513ac0fd222e6630efa22bd86215750ac8b218..1acdabb5029602e49c64474bb012d7456f5493c4 100644
---- a/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
-+++ b/src/main/startup/plugin-startup/team-plugin-policy-reconciliation.ts
-@@ -10,7 +10,6 @@ import type {
-   PluginMarketplaceInstallPreview,
-   PluginMarketplacePreviewIdentity
- } from '../../plugins/catalog/plugin-marketplace-installer'
--import { BrowserWindow } from 'electron'
- import { recordRequiredPluginFailures } from '../../plugins/catalog/required-plugin-failures'
- import * as teamPolicy from '../../plugins/installation/plugin-team-install-policy'
- import type { Store } from '../../persistence/loading-store/store'
-@@ -48,6 +47,8 @@ export type WatchTeamPluginPolicyOptions = {
-   /** Shared initial discovery promise so an immediate policy wake reuses it instead of queueing a second pass. */
-   initialRefresh?: { snapshot: string | undefined; scanId: number; promise: Promise<void> }
-   onPolicyChanged?: () => void
-+  /** Desktop repaints its windows; orcad has none, so `orca plugin list` reads the failures. */
-+  onRequiredPluginFailuresChanged?: () => void
- }
- 
- export function watchTeamPluginPolicy(
-@@ -73,12 +74,7 @@ export function watchTeamPluginPolicy(
-   type TeamScope = ReturnType<typeof getActiveTeamProfileScope>
-   const publish = (scope: TeamScope, failures?: readonly string[]): void => {
-     if (recordRequiredPluginFailures(scope, failures)) {
--      const event = { contentPacksChanged: false, requiredPluginFailuresChanged: true }
--      for (const window of BrowserWindow.getAllWindows()) {
--        if (!window.isDestroyed()) {
--          window.webContents.send('plugins:changed', event)
--        }
--      }
-+      options?.onRequiredPluginFailuresChanged?.()
-     }
-   }
- 
-diff --git a/src/main/startup/pty-startup/main-process-pty-startup.ts b/src/main/startup/pty-startup/main-process-pty-startup.ts
-index 6f608403d91e2f79f541062ce97eceb3260ce501..39caabc3fd4f03daa087f494c8a98f515b5983ec 100644
---- a/src/main/startup/pty-startup/main-process-pty-startup.ts
-+++ b/src/main/startup/pty-startup/main-process-pty-startup.ts
-@@ -3,7 +3,6 @@ import { recoverRestoredTerminals } from './reboot-recovery'
- import { initializeAppProviderOwnerScope } from '../../daemon/process-scopes/terminal-scopes-runtime'
- import { recordCodexMigrationPtySpawn } from '../../codex/history/backfill/desktop-codex-session-migration'
- import { app } from 'electron'
--import { parseWorkspaceKey } from '../../../shared/workspace/identity/workspace-scope'
- import {
-   registerDesktopDaemonRetry,
-   reportDaemonError,
-@@ -46,35 +45,10 @@ import { logStartupMilestone } from '../../diagnostics/startup-diagnostics'
- import type { WindowsDesktopStartupServices } from '../../shell-environment/windows-desktop-shell-path-startup'
- import type { RuntimeWorktreeLifecycleEvent } from '../../runtime/workspaces/lifecycle/worktree-lifecycle-event'
- import { mainProcessState as state } from '../main-process-state'
--import { shortPluginBranchName } from '../../../shared/plugins/events/plugin-events'
--import { notifyWorkspaceCreatedPluginHook } from '../../plugins/hooks/workspace-create-plugin-hook'
--import { pluginListedWorkspaceId } from '../../plugins/workers/host-api/plugin-workspace-projection'
-+import { emitPluginWorktreeLifecycle as emitPluginWorktreeLifecycleTo } from '../../plugins/events/plugin-worktree-lifecycle-event'
- 
- export function emitPluginWorktreeLifecycle(event: RuntimeWorktreeLifecycleEvent): void {
--  const folder = parseWorkspaceKey(event.worktreeId)?.type === 'folder'
--  if (event.kind === 'created') {
--    notifyWorkspaceCreatedPluginHook({ ...event, folder })
--  }
--  // Public worktree events retain their Git-only scope.
--  if (folder) {
--    return
--  }
--  const workspaceListId = pluginListedWorkspaceId({
--    id: event.worktreeId,
--    identityKey: event.identityKey
--  })
--  const identity = {
--    workspaceId: event.worktreeId,
--    ...(workspaceListId ? { workspaceListId } : {}),
--    kind: 'worktree',
--    path: event.path
--  }
--  state.core.pluginService?.emitEvent(
--    event.kind === 'created' ? 'workspace.created' : 'workspace.removed',
--    event.kind === 'created'
--      ? { ...identity, branch: shortPluginBranchName(event.branch) }
--      : identity
--  )
-+  emitPluginWorktreeLifecycleTo(state.core.pluginService, event)
- }
- 
- export function handleCodexHomePtySpawned(args: {
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 index c2b9608c5f0b28ac5735f276bd290835d883693b..2b587791f5d2ec8b975ec19a24887f45e0ce28c4 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts

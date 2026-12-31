@@ -1,4 +1,4 @@
-From 7dd9d0d608a7443d090dc8652f32c8fb51cd92fa Mon Sep 17 00:00:00 2001
+From 0d0a225041b3071540f6381cbb988fc7aee0354b Mon Sep 17 00:00:00 2001
 From: rimusz <rimusz@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 11:15:16 +0000
 Subject: [PATCH] feat(orchestration): ordered fallback agents for unattended
@@ -20,24 +20,26 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../runtime-orchestration-part.ts             |   8 +
  .../workers/agent-workers-controls.ts         |   2 +-
  .../awaiting-worker-start-report.ts           |  13 +-
- .../worker-agent-fallback-handoff.ts          | 216 +++++++
- .../turn-stops/worker-turn-stop-host-deps.ts  |  16 +-
+ .../worker-agent-fallback-handoff.ts          | 217 ++++++
+ .../turn-stops/worker-turn-stop-host-deps.ts  |  13 +-
  .../turn-stops/worker-turn-stop-report.ts     |  20 +-
  .../orchestration/runs/reset-methods.ts       |   2 +
- .../start/local-worker-start-dispatch.ts      |  50 ++
+ .../launch/recorded-worker-launch-options.ts  |   6 +-
+ .../start/local-worker-start-dispatch.ts      |  51 ++
  .../worker-start-background-readiness.ts      |   4 +-
- .../start/worker-agent-fallback-move.test.ts  | 592 ++++++++++++++++++
+ .../start/worker-agent-fallback-move.test.ts  | 633 ++++++++++++++++++
  .../start/worker-agent-fallback-move.ts       | 298 +++++++++
+ .../start/worker-retry-launch-defaults.ts     |  20 +-
  .../worker/start/worker-start-input.ts        |   3 +
  .../agents/behavior/fallback-agents-copy.ts   |  16 +-
  .../orchestration-runtime-capabilities.ts     |   8 +
- .../workers/worker-agent-fallback.test.ts     | 145 +++++
- .../workers/worker-agent-fallback.ts          | 167 +++++
+ .../workers/worker-agent-fallback.test.ts     | 152 +++++
+ .../workers/worker-agent-fallback.ts          | 173 +++++
  .../workers/worker-fallback-entry-schema.ts   |  38 ++
  .../orchestration-worker-start-params.ts      |  15 +
  src/shared/settings/fallback-agent-entries.ts |  38 +-
  .../settings/fallback-agent-entry-spec.ts     |   5 +-
- 28 files changed, 1810 insertions(+), 33 deletions(-)
+ 30 files changed, 1886 insertions(+), 36 deletions(-)
  create mode 100644 src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts
  create mode 100644 src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
@@ -231,7 +233,7 @@ index 0af63e6f108af01dc25dd79ae34c843d30d85c6a..3e0f3f58e31fe4f25fafa0d22a053417
  function startsInNewWorkspace(flags: Map<string, string | boolean>): boolean {
    const worktree = getOptionalStringFlag(flags, 'worktree')
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index aea0b2c4548c2b9e780c60cf93a9c430b743f4b0..a926a8ca2d1f18c23ec34fc13c8f6d519d1efbe3 100644
+index 773fff8f6805401d05e699aefeff3b22dbf59677..f26081a2318d4808ab975b7064cb035b5abe3d0c 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -5521,6 +5521,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
@@ -277,7 +279,7 @@ index 799e75fb16e0cc48506ac5d49ce2ee07ffa04a6d..f20832f2bcc0020dd55d3d121d0db3c6
  stopped; check `worker-show` before acting again.
  
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 7f88151d04bd96659c7bcf2f29fba0553676e9b0..3428f09fea4feff429eb9d1d9c1f4797051ecd5c 100644
+index 6a7e511e256d36d38d98433b7eedc7233f915de3..b65a390ebb7da70da48a1f5d1ea4cffcc54611cf 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -10,7 +10,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -327,7 +329,7 @@ index d8cb3f72844b6aebd4caa3022da1d317eb6bf793..57ebc0810db5b1bea6b6f1feb9266029
    federation?: {
      environmentId: string
 diff --git a/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts b/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts
-index bab32a86e40ba7ac5463bba9dd06e6bd79c6aa61..7e72b8681f62ba0facfce2035be68515e4a2b87c 100644
+index 9ce966d83aa4b04f8db1f93efb02187aacfc1a26..3562e051aeb156247f9d8c08e46dc0f0af7c2804 100644
 --- a/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts
 +++ b/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-start.ts
 @@ -211,6 +211,7 @@ export class WorkerStartStore extends OrchestrationStore {
@@ -379,7 +381,7 @@ index 0053ea16fc71cde1f85ed95447a402e2052b9c4a..fc2b2bb47d8b7756b8afc297ea23cab4
    /** Every server paired to this host; none in a runtime that can't dial servers. */
    listOrchestrationWorkerServers(): Promise<
 diff --git a/src/main/runtime/orchestration/runtime-orchestration-part.ts b/src/main/runtime/orchestration/runtime-orchestration-part.ts
-index 84f36fa18a174f9b299701bf131b552352600714..665b5ccee6a9cf8f9339209f4754122ced1899f6 100644
+index 29cb99044c4acfc8803f596c8bc069e05232ce74..23db070b9810c48894f31cde6d6dd6b6b6440472 100644
 --- a/src/main/runtime/orchestration/runtime-orchestration-part.ts
 +++ b/src/main/runtime/orchestration/runtime-orchestration-part.ts
 @@ -6,6 +6,10 @@ import { getAppEnvironment } from '#shared/app-lifecycle/app-environment'
@@ -393,7 +395,7 @@ index 84f36fa18a174f9b299701bf131b552352600714..665b5ccee6a9cf8f9339209f4754122c
  import type { RuntimeOrchestrationEnvelope } from '#shared/remote-runtime/rpc/runtime-rpc-envelope'
  import { resolveLocalProjectRuntimeForWorktreeId } from '../../workspaces/execution-host/local-project-runtime-resolution'
  import { ClaudeAgentTeamsService } from '../terminal/agent-teams/claude-agent-teams-service'
-@@ -145,6 +149,10 @@ export class RuntimeOrchestrationPart implements RuntimeOrchestration {
+@@ -148,6 +152,10 @@ export class RuntimeOrchestrationPart implements RuntimeOrchestration {
      })
    }
  
@@ -463,10 +465,10 @@ index c694fc1d6387a86c68c795ee236452e5f2dd1ec4..89c829c31091e370ca9668b08e2ec14a
  }
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f31cdd0460b1f442ab10bd5485d3e012869830b8
+index 0000000000000000000000000000000000000000..d72e257cc95f53cbd6741294cebb2c3ce0127849
 --- /dev/null
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,217 @@
 +import { z } from 'zod'
 +import { lazyZodSchema } from '../../../../../shared/schema/lazy-zod-schema'
 +import {
@@ -532,8 +534,9 @@ index 0000000000000000000000000000000000000000..f31cdd0460b1f442ab10bd5485d3e012
 +    agent: options.agent,
 +    model: options.model,
 +    fallbackAgents: readWorkerFallbackEntries(recorded?.fallbackAgents, recorded?.fallbackEntries),
-+    // A model a move carried over from its entry is Orca's, so that worker may move on again.
-+    modelPinned: options.model !== undefined && !recorded?.agentFallback,
++    // A model from the bot's chat, or carried over by a move from its entry, is Orca's own pick.
++    modelPinned:
++      options.model !== undefined && !recorded?.agentFallback && !options.modelFromBotChat,
 +    reusedTerminal: Boolean(recorded?.terminal?.trim()),
 +    trigger
 +  })
@@ -684,10 +687,10 @@ index 0000000000000000000000000000000000000000..f31cdd0460b1f442ab10bd5485d3e012
 +  runtimeHandoffs.get(runtime)?.handoffs.releaseOwedMail()
 +}
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
-index 8f2210d43b775bc6b7e7de6b36ed8d368850c3ae..6a5b772a25654cf6c2db8616dd156d0918b7ed28 100644
+index cfa0e8dd47cc9fe4f600638779d36ffd77e225e7..8ca4cd7c1a8e49f2acbf47e69e2986f7e02e2c89 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
-@@ -5,19 +5,27 @@ import {
+@@ -6,11 +6,14 @@ import {
    type UsageLimitStallTimers
  } from './chat-worker-usage-limit-stall'
  import type { WorkerTurnStopReportDeps } from './worker-turn-stop-report'
@@ -705,22 +708,23 @@ index 8f2210d43b775bc6b7e7de6b36ed8d368850c3ae..6a5b772a25654cf6c2db8616dd156d09
  ): Pick<
    WorkerTurnStopReportDeps,
    | 'chatWaitsOnBackground'
-   | 'chatRunsInTurnBackgroundCommand'
+@@ -18,11 +21,13 @@ export function hostWorkerTurnStopDeps(
+   | 'chatSleepingUntil'
    | 'backgroundStopRequestedSince'
    | 'usageLimitStall'
 +  | 'agentFallback'
  > {
--  return { ...backgroundWaitReportDeps(), usageLimitStall: usageLimitStallTimers(deps) }
-+  return {
-+    ...backgroundWaitReportDeps(),
+   return {
+     ...backgroundWaitReportDeps(),
+     chatSleepingUntil: (id) => getStructuredAgentSessionHost()?.reads.sleepingUntil(id),
+-    usageLimitStall: usageLimitStallTimers(deps)
 +    usageLimitStall: usageLimitStallTimers(deps),
 +    agentFallback: (...args) => workerAgentFallbackHandOff(runtime)(...args)
-+  }
+   }
  }
  
- /** This process's stall timers; `deps` is read once, at the first arm. */
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
-index e42a0dd4f25af0d8bf0efbe652cc218bf054c064..b932874d1300380b467bf0cc89aca6d15ac48d0a 100644
+index b4f7ee90e16c6a2154b2ff2092deb8bb6ce7dc2a..2e8d38e0b4a7bcb3d58694618f3ec65c66693829 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
 @@ -66,7 +66,7 @@ export type WorkerTurnStop = {
@@ -732,7 +736,7 @@ index e42a0dd4f25af0d8bf0efbe652cc218bf054c064..b932874d1300380b467bf0cc89aca6d1
    /** For `start-unconfirmed`: where the brief waits, which decides how to check it. */
    startSurface?: 'terminal' | 'chat'
    /** For `start-unconfirmed`: when the brief and its Enter went in, and what the terminal showed since. */
-@@ -147,6 +147,14 @@ export type WorkerTurnStopReportDeps = {
+@@ -149,6 +149,14 @@ export type WorkerTurnStopReportDeps = {
    bindPendingFallback?: (hasPendingFallback: (paneKey: string) => boolean) => void
    /** A chat worker's usage limit Orca promised to continue: its coordinator hears again if it never does. */
    usageLimitStall?: UsageLimitStallTimers
@@ -747,7 +751,7 @@ index e42a0dd4f25af0d8bf0efbe652cc218bf054c064..b932874d1300380b467bf0cc89aca6d1
  }
  
  export function workerTurnStopDispatchId(target: WorkerTurnStopDispatch): string {
-@@ -206,6 +214,16 @@ export function sendWorkerReport(
+@@ -208,6 +216,16 @@ export function sendWorkerReport(
    stored: () => void = () => {}
  ): boolean {
    const dispatchId = workerTurnStopDispatchId(target)
@@ -765,10 +769,10 @@ index e42a0dd4f25af0d8bf0efbe652cc218bf054c064..b932874d1300380b467bf0cc89aca6d1
    const payload = {
      dispatchId,
 diff --git a/src/main/runtime/rpc/methods/orchestration/runs/reset-methods.ts b/src/main/runtime/rpc/methods/orchestration/runs/reset-methods.ts
-index 193cce71a55162455a1417261ea9f9d4456cf15f..2a1f13d55e57f511620fbeeac1b4fa32d58d3659 100644
+index e33d8beb4a69f4161dc529e79287df61490c0b93..28af4ad91cf5f024ec4f54883bc56bd955753b45 100644
 --- a/src/main/runtime/rpc/methods/orchestration/runs/reset-methods.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/runs/reset-methods.ts
-@@ -3,6 +3,7 @@ import { ResetParams } from '../../../../../../shared/rpc-contract/orchestration
+@@ -3,6 +3,7 @@ import { ResetParams } from '#shared/rpc-contract/orchestration/orchestration-pa
  import type { OrcaRuntimeService } from '../../../../orca-runtime'
  import { structuredWorkerIdentities } from '../../../../orchestration/terminal-authority/structured-sessions/structured-worker-identity'
  import { listLiveRemoteRunLinkEnvironments } from '../../../../orchestration/db/remote-owned/remote-run-links'
@@ -784,8 +788,39 @@ index 193cce71a55162455a1417261ea9f9d4456cf15f..2a1f13d55e57f511620fbeeac1b4fa32
          return result
        }
        // Workers' records go with their Dispatches: a kept-open worker chat is then read by its stamp.
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options.ts
+index 20eaff26ce49f0fb60d67c997a0272fe000f5194..d6240c196974f3f6f5444a069cf73fe9b9a6c1f9 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options.ts
+@@ -4,6 +4,7 @@ import { lazyZodSchema } from '../../../../../../../../shared/schema/lazy-zod-sc
+ const RecordedStartOptions = lazyZodSchema(() =>
+   z.looseObject({
+     agent: z.string().nullish(),
++    modelFromBotChat: z.boolean().nullish(),
+     resolvedWorktreeId: z.string().nullish(),
+     launch: z
+       .looseObject({
+@@ -32,6 +33,8 @@ export type RecordedWorkerLaunchOptions = {
+   effort?: string
+   effective?: { model?: string; effort?: string }
+   resolvedWorktreeId?: string
++  /** The bot's chat gave the model; nobody named it for this worker. */
++  modelFromBotChat?: true
+ }
+ 
+ const nonEmptyOption = (value: string | null | undefined): string | undefined =>
+@@ -60,7 +63,8 @@ export function parseRecordedWorkerLaunchOptions(raw: string): RecordedWorkerLau
+       model: nonEmptyOption(effective?.model),
+       effort: nonEmptyOption(effective?.effort)
+     },
+-    resolvedWorktreeId: nonEmptyOption(parsed.data.resolvedWorktreeId)
++    resolvedWorktreeId: nonEmptyOption(parsed.data.resolvedWorktreeId),
++    ...(parsed.data.modelFromBotChat ? { modelFromBotChat: true } : {})
+   }
+ }
+ 
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..a1865fe4dd0195e6e82791c056c90dbe71823fca 100644
+index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..9b8a50109080c9bea95f5c1117d9f0dbf58cf102 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 @@ -1,6 +1,14 @@
@@ -803,7 +838,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..a1865fe4dd0195e6e82791c056c90dbe
  import type { WorkerStartInput } from './worker-start-input'
  import type { startLocalWorker } from './local-worker-start'
  import { startingDispatchCreator } from '../../runs/dispatch-creator'
-@@ -10,6 +18,46 @@ import { prepareRetainedWorkerChat } from '../follow-up/worker-follow-up-placeme
+@@ -10,6 +18,47 @@ import { prepareRetainedWorkerChat } from '../follow-up/worker-follow-up-placeme
  import { assertWorkerFollowUpUnclaimed } from '../../../../../orchestration/db/dispatch-context/worker-follow-up-lineage'
  import type { WorkerEffect } from './placement/worker-placement-topology'
  
@@ -822,7 +857,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..a1865fe4dd0195e6e82791c056c90dbe
 +    requested,
 +    shared: requested === undefined ? runtime.getSharedFallbackAgents() : [],
 +    movedByFallback: params.agentFallbackFrom !== undefined,
-+    modelPinned: params.model !== undefined,
++    modelPinned: params.model !== undefined && !params.modelFromBotChat,
 +    reusedTerminal: Boolean(params.terminal),
 +    onServer: Boolean(params.on)
 +  })
@@ -832,7 +867,8 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..a1865fe4dd0195e6e82791c056c90dbe
 +  )
 +  return {
 +    ...workerFallbackFields(entries),
-+    ...(params.agentFallbackFrom ? { agentFallback: params.agentFallbackFrom } : {})
++    ...(params.agentFallbackFrom ? { agentFallback: params.agentFallbackFrom } : {}),
++    ...(params.modelFromBotChat ? { modelFromBotChat: true } : {})
 +  }
 +}
 +
@@ -850,7 +886,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..a1865fe4dd0195e6e82791c056c90dbe
  export function createLocalWorkerStartDispatch(
    {
      runtime,
-@@ -94,6 +142,7 @@ export function createLocalWorkerStartDispatch(
+@@ -94,6 +143,7 @@ export function createLocalWorkerStartDispatch(
      baseBranch: params.baseBranch ?? null,
      terminal: params.terminal ?? null,
      agent: agent ?? null,
@@ -858,7 +894,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..a1865fe4dd0195e6e82791c056c90dbe
      launch: launchReceipt,
      timeoutMs: params.timeoutMs ?? 60_000,
      setup: createsWorktree ? (params.setup ?? 'run') : 'not_applicable',
-@@ -125,6 +174,7 @@ export function createLocalWorkerStartDispatch(
+@@ -125,6 +175,7 @@ export function createLocalWorkerStartDispatch(
        : undefined,
      taskCreatedByRunGeneration: run.consumer_generation,
      retryOf: params.retryOf,
@@ -867,7 +903,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..a1865fe4dd0195e6e82791c056c90dbe
      runtimeEpoch: runtime.parts.host.getRuntimeId(),
      mutationReceipt: orchestrationMutation,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
-index a94c6fcddc65c0c987f52e03c91c2b4b3480b8c3..9e695558111896b33324bb87774556f68d19d639 100644
+index cb319cf91d8fd9cd063fbfdffdd145b88ff6002a..86aeea186035599640582782501e15b98f48f470 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
 @@ -15,6 +15,7 @@ import {
@@ -890,10 +926,10 @@ index a94c6fcddc65c0c987f52e03c91c2b4b3480b8c3..9e695558111896b33324bb87774556f6
    // person's question or draft holds the reused terminal's running agent, which it then waits on.
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..006d025bb71a3e40824d5a9088efa531da9a66dd
+index 0000000000000000000000000000000000000000..c58a4450e34f5f96db7ffec1cef2b12620df0016
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
-@@ -0,0 +1,592 @@
+@@ -0,0 +1,633 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
 +import {
@@ -909,6 +945,8 @@ index 0000000000000000000000000000000000000000..006d025bb71a3e40824d5a9088efa531
 +import { moveWorkerToFallbackAgent } from './worker-agent-fallback-move'
 +import { stopWorkerAndHelpers } from '../worker-stop'
 +import { createWorkerReleaseFixture, isStartReceipt } from '../release/worker-release.test-fixture'
++import * as botDefaults from './worker-bot-launch-defaults'
++import { withRetryWorkerLaunchDefaults } from './worker-retry-launch-defaults'
 +import * as botReads from '../../../../../../bots/turns/bot-read-for'
 +import type { BotRequestAsker } from '../../../../../../../shared/bots/access/bot-acts-for'
 +
@@ -1219,6 +1257,45 @@ index 0000000000000000000000000000000000000000..006d025bb71a3e40824d5a9088efa531
 +    expect(startOptions(fixture.db, none.dispatchId).fallbackAgents).toBeUndefined()
 +    const pinned = await startWithFallback(fixture, { model: 'gpt-5.5' })
 +    expect(startOptions(fixture.db, pinned.dispatchId).fallbackAgents).toBeUndefined()
++  })
++
++  it("still moves a worker whose model only came from the bot's chat", async () => {
++    const fixture = createWorkerReleaseFixture()
++    db = fixture.db
++    workerHandles(fixture)
++    vi.spyOn(fixture.runtime.parts.orchestration, 'getSharedFallbackAgents').mockReturnValue([
++      { agent: 'claude' }
++    ])
++    Object.assign(fixture.runtime.parts.workers, {
++      startsOrchestrationAgentOnNativeHost: async () => true
++    })
++    vi.spyOn(botDefaults, 'withBotWorkerLaunchDefaults').mockImplementation(
++      (_runtime, _by, params) =>
++        params.model || params.retryOf
++          ? params
++          : {
++              ...params,
++              model: 'gpt-5.5',
++              effort: 'high',
++              modelFromBotChat: true,
++              effortFromBotChat: true
++            }
++    )
++    const { dispatchId } = await startWithFallback(fixture, {})
++    expect(startOptions(fixture.db, dispatchId)).toMatchObject({
++      launch: { requested: { model: 'gpt-5.5' } },
++      fallbackAgents: ['claude']
++    })
++    // A retry keeps where both came from, so another host may drop them together.
++    expect(
++      await withRetryWorkerLaunchDefaults(fixture.runtime, fixture.db, undefined, {
++        retryOf: dispatchId
++      })
++    ).toMatchObject({ model: 'gpt-5.5', modelFromBotChat: true, effortFromBotChat: true })
++    const dispatch = fixture.db.dispatches.getDispatchContextById(dispatchId)!
++    expect(planWorkerAgentFallback(fixture.db, dispatch, limitedStop())).toMatchObject({
++      candidates: [{ agent: 'claude' }]
++    })
 +  })
 +
 +  it('leaves an ordinary error, an empty list and a named model to the usual report', async () => {
@@ -1790,8 +1867,46 @@ index 0000000000000000000000000000000000000000..0e3e4d09aa86922182e833f3a4a43a97
 +function receiptState(receipt: unknown): unknown {
 +  return receipt && typeof receipt === 'object' && 'state' in receipt ? receipt.state : undefined
 +}
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.ts
+index 75dcfca407af47d3e4d33454e27d4ac2506666bf..c14ce4afdd7ab5eda04439465b288daa2da83bd9 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.ts
+@@ -53,7 +53,14 @@ export async function withRetryWorkerLaunchDefaults<
+   db: OrchestrationDb,
+   taskId: string | undefined,
+   params: T
+-): Promise<T & { inheritedLaunchPreferences?: boolean; inheritedWorktree?: boolean }> {
++): Promise<
++  T & {
++    inheritedLaunchPreferences?: boolean
++    inheritedWorktree?: boolean
++    modelFromBotChat?: true
++    effortFromBotChat?: true
++  }
++> {
+   if (!params.retryOf || params.terminal) {
+     return params
+   }
+@@ -118,7 +125,16 @@ export async function withRetryWorkerLaunchDefaults<
+     ...params,
+     ...inherited,
+     ...(agent !== undefined ? { agent } : {}),
+-    ...(inheritPreferences ? { model, effort, inheritedLaunchPreferences: true } : {})
++    ...(inheritPreferences
++      ? {
++          model,
++          effort,
++          inheritedLaunchPreferences: true,
++          // Another host may drop both; an effort left alone would refuse the start.
++          ...(prior.modelFromBotChat ? { modelFromBotChat: true as const } : {}),
++          ...(prior.modelFromBotChat && effort ? { effortFromBotChat: true as const } : {})
++        }
++      : {})
+   }
+ }
+ 
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
-index cbd27f8aaa9dfa917a90851d7c842773c6cb71a7..297668d4e4f68993c82021ed9c084a8ace1c965c 100644
+index 7e24659d18c103a160d33ec1d3ca0199afd37b16..acd66c28cce3014d4229f35d23190bcbb55f1a4c 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
 @@ -14,6 +14,7 @@ import type { CoordinatorChatPermission } from './worker-chat-permission'
@@ -1802,7 +1917,7 @@ index cbd27f8aaa9dfa917a90851d7c842773c6cb71a7..297668d4e4f68993c82021ed9c084a8a
  import type { WorkerStartParams } from '../../../../../../../shared/rpc-contract/orchestration/orchestration-worker-start-params'
  
  export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
-@@ -23,6 +24,8 @@ export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
+@@ -27,6 +28,8 @@ export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
    inheritedWorktree?: boolean
    /** Set internally when `forQuestion` is the caller's only open question, never supplied by callers. */
    questionInferred?: boolean
@@ -1872,10 +1987,10 @@ index 4c688f8cb3f2b0a11623ac6672445e1f3778d587..76d25ee58e549e50a5d4d95cb4502a93
    ORCHESTRATION_FEDERATION_RELEASE_ARCHIVE_RUNTIME_CAPABILITY,
 diff --git a/src/shared/orchestration/workers/worker-agent-fallback.test.ts b/src/shared/orchestration/workers/worker-agent-fallback.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..4fe29e9c859a2becf9d792db90ae66c935e58c53
+index 0000000000000000000000000000000000000000..2ae46699c1c654279dbb8a1e8f13b1e77c8c0137
 --- /dev/null
 +++ b/src/shared/orchestration/workers/worker-agent-fallback.test.ts
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,152 @@
 +import { describe, expect, it } from 'vitest'
 +import {
 +  decideWorkerAgentFallback,
@@ -1935,6 +2050,13 @@ index 0000000000000000000000000000000000000000..4fe29e9c859a2becf9d792db90ae66c9
 +    expect(workerFallbackTrigger({ reason: 'finished' })).toBeNull()
 +    expect(workerFallbackTrigger({ reason: 'start-blocked', blockedStart: {} })).toBeNull()
 +  })
++})
++
++it('waits while another account of the same agent is still being tried', () => {
++  const limit = { reason: 'errored', requestError: { kind: 'usageLimitReached' } }
++  expect(workerFallbackTrigger(limit)).toBe('usage-limit')
++  const held = { kind: 'usageLimitReached', usageLimit: { switchHeld: true as const } }
++  expect(workerFallbackTrigger({ ...limit, requestError: held })).toBeNull()
 +})
 +
 +describe('decideWorkerAgentFallback', () => {
@@ -2023,10 +2145,10 @@ index 0000000000000000000000000000000000000000..4fe29e9c859a2becf9d792db90ae66c9
 +})
 diff --git a/src/shared/orchestration/workers/worker-agent-fallback.ts b/src/shared/orchestration/workers/worker-agent-fallback.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..d28413c8e245d203d8dcd8f66767f362abd30f23
+index 0000000000000000000000000000000000000000..c0038119327b277bc50c48d71f2ca7e3d238787d
 --- /dev/null
 +++ b/src/shared/orchestration/workers/worker-agent-fallback.ts
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,173 @@
 +// An unattended worker's ordered fallback agents: when it may move to the next one.
 +import {
 +  fallbackAgentsOfEntries,
@@ -2129,7 +2251,9 @@ index 0000000000000000000000000000000000000000..d28413c8e245d203d8dcd8f66767f362
 +/** What a stop shows of why the worker cannot go on, in the fields every report already carries. */
 +export type WorkerStopFacts = {
 +  reason: string
-+  requestError?: { kind?: string | undefined } | undefined
++  requestError?:
++    | { kind?: string | undefined; usageLimit?: { switchHeld?: true | undefined } | undefined }
++    | undefined
 +  blockedStart?: { signIn?: true | undefined } | undefined
 +}
 +
@@ -2138,6 +2262,10 @@ index 0000000000000000000000000000000000000000..d28413c8e245d203d8dcd8f66767f362
 +export function workerFallbackTrigger(stop: WorkerStopFacts): WorkerFallbackTrigger | null {
 +  if (stop.reason === 'start-blocked') {
 +    return stop.blockedStart?.signIn === true ? 'sign-in' : null
++  }
++  if (stop.requestError?.usageLimit?.switchHeld) {
++    // Another account of its own agent is still being tried, and goes first.
++    return null
 +  }
 +  const kind = stop.requestError?.kind
 +  return kind === 'usageLimitReached' ? 'usage-limit' : kind === 'notSignedIn' ? 'sign-in' : null

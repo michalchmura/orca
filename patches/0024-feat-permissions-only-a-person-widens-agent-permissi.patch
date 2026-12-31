@@ -1,4 +1,4 @@
-From f06bf55b14da588e4170f97c72acfc7a8ac9f821 Mon Sep 17 00:00:00 2001
+From 417698782bb8e7621c3a995b8627aa9df7902636 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 22:24:56 +0000
 Subject: [PATCH] feat(permissions): only a person widens agent permissions or
@@ -42,7 +42,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/main/runtime/rpc/methods/bots-update.ts   |  13 +
  .../rpc/methods/bots/roster/bots-create.ts    |   5 +
  .../client-agent-launch-settings-method.ts    |  20 ++
- .../rpc/methods/client-state/client-ui.ts     |  21 +-
+ .../rpc/methods/client-state/client-ui.ts     |  16 +-
+ .../client-state/settings-write-access.ts     |   5 +
  .../access/worker-approval-access.ts          |  68 ++++
  .../release/worker-release.test-fixture.ts    |   1 +
  src/main/runtime/rpc/methods/projects/repo.ts |  23 +-
@@ -55,7 +56,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ...orchestration-session-launch-proof.test.ts |  23 ++
  .../automation-owner-precondition.ts          |   2 +
  .../orchestration-compatibility-evidence.ts   |   3 +
- 27 files changed, 1031 insertions(+), 43 deletions(-)
+ 28 files changed, 1031 insertions(+), 43 deletions(-)
  create mode 100644 src/main/runtime/rpc/callers/launch-permission-widening.test.ts
  create mode 100644 src/main/runtime/rpc/callers/launch-permission-widening.ts
  create mode 100644 src/main/runtime/rpc/callers/permission-widening-gate.ts
@@ -64,7 +65,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/main/runtime/rpc/orchestration/callers/orchestration-session-launch-proof.test.ts
 
 diff --git a/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts b/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
-index c3ca17ebc01d88a51ef0ec1c324f17c8a182411c..6ed68ec64e440f6ac262043c39edd4573f71fb17 100644
+index d23480265236cc45debdb254e06497fb0393736c..6d174a7b3a97111e8f02d8a6aa807bff1239ebd5 100644
 --- a/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
 +++ b/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
 @@ -1,5 +1,8 @@
@@ -91,7 +92,7 @@ index c3ca17ebc01d88a51ef0ec1c324f17c8a182411c..6ed68ec64e440f6ac262043c39edd457
    }
  }
  
-@@ -80,17 +86,27 @@ export class OrchestrationRequestEvidence {
+@@ -87,17 +93,27 @@ export class OrchestrationRequestEvidence {
    private readonly orchestration: RuntimeOrchestrationEnvelope
    // A chat's session id means nothing on another server, so reads there go like a shell's.
    private readonly remoteRead: RuntimeOrchestrationEnvelope
@@ -121,7 +122,7 @@ index c3ca17ebc01d88a51ef0ec1c324f17c8a182411c..6ed68ec64e440f6ac262043c39edd457
      this.chatCaller = createChatCallerEvidence(env)
      // Only same-host terminals carry routing identity; host-stamped (WSL) shells belong to another host.
      const terminalHandle = shell.host ? undefined : shell.terminalHandle
-@@ -105,7 +121,12 @@ export class OrchestrationRequestEvidence {
+@@ -112,7 +128,12 @@ export class OrchestrationRequestEvidence {
      request: { remote: boolean; mutation: boolean; requestId: string | undefined }
    ): RuntimeOrchestrationEnvelope {
      if (method.startsWith('orchestration.')) {
@@ -135,7 +136,7 @@ index c3ca17ebc01d88a51ef0ec1c324f17c8a182411c..6ed68ec64e440f6ac262043c39edd457
        return {
          ...base,
          compatibilityInvocationId: request.requestId ?? base.compatibilityInvocationId
-@@ -114,9 +135,11 @@ export class OrchestrationRequestEvidence {
+@@ -121,9 +142,11 @@ export class OrchestrationRequestEvidence {
      // A worker's own terminal or chat names itself, so the terminal it creates closes with it, and
      // so what only the owner may change is never taken for a call from the owner's shell.
      if (NAMES_ANY_CALLER.has(method) && !request.remote) {
@@ -148,8 +149,8 @@ index c3ca17ebc01d88a51ef0ec1c324f17c8a182411c..6ed68ec64e440f6ac262043c39edd457
 +        ? { orchestrationCompatibilityEvidence: evidence }
 +        : {}
      }
-     // An item read names its chat, or its worker's terminal, so it reaches only what that caller may.
-     if (BOT_ITEM_READS.has(method) && !request.remote) {
+     // An item read names its chat, or its worker's terminal, so it reaches only what that caller may;
+     // a saved automation, so it is kept for whom that caller works.
 diff --git a/src/main/bots/workspaces/bot-home-permission-sync.test.ts b/src/main/bots/workspaces/bot-home-permission-sync.test.ts
 index 28ceff3a4e1918895cf8f44cb090517b8d718812..66742bd9d01c92f7b5a7114b471123795779f53c 100644
 --- a/src/main/bots/workspaces/bot-home-permission-sync.test.ts
@@ -173,10 +174,10 @@ index 28ceff3a4e1918895cf8f44cb090517b8d718812..66742bd9d01c92f7b5a7114b47112379
        expect([...records.values()].map((record) => record.permissionMode)).toEqual([
          'full-access',
 diff --git a/src/main/runtime/integrations/automations/runtime-automation-controller.ts b/src/main/runtime/integrations/automations/runtime-automation-controller.ts
-index e21040a7c2eb0f74fd918145ae04c077afd5d5e5..90c3f25d0221ba81dff919a09fbc65224ec6b190 100644
+index 6c6faeee6e236a0fb35c9661ff3c7d776a75ee52..c3b4898d440d903b4531b5a5719dc5b7958b4bb3 100644
 --- a/src/main/runtime/integrations/automations/runtime-automation-controller.ts
 +++ b/src/main/runtime/integrations/automations/runtime-automation-controller.ts
-@@ -273,7 +273,9 @@ export class RuntimeAutomationController {
+@@ -269,7 +269,9 @@ export class RuntimeAutomationController {
      const owner = current.bot ? { botId: current.bot.botId, current } : null
      return await this.webhooks.save(owner, patch.on, async (on) => {
        // Checked with the write, so a pass that read it earlier never overwrites a newer edit.
@@ -188,7 +189,7 @@ index e21040a7c2eb0f74fd918145ae04c077afd5d5e5..90c3f25d0221ba81dff919a09fbc6522
        const automation = store.updateAutomation(id, on ? { ...patch, on } : patch, {
          ...options,
 diff --git a/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts b/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts
-index c39e4b8768202be25f38ab6907b41b521aff3dbe..9b18473d04395ec9cbde3539123cd9dd64c6bf67 100644
+index 9c115d7e91e96d703def0fd0492cdc37c38cb363..2f0dabef6a1f90a86ab4a72ab2059321b824f6f3 100644
 --- a/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts
 +++ b/src/main/runtime/orchestration/addressing/orchestration-caller-identity.ts
 @@ -23,6 +23,8 @@ export type OrchestrationSessionCaller = OrchestrationCallerIdentity &
@@ -201,7 +202,7 @@ index c39e4b8768202be25f38ab6907b41b521aff3dbe..9b18473d04395ec9cbde3539123cd9dd
  
  /** A paired Orca acting as the coordinator of its Run here, as its authenticated frame names it.
 diff --git a/src/main/runtime/orchestration/federation/remote-owned/remote-owned-approval.test.ts b/src/main/runtime/orchestration/federation/remote-owned/remote-owned-approval.test.ts
-index 76e161cb70ca491c3069d3878bc620cad3ceff35..7abfce65bbcfd318cb59a8ee9551178eca71e912 100644
+index 7c9bdd24d6dfa1f76da0e74f7936e80c73d21a4e..1afefe04cac6af301c6e4ad58eb8d8ef152387bb 100644
 --- a/src/main/runtime/orchestration/federation/remote-owned/remote-owned-approval.test.ts
 +++ b/src/main/runtime/orchestration/federation/remote-owned/remote-owned-approval.test.ts
 @@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
@@ -209,7 +210,7 @@ index 76e161cb70ca491c3069d3878bc620cad3ceff35..7abfce65bbcfd318cb59a8ee9551178e
  import { join } from 'node:path'
  import { afterEach, describe, expect, it, vi } from 'vitest'
 +import type * as SessionCallerModule from '../../../rpc/orchestration/callers/orchestration-session-caller'
- import { parsePairingCode } from '../../../../../shared/remote-runtime/pairing/pairing'
+ import { parsePairingCode } from '#shared/remote-runtime/pairing/pairing'
  import {
    pairedRuntimeConnectionFromOffer,
 @@ -50,6 +51,40 @@ const DIALOG_SCREEN = ['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc
@@ -877,7 +878,7 @@ index 0000000000000000000000000000000000000000..3bc574b1cca1c22630d9456a29cdacfe
 +  )
 +}
 diff --git a/src/main/runtime/rpc/methods/agent-launch/agent-launch.ts b/src/main/runtime/rpc/methods/agent-launch/agent-launch.ts
-index f3568a515da7b1c87ebbcb3ce057cea8abd69f34..c3af3af572548e2fca0f9b3dc9aea2ffdac3a555 100644
+index 9208a743754f13c0173789be72a78eef8e5811e1..ec18e1e3c7c70560f354b27841689a993631928a 100644
 --- a/src/main/runtime/rpc/methods/agent-launch/agent-launch.ts
 +++ b/src/main/runtime/rpc/methods/agent-launch/agent-launch.ts
 @@ -14,6 +14,10 @@ import {
@@ -891,7 +892,7 @@ index f3568a515da7b1c87ebbcb3ce057cea8abd69f34..c3af3af572548e2fca0f9b3dc9aea2ff
  import { defineLayoutWriteMethod } from '../../layout-write-method'
  import { pluginAgentLaunchPolicy, type HostLaunchContext } from './agent-launch-host-context'
  import {
-@@ -279,6 +283,18 @@ function runReplaySafeAgentLaunch(
+@@ -281,6 +285,18 @@ function runReplaySafeAgentLaunch(
    return promise
  }
  
@@ -910,7 +911,7 @@ index f3568a515da7b1c87ebbcb3ce057cea8abd69f34..c3af3af572548e2fca0f9b3dc9aea2ff
  export const AGENT_LAUNCH_METHODS = [
    defineLayoutWriteMethod({
      name: 'agent.launchReplay',
-@@ -295,6 +311,7 @@ export const AGENT_LAUNCH_METHODS = [
+@@ -297,6 +313,7 @@ export const AGENT_LAUNCH_METHODS = [
          throw new Error('agent_launch_replay_unsupported')
        }
        assertAgentLaunchTargetAuthorized(params.target, context)
@@ -918,7 +919,7 @@ index f3568a515da7b1c87ebbcb3ce057cea8abd69f34..c3af3af572548e2fca0f9b3dc9aea2ff
        try {
          return await runReplaySafeAgentLaunch(params, context)
        } catch (error) {
-@@ -312,8 +329,10 @@ export const AGENT_LAUNCH_METHODS = [
+@@ -314,8 +331,10 @@ export const AGENT_LAUNCH_METHODS = [
        teammate: { class: 'scoped', hostWindow: 'none', homeTabs: 'ownWorkspace' }
      },
      params: AgentLaunch,
@@ -932,10 +933,10 @@ index f3568a515da7b1c87ebbcb3ce057cea8abd69f34..c3af3af572548e2fca0f9b3dc9aea2ff
  ]
  
 diff --git a/src/main/runtime/rpc/methods/automations/automation-group-seat-caller.test.ts b/src/main/runtime/rpc/methods/automations/automation-group-seat-caller.test.ts
-index da3a8b9a46177e5c180406cbbd6678c082f4ba5e..bc175616a531e7c4b41c9f9f5cde0e0e9148de08 100644
+index 8e774b114a6b5193885cb4effdc9ead924a78947..d0affd80d844e16d5c18a1a281cc5bffbe2057df 100644
 --- a/src/main/runtime/rpc/methods/automations/automation-group-seat-caller.test.ts
 +++ b/src/main/runtime/rpc/methods/automations/automation-group-seat-caller.test.ts
-@@ -127,7 +127,7 @@ describe('group room seat automation caller authorization', () => {
+@@ -134,7 +134,7 @@ describe('group room seat automation caller authorization', () => {
      } as unknown as StructuredAgentSessionHost
      setStructuredAgentSessionHost(host)
      const orchestration = { getOrchestrationDb: () => db, getExistingOrchestrationDb: () => db }
@@ -944,7 +945,7 @@ index da3a8b9a46177e5c180406cbbd6678c082f4ba5e..bc175616a531e7c4b41c9f9f5cde0e0e
      const lookAround = { botOfLook: () => null, botOfTidyUp: () => null }
      const bots = {
        lookAround,
-@@ -540,6 +540,60 @@ describe('group room seat automation caller authorization', () => {
+@@ -547,6 +547,60 @@ describe('group room seat automation caller authorization', () => {
      })
    })
  
@@ -1006,7 +1007,7 @@ index da3a8b9a46177e5c180406cbbd6678c082f4ba5e..bc175616a531e7c4b41c9f9f5cde0e0e
      const saved = new Map<string, Automation>([
        ['home-1', savedAutomation('home-1', HOME_B_TARGET)],
 diff --git a/src/main/runtime/rpc/methods/automations/automations.ts b/src/main/runtime/rpc/methods/automations/automations.ts
-index 2f8417a22635459f4b9edaf445f1634a197251db..bf9d23fee5e86581317fcf07a37d0ba9cf42d226 100644
+index be111f6cd787313e62bbbad6c90a14e6105f2508..981974a46262047bbf419d4cf51bc4164f7c2b67 100644
 --- a/src/main/runtime/rpc/methods/automations/automations.ts
 +++ b/src/main/runtime/rpc/methods/automations/automations.ts
 @@ -1,4 +1,5 @@
@@ -1015,7 +1016,7 @@ index 2f8417a22635459f4b9edaf445f1634a197251db..bf9d23fee5e86581317fcf07a37d0ba9
  import type { AutomationListResult } from '#shared/automations/ownership/automation-list-scope'
  import type { AutomationOwnerPrecondition } from '../../../../../shared/automations/ownership/automation-owner-precondition'
  import { remoteRpcContentBudget } from '../../../../../shared/remote-runtime/rpc/remote-rpc-content-budget'
-@@ -22,6 +23,7 @@ import type { AddedReplyField } from '#shared/rpc-contract/added-reply-field'
+@@ -25,6 +26,7 @@ import type { AddedReplyField } from '#shared/rpc-contract/added-reply-field'
  import type { RpcResultByMethod } from '#shared/rpc-contract/rpc-result-by-method'
  import { recordAutomationSavedCard } from '../../../automation-saved-card'
  import { deleteAutomationRecordingCancelledWait } from '../../../../bots/automations/bot-wait-cancel'
@@ -1023,15 +1024,15 @@ index 2f8417a22635459f4b9edaf445f1634a197251db..bf9d23fee5e86581317fcf07a37d0ba9
  import { LOOK_AROUND_REFUSAL } from '../../../../bots/bot-look-around-policy'
  import { automationForClient, rulesFromClient } from '../../automation-rules-for-client'
  import {
-@@ -147,6 +149,7 @@ export const AUTOMATION_METHODS = [
+@@ -158,6 +160,7 @@ export const AUTOMATION_METHODS = [
        context
      ): Promise<RpcResultByMethod['automation.create']> => {
        refuseFromLookAround(callerSessionId, context)
 +      requirePersonToWidenAutomation(context, params)
        const caller = chatOfCaller(callerSessionId, context)
-       const inChat =
-         params.bot &&
-@@ -188,6 +191,9 @@ export const AUTOMATION_METHODS = [
+       if (!params.bot && params.precheck) {
+         await refuseCheckFromAnother(context, caller)
+@@ -203,6 +206,9 @@ export const AUTOMATION_METHODS = [
        const expectedOwner = mutationOwner(params.id, params.expectedOwner, context)
        const current = context.runtime.parts.commands.automations.show(params.id, expectedOwner)
        assertBotGroupRoomAutomationCaller(current.bot, caller, context)
@@ -1041,7 +1042,7 @@ index 2f8417a22635459f4b9edaf445f1634a197251db..bf9d23fee5e86581317fcf07a37d0ba9
        const automation = await context.runtime.parts.commands.automations.update(
          params.id,
          {
-@@ -204,7 +210,8 @@ export const AUTOMATION_METHODS = [
+@@ -220,7 +226,8 @@ export const AUTOMATION_METHODS = [
            expectedOwner,
            destination: params.destination,
            expectedWorkspaceMode: params.expectedWorkspaceMode,
@@ -1052,7 +1053,7 @@ index 2f8417a22635459f4b9edaf445f1634a197251db..bf9d23fee5e86581317fcf07a37d0ba9
        )
        recordAutomationSavedCard(caller, 'updated', automation)
 diff --git a/src/main/runtime/rpc/methods/bots-update.ts b/src/main/runtime/rpc/methods/bots-update.ts
-index c11bb73b443208b1201f21eb5113151ef1afb1a5..4a1d79d46c80bbb08fe331125b1088890d0093e8 100644
+index 35d61af09f5db43cad321059d45d610aaff4bb04..af98ed1764bd2315bc5ab2be9875922d9573de65 100644
 --- a/src/main/runtime/rpc/methods/bots-update.ts
 +++ b/src/main/runtime/rpc/methods/bots-update.ts
 @@ -4,6 +4,7 @@ import { ownersRequestOnly } from './bots/access/owner-turn'
@@ -1063,7 +1064,7 @@ index c11bb73b443208b1201f21eb5113151ef1afb1a5..4a1d79d46c80bbb08fe331125b108889
  import { prepareBotAgentSetupUpdate } from '../../../bots/settings/bot-agent-setup-validation'
  import { createBotUpdateSwitchTracker } from '../../../telemetry/bot-outcomes'
  import { isAgentRpcCaller } from '../callers/rpc-caller-identity'
-@@ -82,6 +83,18 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+@@ -83,6 +84,18 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
    ) {
      const refusal = 'Only your owner changes your Who can ask or permissions, in Orca.'
      ownerOnly(context, refusal)
@@ -1132,23 +1133,19 @@ index 0000000000000000000000000000000000000000..a2e1bbf97cb38bd40b7a10ea6155d2ea
 +  }
 +})
 diff --git a/src/main/runtime/rpc/methods/client-state/client-ui.ts b/src/main/runtime/rpc/methods/client-state/client-ui.ts
-index 8c942af801e63c920df15231e0b1a7acb1925957..de19df51a9515201a64d4f077dc6b775dea3600d 100644
+index b1479391f795fa32c78942d6dd11fdfb329f2a67..3a96275b039e398822e9cb0c5f5b7980e287a330 100644
 --- a/src/main/runtime/rpc/methods/client-state/client-ui.ts
 +++ b/src/main/runtime/rpc/methods/client-state/client-ui.ts
-@@ -39,7 +39,11 @@ import { UiSetWorkspaceNotificationMuted } from '../../../../../shared/rpc-contr
+@@ -38,7 +38,7 @@ import { UiSetWorkspaceNotificationMuted } from '../../../../../shared/rpc-contr
  // Keep schema/PersistedUIState parity assertions in the typecheck graph so drift fails before reaching paired clients.
  
  import { TerminalQuickCommandsUpdate } from '../../../../../shared/rpc-contract/terminal/terminal-quick-command-params'
 -import { AgentLaunchSettingsMutation } from '../../../../../shared/rpc-contract/agent-launch/agent-launch-settings-params'
-+import {
-+  requirePersonToWiden,
-+  settingsUpdateMayWiden
-+} from '../../callers/permission-widening-gate'
 +import { AGENT_LAUNCH_SETTINGS_METHOD } from './client-agent-launch-settings-method'
  import {
    assertTerminalQuickCommandMutationReadableForClient,
    projectTerminalQuickCommandsForClient
-@@ -133,19 +137,7 @@ export const CLIENT_UI_METHODS = [
+@@ -126,19 +126,7 @@ export const CLIENT_UI_METHODS = [
        settings: runtime.parts.commands.clientSettings.getAgentLaunch()
      })
    }),
@@ -1169,20 +1166,35 @@ index 8c942af801e63c920df15231e0b1a7acb1925957..de19df51a9515201a64d4f077dc6b775
    defineMethod({
      name: 'settings.get',
      permission: 'workspace',
-@@ -196,6 +188,7 @@ export const CLIENT_UI_METHODS = [
-       if (params.botCodeWork !== undefined || params.botQuestions !== undefined) {
-         await ownersRequestOnly(context, BOT_WORK_DEFAULTS_REFUSAL)
-       }
-+      requirePersonToWiden(context, settingsUpdateMayWiden(params, runtime))
-       if (params.botsEnabled !== undefined) {
-         assertTeamAllowsBots()
-       }
+diff --git a/src/main/runtime/rpc/methods/client-state/settings-write-access.ts b/src/main/runtime/rpc/methods/client-state/settings-write-access.ts
+index df7790cfabbb00d41127e7ad1c4d6147c933e46f..a4a4246627a4db1d086aff11ccea23ad1282d8a1 100644
+--- a/src/main/runtime/rpc/methods/client-state/settings-write-access.ts
++++ b/src/main/runtime/rpc/methods/client-state/settings-write-access.ts
+@@ -5,6 +5,10 @@ import { isPersonCaller } from '../orchestration/access/worker-approval-access'
+ import { assertTeamAllowsBots } from '../../../../bots/access/bot-team-policy'
+ import type { RuntimeClientSettingsUpdate } from '../../../client/settings/runtime-client-settings-shape'
+ import { PAIRED_DESKTOP_ONLY_HOST_SETTING_KEYS } from '../../../../../shared/settings/host-owned-settings'
++import {
++  requirePersonToWiden,
++  settingsUpdateMayWiden
++} from '../../callers/permission-widening-gate'
+ import { isAgentRpcCaller } from '../../callers/rpc-caller-identity'
+ 
+ export const isPairedDesktopPerson = (ctx: RpcContext): boolean =>
+@@ -49,6 +53,7 @@ export async function assertSettingsWriteAllowed(
+   if (params.botCodeWork !== undefined || params.botQuestions !== undefined) {
+     await ownersRequestOnly(context, BOT_WORK_DEFAULTS_REFUSAL)
+   }
++  requirePersonToWiden(context, settingsUpdateMayWiden(params, context.runtime))
+   if (params.botsEnabled !== undefined) {
+     assertTeamAllowsBots()
+   }
 diff --git a/src/main/runtime/rpc/methods/orchestration/access/worker-approval-access.ts b/src/main/runtime/rpc/methods/orchestration/access/worker-approval-access.ts
-index db906536264f25b67eaf1157d813b9e89415cce2..eefa60f94f7fedfb3df8e155d4fe03d02abd4f38 100644
+index 5930055d54ffeab00e88fd741f6030ae1e18eca6..47e5e4a33c58b162eb8b9295e3085f5fec9a0a73 100644
 --- a/src/main/runtime/rpc/methods/orchestration/access/worker-approval-access.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/access/worker-approval-access.ts
 @@ -5,6 +5,12 @@ import { isAgentRpcCaller } from '../../../callers/rpc-caller-identity'
- import { ORCHESTRATION_PERSON_APPROVALS_CLIENT_CAPABILITY } from '../../../../../../shared/orchestration/orchestration-runtime-capabilities'
+ import { ORCHESTRATION_PERSON_APPROVALS_CLIENT_CAPABILITY } from '#shared/orchestration/orchestration-runtime-capabilities'
  import type { OrchestrationAccessRuleInput } from './orchestration-method-access'
  import type { RpcContext } from '../../../core'
 +import { activeCreatorDispatch } from '../../../../orchestration/workers/reports/dispatch-report-mailbox'
@@ -1440,11 +1452,11 @@ index 1314b5e9fe77c6f86d0deeaff7dca6007271ea6e..1aec83df5cc3c63f9aebd3de8feba4c3
        callerFor(ctx).callerKey,
        params.envelope,
 diff --git a/src/main/runtime/rpc/methods/terminal/agent-session.ts b/src/main/runtime/rpc/methods/terminal/agent-session.ts
-index 83e7e169b4dad206b3cb670655a8c97b7570bcdd..09f268726794c9719bd3cdb6c9c67fa5c7d3d8fb 100644
+index 73174f46c22454843fa9aded3b38422cd4ecf794..f508453c3ccb0a485270be38e981bc7226596742 100644
 --- a/src/main/runtime/rpc/methods/terminal/agent-session.ts
 +++ b/src/main/runtime/rpc/methods/terminal/agent-session.ts
 @@ -7,6 +7,7 @@ import {
- } from '../../../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
+ } from '#shared/agent-session/lifecycle/operations/agent-session-host-authority'
  import { colorDeviceOf } from '../../../terminal/view/terminal-view-attribute-store'
  import type { RpcContext } from '../../core'
 +import { requirePersonToWidenLaunch } from '../../callers/launch-permission-widening'
@@ -1488,7 +1500,7 @@ index 83e7e169b4dad206b3cb670655a8c97b7570bcdd..09f268726794c9719bd3cdb6c9c67fa5
          withExecutionHostAgentPresentation(params, context.clientKind),
          await callerContext(context, params.worktree)
 diff --git a/src/main/runtime/rpc/methods/workspaces/folder-workspace.ts b/src/main/runtime/rpc/methods/workspaces/folder-workspace.ts
-index 8cf5e571199f4c614c940703474be1377c1cfb7a..eef4e2689826e7b93327d5a745488e09ba9a8b50 100644
+index 163464d68d67f89148d9aef819a42f514ddd22a8..848b77ce395d1a6429d8034ef9935b1494c4d7b6 100644
 --- a/src/main/runtime/rpc/methods/workspaces/folder-workspace.ts
 +++ b/src/main/runtime/rpc/methods/workspaces/folder-workspace.ts
 @@ -10,6 +10,7 @@ import { isPersonCaller } from '../orchestration/access/worker-approval-access'
@@ -1508,7 +1520,7 @@ index 8cf5e571199f4c614c940703474be1377c1cfb7a..eef4e2689826e7b93327d5a745488e09
        return rememberClientWrite('folderWorkspace.create', clientWriteId, context, () =>
          context.runtime.createFolderWorkspace({
 diff --git a/src/main/runtime/rpc/methods/workspaces/worktree.ts b/src/main/runtime/rpc/methods/workspaces/worktree.ts
-index ef9b284aeee674094c454499b19d8ec842389772..db1ea5279382d538d2caa7b62aef5cd08fd857ff 100644
+index e8551a0e3ad7a688aa9a0cd8eab9ca44b7117ad3..d48b581cea4e6773184e2fe81c7449c9061808a5 100644
 --- a/src/main/runtime/rpc/methods/workspaces/worktree.ts
 +++ b/src/main/runtime/rpc/methods/workspaces/worktree.ts
 @@ -20,6 +20,7 @@ import {
@@ -1610,10 +1622,10 @@ index 0000000000000000000000000000000000000000..cc5902f71da7a0057eb2ddb1c81a6344
 +  expect(provesSessionLaunch(owned(''), '')).toBe(false)
 +})
 diff --git a/src/shared/automations/ownership/automation-owner-precondition.ts b/src/shared/automations/ownership/automation-owner-precondition.ts
-index 30f88d6a5763e64ea88f01b880826d6c4c3601bc..e12c6bd26ac189471260677865535f0bb729fbff 100644
+index 1050280a724a05652c8cccb0989be036546ff55e..d36504fafaf7004be19748480e5b8244daffd398 100644
 --- a/src/shared/automations/ownership/automation-owner-precondition.ts
 +++ b/src/shared/automations/ownership/automation-owner-precondition.ts
-@@ -39,6 +39,8 @@ export type AutomationUpdatePreconditions = {
+@@ -42,6 +42,8 @@ export type AutomationUpdatePreconditions = {
    expectedWorkspaceMode?: 'new_per_run'
    /** Writes only if its rules and bot target are still these; the runtime controller checks it. */
    unchangedSince?: Pick<Automation, 'on' | 'bot'>

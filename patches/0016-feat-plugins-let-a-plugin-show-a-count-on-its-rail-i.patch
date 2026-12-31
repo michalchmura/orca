@@ -1,4 +1,4 @@
-From 78a824c08095b34f6193bffb826d263c752aa1de Mon Sep 17 00:00:00 2001
+From dc85f56c9f06e657449ea7b227833ba8917c909b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:52:01 +0000
 Subject: [PATCH] feat(plugins): let a plugin show a count on its rail icon and
@@ -22,10 +22,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  resources/plugins/types/orca-host.d.ts        |   8 +-
  src/cli/skills/bundled-skill-guides.ts        |   6 +-
  .../references/host-api.md                    |   6 +-
+ src/main/dock/plugin-dock-badge.ts            |  11 ++
  src/main/dock/unread-badge.ts                 |  18 +-
- src/main/ipc/plugins/lazy-plugins-ipc.ts      |   2 +
- src/main/ipc/plugins/plugin-badge-ipc.test.ts | 173 ++++++++++++++++++
- src/main/ipc/plugins/plugin-badge-ipc.ts      |  47 +++++
+ src/main/ipc/plugins/lazy-plugins-ipc.ts      |   1 +
+ src/main/ipc/plugins/plugin-badge-ipc.test.ts | 174 ++++++++++++++++++
+ src/main/ipc/plugins/plugin-badge-ipc.ts      |  38 ++++
  src/main/ipc/plugins/plugins.ts               |   2 +
  .../plugins/badge/desktop-plugin-displays.ts  |   8 +
  src/main/plugins/badge/plugin-badge-state.ts  |  49 +++++
@@ -34,6 +35,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugin-host-badge-method-bindings.ts      |  21 +++
  .../host-api/plugin-host-method-bindings.ts   |   6 +
  .../host-api/plugin-host-service-bindings.ts  |   7 +-
+ src/main/startup/backend-native-ipc.ts        |   1 +
+ .../plugin-startup/desktop-plugin-startup.ts  |   6 +-
  .../plugin-startup/main-process-plugins.ts    |   4 +-
  src/preload/api/plugins/plugin-host-api.ts    |   4 +
  src/preload/api/plugins/plugins-bridge.ts     |  13 ++
@@ -44,12 +47,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../app-rail/app-rail-count-label.ts          |   8 +
  .../plugins/rail-pages/PluginRailPages.tsx    |  62 ++++---
  .../plugins/badge/plugin-badge-counts.ts      |  31 ++++
+ .../backend/backend-plugin-ipc-channels.ts    |   4 +-
  .../contributions/plugin-badge-counts.ts      |   9 +
  .../plugins/workers/plugin-host-api-1-13.ts   |   2 +
  .../plugins/workers/plugin-host-api-badge.ts  |  24 +++
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../workers/plugin-host-api-worker-actions.ts |   2 +
- 31 files changed, 557 insertions(+), 40 deletions(-)
+ 35 files changed, 568 insertions(+), 42 deletions(-)
+ create mode 100644 src/main/dock/plugin-dock-badge.ts
  create mode 100644 src/main/ipc/plugins/plugin-badge-ipc.test.ts
  create mode 100644 src/main/ipc/plugins/plugin-badge-ipc.ts
  create mode 100644 src/main/plugins/badge/desktop-plugin-displays.ts
@@ -63,7 +68,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/shared/plugins/workers/plugin-host-api-badge.ts
 
 diff --git a/docs/reference/plugin-host-api.md b/docs/reference/plugin-host-api.md
-index 4cfbfafaf10e8b2c5deffe1f907bf2bca44297d5..2765db383e8a46f6b40336e9b15fc80627448692 100644
+index 8676ec7beb8d12acd18b2b6cb35572ee67012328..360b14e6901e9bd0e3c2cc9d02057cafef97687d 100644
 --- a/docs/reference/plugin-host-api.md
 +++ b/docs/reference/plugin-host-api.md
 @@ -2,7 +2,7 @@
@@ -101,8 +106,8 @@ index 4cfbfafaf10e8b2c5deffe1f907bf2bca44297d5..2765db383e8a46f6b40336e9b15fc806
 @@ -465,3 +474,4 @@ The first Orca release with each minor, which is what `engines.orca` must reach
  | 1.10 | 1.4.260 |
  | 1.11 | 1.4.328 |
- | 1.12 | 1.4.328 |
-+| 1.13 | 1.4.328 |
+ | 1.12 | 1.4.329 |
++| 1.13 | 1.4.329 |
 diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
 index 7e4504fca473611c87f02f5fdfa230cd8371afda..3b2da6afa2e184385ace77182f637b43859187c2 100644
 --- a/resources/plugins/types/orca-host.d.ts
@@ -128,7 +133,7 @@ index 7e4504fca473611c87f02f5fdfa230cd8371afda..3b2da6afa2e184385ace77182f637b43
      "appearance.read": {
        params: Record<string, never> | undefined
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 84ef32d73331fa1b28f3244a067f8141089a3552..7ccd1c5a921f02a454a243f056168ece98a15377 100644
+index 590dba24e745524a64fd67494e492f4d045b2dd4..3b00b5fb1e1d5e03fdc09a9c1d26b4a304400bfb 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -3938,11 +3938,11 @@ const ORCA_PLUGIN_AUTHORING_HOST_API_REFERENCE_MARKDOWN = [
@@ -181,6 +186,23 @@ index 4ba3a92de6ba40ceba21610111bdc0a75f87bf42..a763d844b17c92507c4b31035077e4b1
  - `appearance.read` (capability `appearance:write`; worker; since 1.4): Reads the current desktop appearance revision for a conditional update.
    `(params?: {}) => { revision: string }`
  - `appearance.apply` (capability `appearance:write`; worker; since 1.4): Publishes owned app/editor and terminal colors and selects them in the desktop. Returns publication, not renderer acknowledgement.
+diff --git a/src/main/dock/plugin-dock-badge.ts b/src/main/dock/plugin-dock-badge.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..38f47282d8c712b6c40afca1bfce2b3de0aeaa61
+--- /dev/null
++++ b/src/main/dock/plugin-dock-badge.ts
+@@ -0,0 +1,11 @@
++import type { PluginService } from '../plugins/plugin-service'
++import { setPluginDockBadgeCount } from './unread-badge'
++
++/** Adds the workers' counts to the Dock's; its handlers also run where there is no Electron. */
++export function bindPluginDockBadge({ options: { badge } }: Pick<PluginService, 'options'>): void {
++  if (!badge) {
++    return
++  }
++  setPluginDockBadgeCount(badge.total())
++  badge.onChanged(() => setPluginDockBadgeCount(badge.total()))
++}
 diff --git a/src/main/dock/unread-badge.ts b/src/main/dock/unread-badge.ts
 index 6d43a7c776ad46dfdd760372c0920c9a86760bfa..c34444a4d2f3b1aa39d012186d154c96d7c5684a 100644
 --- a/src/main/dock/unread-badge.ts
@@ -233,18 +255,10 @@ index 6d43a7c776ad46dfdd760372c0920c9a86760bfa..c34444a4d2f3b1aa39d012186d154c96
    linuxLauncherBadge = null
  }
 diff --git a/src/main/ipc/plugins/lazy-plugins-ipc.ts b/src/main/ipc/plugins/lazy-plugins-ipc.ts
-index a743ed1e33b3a3b7c9dd33a98bf8640dc44145d7..77f91dac24d44672480230c4b83a4d8f7d2c48f8 100644
+index 02327aa8a39c42baf4b32e1f8e41f2a7d3bc355a..7877b6a1eb142699c66ca998bcebc6344d5d2aa6 100644
 --- a/src/main/ipc/plugins/lazy-plugins-ipc.ts
 +++ b/src/main/ipc/plugins/lazy-plugins-ipc.ts
-@@ -29,6 +29,7 @@ const CORE_PLUGIN_IPC_CHANNELS = [
-   'plugins:openPanelPush',
-   'plugins:closePanelPush',
-   'plugins:statusBarState',
-+  'plugins:badgeCounts',
-   'plugins:editorSaveHook',
-   'plugins:getSettings',
-   'plugins:setSetting',
-@@ -64,6 +65,7 @@ function fastPathResultWhenPluginRuntimeUnloaded(
+@@ -33,6 +33,7 @@ function fastPathResultWhenPluginRuntimeUnloaded(
      case 'plugins:loadSyntax':
        return { hit: true, value: null }
      case 'plugins:statusBarState':
@@ -254,10 +268,10 @@ index a743ed1e33b3a3b7c9dd33a98bf8640dc44145d7..77f91dac24d44672480230c4b83a4d8f
      case 'plugins:getAutoUpdateState':
 diff --git a/src/main/ipc/plugins/plugin-badge-ipc.test.ts b/src/main/ipc/plugins/plugin-badge-ipc.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b8d169aaf4086acfcee4c2a4885a6ab9f5ec139
+index 0000000000000000000000000000000000000000..99d43b00bda2cf9d95458cc7d8e49aa90c0c7ea9
 --- /dev/null
 +++ b/src/main/ipc/plugins/plugin-badge-ipc.test.ts
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,174 @@
 +import { mkdtemp, rm } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -272,11 +286,7 @@ index 0000000000000000000000000000000000000000..5b8d169aaf4086acfcee4c2a4885a6ab
 +const electron = vi.hoisted(() => ({ dock: '', sent: vi.fn() }))
 +
 +vi.mock('electron', () => ({
-+  app: { dock: { setBadge: (label: string) => (electron.dock = label) } },
-+  BrowserWindow: {
-+    getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: electron.sent } }]
-+  },
-+  ipcMain: { handle: () => undefined }
++  app: { dock: { setBadge: (label: string) => (electron.dock = label) } }
 +}))
 +
 +import {
@@ -284,6 +294,8 @@ index 0000000000000000000000000000000000000000..5b8d169aaf4086acfcee4c2a4885a6ab
 +  setPluginDockBadgeCount,
 +  setUnreadDockBadgeCount
 +} from '../../dock/unread-badge'
++import { bindPluginDockBadge } from '../../dock/plugin-dock-badge'
++import { setAllWindowBroadcaster } from '../../host/full-window-broadcast-port'
 +import { registerPluginBadgeHandlers } from './plugin-badge-ipc'
 +
 +type Worker = { setBadge: (count: unknown) => Promise<PluginHostCallOutcome>; crash: () => void }
@@ -335,7 +347,9 @@ index 0000000000000000000000000000000000000000..5b8d169aaf4086acfcee4c2a4885a6ab
 +  })
 +  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: badge.set uses no runtime service.
 +  service.setRuntimeDelegate({} as PluginRuntimeDelegate)
-+  registerPluginBadgeHandlers(service)
++  setAllWindowBroadcaster(electron.sent)
++  registerPluginBadgeHandlers(service, { handle: () => undefined })
++  bindPluginDockBadge(service)
 +  await service.initialize()
 +  for (const { pluginKey } of plugins) {
 +    await service.eventDelivery.ensureWorker(service.findValidPlugin(pluginKey)!)
@@ -353,6 +367,7 @@ index 0000000000000000000000000000000000000000..5b8d169aaf4086acfcee4c2a4885a6ab
 +})
 +
 +afterEach(async () => {
++  setAllWindowBroadcaster(null)
 +  await service.dispose()
 +  await rm(userDataPath, { recursive: true, force: true })
 +  Object.defineProperty(process, 'platform', { value: platform })
@@ -433,21 +448,20 @@ index 0000000000000000000000000000000000000000..5b8d169aaf4086acfcee4c2a4885a6ab
 +})
 diff --git a/src/main/ipc/plugins/plugin-badge-ipc.ts b/src/main/ipc/plugins/plugin-badge-ipc.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9cc3543c69c65778029b512f81b5815ab19075bd
+index 0000000000000000000000000000000000000000..548ac580e5aa496f1f93a2da9dbe5ec4e07e2a33
 --- /dev/null
 +++ b/src/main/ipc/plugins/plugin-badge-ipc.ts
-@@ -0,0 +1,47 @@
-+import { BrowserWindow, ipcMain } from 'electron'
-+import { setPluginDockBadgeCount } from '../../dock/unread-badge'
+@@ -0,0 +1,38 @@
++import { broadcastToAllWindows } from '../../host/full-window-broadcast-port'
 +import type { PluginService } from '../../plugins/plugin-service'
 +import { pluginStatusBarRevision } from '../../plugins/status-bar/plugin-status-bar-state'
 +import { PLUGIN_BADGES_CHANGED_CHANNEL } from '../../../shared/plugins/contributions/plugin-badge-counts'
-+import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
++import type { IpcHandleRegistrar } from '../lazy-ipc-group'
 +
-+/** Shows the workers' counts in every window and on the Dock, and drops those of stopped plugins. */
++/** Shows the workers' counts in every window, and drops those of stopped plugins. */
 +export function registerPluginBadgeHandlers(
 +  pluginService: PluginService,
-+  ipc: IpcHandleRegistrar = ipcMain
++  ipc: IpcHandleRegistrar
 +): void {
 +  const { badge } = pluginService.options
 +  ipc.handle('plugins:badgeCounts', () => badge?.snapshot() ?? {})
@@ -474,21 +488,13 @@ index 0000000000000000000000000000000000000000..9cc3543c69c65778029b512f81b5815a
 +    })
 +    restarting = nowRestarting
 +  })
-+  setPluginDockBadgeCount(badge.total())
-+  badge.onChanged((counts) => {
-+    setPluginDockBadgeCount(badge.total())
-+    for (const window of BrowserWindow.getAllWindows()) {
-+      if (!window.isDestroyed()) {
-+        window.webContents.send(PLUGIN_BADGES_CHANGED_CHANNEL, counts)
-+      }
-+    }
-+  })
++  badge.onChanged((counts) => broadcastToAllWindows(PLUGIN_BADGES_CHANGED_CHANNEL, counts))
 +}
 diff --git a/src/main/ipc/plugins/plugins.ts b/src/main/ipc/plugins/plugins.ts
-index af271039726b1b07ef0af7db9979afc46188271b..9faa5273f01252b82aa635d67998dd60c7c02098 100644
+index 5b692bac04a385e8e2733c30908b0ba061341fe6..4c5396f7bad5cae47d7a3ab8a92306dda7de71c1 100644
 --- a/src/main/ipc/plugins/plugins.ts
 +++ b/src/main/ipc/plugins/plugins.ts
-@@ -10,6 +10,7 @@ import type { PluginService } from '../../plugins/plugin-service'
+@@ -9,6 +9,7 @@ import type { PluginService } from '../../plugins/plugin-service'
  import { pairedFrameRoute } from '../../plugins/panels/paired-frames/plugin-paired-frame-registry'
  import { rendererPanelOwner } from './plugin-panel-owner-key'
  import { registerPluginPanelPushHandlers } from './plugin-panel-push-ipc'
@@ -496,14 +502,14 @@ index af271039726b1b07ef0af7db9979afc46188271b..9faa5273f01252b82aa635d67998dd60
  import { registerPluginStatusBarHandlers } from './plugin-status-bar-ipc'
  import { isQualifiedPluginKey } from '../../../shared/plugins/frames/plugin-tab-key'
  import { pluginConsentRequestSchema } from '../../../shared/plugins/approval/plugin-consent-request'
-@@ -173,6 +174,7 @@ export function registerPluginHandlers(
-   )
+@@ -171,6 +172,7 @@ export function registerPluginHandlers(
+   })
    registerPluginPanelPushHandlers(pluginService, ipc)
    registerPluginStatusBarHandlers(pluginService, ipc)
 +  registerPluginBadgeHandlers(pluginService, ipc)
  
-   registerLazyIpcHandleGroup(
-     PLUGIN_EDITOR_SAVE_HOOK_IPC_CHANNELS,
+   registerLazyIpcGroup(ipc, PLUGIN_EDITOR_SAVE_HOOK_IPC_CHANNELS, async (hookIpc) => {
+     const { registerPluginEditorSaveHookHandler } = await import('./plugin-editor-save-hook-ipc')
 diff --git a/src/main/plugins/badge/desktop-plugin-displays.ts b/src/main/plugins/badge/desktop-plugin-displays.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..a8a9b866510c6eddb16261e42e0b1933f0a7eb63
@@ -574,12 +580,12 @@ index 0000000000000000000000000000000000000000..1212af92844db71a9017b234005ec724
 +  }
 +}
 diff --git a/src/main/plugins/plugin-service-options.ts b/src/main/plugins/plugin-service-options.ts
-index c07850d2c47e9fc7abe0ebc5f021e3c5bfa83bc1..b6c16a4617ee77271deba12dcffe368f6594ada2 100644
+index f41295b44cf7faf8b41545b42d2dd6b646092791..bb1300a814b3dc18a61bfa3ecb5d141df4509e75 100644
 --- a/src/main/plugins/plugin-service-options.ts
 +++ b/src/main/plugins/plugin-service-options.ts
 @@ -5,6 +5,7 @@ import type {
    PluginKillListEntry
- } from '../../shared/plugins/catalog/plugin-kill-list'
+ } from '#shared/plugins/catalog/plugin-kill-list'
  import type { PluginDesktopFrameServices } from './workers/host-api/plugin-host-method-bindings'
 +import type { PluginBadgeState } from './badge/plugin-badge-state'
  import type { PluginStatusBarState } from './status-bar/plugin-status-bar-state'
@@ -595,7 +601,7 @@ index c07850d2c47e9fc7abe0ebc5f021e3c5bfa83bc1..b6c16a4617ee77271deba12dcffe368f
    /** What `editor.readTypography` answers; absent where no profile settings are loaded. */
    editorTypography?: PluginEditorTypographySource
 diff --git a/src/main/plugins/runtime/plugin-service-host-call.ts b/src/main/plugins/runtime/plugin-service-host-call.ts
-index 4dcc19ce118cc8ff768a624a8273e64e00ea9a77..297711c7eb7ab3c7f6116d998f0702b874ebd3e7 100644
+index 88f16bee2d8d23e4bf065bf59c82e34f76deff7a..8a8f809a47dedb4a622d666e05b282c30e86a902 100644
 --- a/src/main/plugins/runtime/plugin-service-host-call.ts
 +++ b/src/main/plugins/runtime/plugin-service-host-call.ts
 @@ -117,7 +117,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
@@ -607,7 +613,7 @@ index 4dcc19ce118cc8ff768a624a8273e64e00ea9a77..297711c7eb7ab3c7f6116d998f0702b8
    audit: PluginAuditLog
    log?: (pluginKey: string) => (line: string) => void
  }): PluginHostCallPolicy {
-@@ -136,6 +136,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
+@@ -144,6 +144,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
              wslHosts: getPluginWslHosts(),
              declaredSettings: plugin?.manifest.contributes.settings,
              statusBar: input.sinks.statusBar,
@@ -643,7 +649,7 @@ index 0000000000000000000000000000000000000000..a8fbbc7efb4974123046a02dd9e1056f
 +  )
 +} satisfies Record<string, BoundPluginHostMethod>
 diff --git a/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
-index 292918b9ed9fd0d1fb0be04255b55ee54744146b..c435c18b575ae6dd0d298ca0a3d6d73b06f6fff8 100644
+index 6fec9516f14f1522cc17c7088af478917ac394b9..174159930acfa3ea686876b737be7b6ed8f2a058 100644
 --- a/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
 +++ b/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
 @@ -25,6 +25,10 @@ import {
@@ -657,7 +663,7 @@ index 292918b9ed9fd0d1fb0be04255b55ee54744146b..c435c18b575ae6dd0d298ca0a3d6d73b
  import { PLUGIN_WORKSPACE_ACTION_HANDLERS } from './plugin-host-workspace-method-bindings'
  import { PLUGIN_TERMINAL_ACTION_HANDLERS } from './plugin-host-terminal-method-bindings'
  import { PLUGIN_WORKSPACE_CREATE_HANDLERS } from './plugin-host-workspace-create-bindings'
-@@ -117,6 +121,7 @@ export type PluginHostServices = {
+@@ -125,6 +129,7 @@ export type PluginHostServices = {
    panels?: PluginPanelBridgeServices | null
    /** Absent where no Orca window draws a status bar. */
    statusBar?: PluginStatusBarServices | null
@@ -665,7 +671,7 @@ index 292918b9ed9fd0d1fb0be04255b55ee54744146b..c435c18b575ae6dd0d298ca0a3d6d73b
    /** The runtime methods the `orca` CLI calls, for workspace actions; absent without a runtime. */
    runtimeRpc?: PluginRuntimeRpc | null
    /** Orca's window, for actions only it can take; absent in headless serve. */
-@@ -276,6 +281,7 @@ const HANDLERS: Record<PluginHostMethodName, BoundPluginHostMethod> = {
+@@ -285,6 +290,7 @@ const HANDLERS: Record<PluginHostMethodName, BoundPluginHostMethod> = {
    }),
    ...PLUGIN_PANEL_BRIDGE_HANDLERS,
    ...PLUGIN_STATUS_BAR_HANDLERS,
@@ -674,7 +680,7 @@ index 292918b9ed9fd0d1fb0be04255b55ee54744146b..c435c18b575ae6dd0d298ca0a3d6d73b
    ...PLUGIN_PROJECT_VISIBILITY_HANDLERS,
    ...PLUGIN_TERMINAL_ACTION_HANDLERS,
 diff --git a/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
-index 288209e2392c182632d8c131e8530602b24c20cc..1e7b133f1150504c728a029e2b6656d5126c9630 100644
+index cf7159deef13697896ef4e359e33b4e511af13ec..a659fcbec3e629368068ac9e92914ad0a73bbb3a 100644
 --- a/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
 +++ b/src/main/plugins/workers/host-api/plugin-host-service-bindings.ts
 @@ -1,6 +1,7 @@
@@ -712,12 +718,44 @@ index 288209e2392c182632d8c131e8530602b24c20cc..1e7b133f1150504c728a029e2b6656d5
      runtimeRpc: delegate.callRuntime ?? null,
      renderer: input.renderer ?? null,
      wslHosts: input.wslHosts ?? null,
+diff --git a/src/main/startup/backend-native-ipc.ts b/src/main/startup/backend-native-ipc.ts
+index 063d710dc23556e84d176fbac1a569e45aee6da6..8c149c0dfc714c95efff81048b7a3dece2a36f76 100644
+--- a/src/main/startup/backend-native-ipc.ts
++++ b/src/main/startup/backend-native-ipc.ts
+@@ -265,6 +265,7 @@ export function registerBackendNativeIpc(options: RegisterBackendNativeIpcOption
+           requiredPluginFailuresChanged: true
+         })
+         broadcastToAllWindows('plugins:statusBarChanged', {})
++        broadcastToAllWindows('plugins:badgesChanged', {})
+       }
+       hadConnection = true
+     }
+diff --git a/src/main/startup/plugin-startup/desktop-plugin-startup.ts b/src/main/startup/plugin-startup/desktop-plugin-startup.ts
+index a1acdcd24b23d951ddf84636aab058bb4a7bb228..a2cc004a2db15ed59ca355faf37e435d7be1ed12 100644
+--- a/src/main/startup/plugin-startup/desktop-plugin-startup.ts
++++ b/src/main/startup/plugin-startup/desktop-plugin-startup.ts
+@@ -1,4 +1,5 @@
+ import { app, nativeTheme, net } from 'electron'
++import { bindPluginDockBadge } from '../../dock/plugin-dock-badge'
+ import { pluginHostVersion } from '#shared/plugins/installation/plugin-host-version'
+ import { bundledPluginRootForApp } from '../../plugins/bootstrap/plugin-bundled-bootstrap'
+ import {
+@@ -59,5 +60,8 @@ export const pluginStartupHost: PluginStartupHost = {
+       mainProcessState.isServeMode ? null : createDesktopPluginWslHosts(app.getPath('userData'))
+     )
+   },
+-  bindHostNotices: bindDesktopPluginNotices
++  bindHostNotices: (plugins, store) => {
++    bindDesktopPluginNotices(plugins, store)
++    bindPluginDockBadge(plugins)
++  }
+ }
 diff --git a/src/main/startup/plugin-startup/main-process-plugins.ts b/src/main/startup/plugin-startup/main-process-plugins.ts
-index 6625c12ea6a4bdaa7372efdfc0d5f86adbfaf864..0e6c52960a2172d7808859e9884c69b013ad7054 100644
+index 7d6cbffb0c14af54af65eeb5d266aa22aaa818ba..842534c578e536d2ea0a7bd60c6fab9159f94fd2 100644
 --- a/src/main/startup/plugin-startup/main-process-plugins.ts
 +++ b/src/main/startup/plugin-startup/main-process-plugins.ts
-@@ -27,7 +27,7 @@ import { logStartupMilestone } from '../../diagnostics/startup-diagnostics'
- import type { DesktopCore } from '../../core-desktop/desktop-core'
+@@ -30,7 +30,7 @@ import { logStartupMilestone } from '../../diagnostics/startup-diagnostics'
+ import type { PluginStartupState } from './plugin-startup-state'
  import type { Store } from '../../persistence/loading-store/store'
  import { isWorkspaceBoardAvailable } from '../../../shared/settings/workspace-board-availability'
 -import { PluginStatusBarState } from '../../plugins/status-bar/plugin-status-bar-state'
@@ -725,17 +763,17 @@ index 6625c12ea6a4bdaa7372efdfc0d5f86adbfaf864..0e6c52960a2172d7808859e9884c69b0
  import { createDesktopPluginAppearance } from '../../plugins/appearance/desktop-plugin-appearance'
  import {
    createPluginEditorTypographySource,
-@@ -159,7 +159,7 @@ export async function initializeMainProcessPlugins(
+@@ -179,7 +179,7 @@ export async function initializeMainProcessPlugins(
        getPluginKillListEntry: getPluginBlock,
-       hostEntryPath: resolvePluginHostEntryPath(app.getAppPath(), app.isPackaged),
-       getDesktopFrameServices: getPluginDesktopFrameServices,
+       hostEntryPath: resolvePluginHostEntryPath(host.appPath, host.isPackaged),
+       getDesktopFrameServices: host.getDesktopFrameServices,
 -      statusBar: new PluginStatusBarState(),
 +      ...createDesktopPluginDisplays(),
        appearance,
        editorTypography: createPluginEditorTypographySource(store),
        bundledPluginRoot
 diff --git a/src/preload/api/plugins/plugin-host-api.ts b/src/preload/api/plugins/plugin-host-api.ts
-index 429f2b9f1c102793ae0bd60ad0cb6c410e45cbf8..9ddd2c96874b37ec53b8ce3155c9074aa93c9622 100644
+index 2ab9a7ff0a351ca4ab65ab0b673ac8912732267d..8c2d4b08f2e73831b2f44d85b5c9e261d4a7eb81 100644
 --- a/src/preload/api/plugins/plugin-host-api.ts
 +++ b/src/preload/api/plugins/plugin-host-api.ts
 @@ -44,6 +44,7 @@ import type { PluginCatalogRelease } from '../../../shared/plugins/catalog/plugi
@@ -746,7 +784,7 @@ index 429f2b9f1c102793ae0bd60ad0cb6c410e45cbf8..9ddd2c96874b37ec53b8ce3155c9074a
  import type { PluginStatusBarOverrides } from '../../../shared/plugins/contributions/plugin-status-bar-state'
  import type { PluginDeclaredSettingsSnapshot } from '../../../shared/plugins/contributions/plugin-settings-values'
  import type { PluginJsonValue } from '../../../shared/plugins/workers/plugin-host-api-storage-schemas'
-@@ -284,6 +285,9 @@ export type PluginsApi = {
+@@ -285,6 +286,9 @@ export type PluginsApi = {
    onAutoUpdateChanged: (callback: (event: PluginAutoUpdateEvent) => void) => () => void
    /** What workers set with `statusBar.update`. Desktop only; older hosts reject. */
    statusBarState?: () => Promise<PluginStatusBarOverrides>
@@ -757,10 +795,10 @@ index 429f2b9f1c102793ae0bd60ad0cb6c410e45cbf8..9ddd2c96874b37ec53b8ce3155c9074a
    editorSaveHook?: (event: {
      workspaceId: string | null
 diff --git a/src/preload/api/plugins/plugins-bridge.ts b/src/preload/api/plugins/plugins-bridge.ts
-index ec3be7d56106d737ede56d74baab442fb8338a11..43c22f877305f7e224bfc15c51686e12f7d4cd05 100644
+index 95bd7a158c314589602229d6007b7247983dd49c..b4784dfd2e7d0319ac00524c68755adea55268d8 100644
 --- a/src/preload/api/plugins/plugins-bridge.ts
 +++ b/src/preload/api/plugins/plugins-bridge.ts
-@@ -8,6 +8,10 @@ import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plu
+@@ -9,6 +9,10 @@ import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plu
  import type { PluginHostCallOutcome } from '../../../shared/plugins/frames/plugin-protocol'
  import type { PluginConsentRequest } from '../../../shared/plugins/approval/plugin-consent-request'
  import type { PluginChangeEvent } from '../../../shared/plugins/events/plugin-change-event'
@@ -771,7 +809,7 @@ index ec3be7d56106d737ede56d74baab442fb8338a11..43c22f877305f7e224bfc15c51686e12
  import {
    PLUGIN_STATUS_BAR_CHANGED_CHANNEL,
    type PluginStatusBarOverrides
-@@ -135,6 +139,15 @@ export const pluginsApi = {
+@@ -137,6 +141,15 @@ export const pluginsApi = {
      }
    },
    statusBarState: () => ipcRenderer.invoke('plugins:statusBarState'),
@@ -1088,6 +1126,28 @@ index 0000000000000000000000000000000000000000..3f58a03d8d3661af3b153a39ca8bb89f
 +  useEffect(watchPluginBadges, [])
 +  return usePluginBadgeStore((state) => state.counts)
 +}
+diff --git a/src/shared/backend/backend-plugin-ipc-channels.ts b/src/shared/backend/backend-plugin-ipc-channels.ts
+index 2e2bf90f38599af696274401185d4f1588ec7197..0a11bc263cbe21d99d71d2a2fca9fa2f16e70796 100644
+--- a/src/shared/backend/backend-plugin-ipc-channels.ts
++++ b/src/shared/backend/backend-plugin-ipc-channels.ts
+@@ -16,6 +16,7 @@ export const CORE_PLUGIN_IPC_CHANNELS = [
+   'plugins:openPanelPush',
+   'plugins:closePanelPush',
+   'plugins:statusBarState',
++  'plugins:badgeCounts',
+   'plugins:editorSaveHook',
+   'plugins:getSettings',
+   'plugins:setSetting',
+@@ -62,7 +63,8 @@ export const BACKEND_PLUGIN_HOST_SEND_CHANNELS = [
+   'plugins:installCountsChanged',
+   'plugins:autoUpdateChanged',
+   'plugins:panelPush',
+-  'plugins:statusBarChanged'
++  'plugins:statusBarChanged',
++  'plugins:badgesChanged'
+ ] as const
+ 
+ export const BACKEND_PLUGIN_WRITES = [
 diff --git a/src/shared/plugins/contributions/plugin-badge-counts.ts b/src/shared/plugins/contributions/plugin-badge-counts.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..5ff4bedc77542d0978defd88ce338f0e5cc00ecd
@@ -1105,12 +1165,12 @@ index 0000000000000000000000000000000000000000..5ff4bedc77542d0978defd88ce338f0e
 +}
 diff --git a/src/shared/plugins/workers/plugin-host-api-1-13.ts b/src/shared/plugins/workers/plugin-host-api-1-13.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f233626160c2967f90c67440e52c965cf2d1dfba
+index 0000000000000000000000000000000000000000..a573461dc412d313eb466310ce013f738d823adc
 --- /dev/null
 +++ b/src/shared/plugins/workers/plugin-host-api-1-13.ts
 @@ -0,0 +1,2 @@
 +/** Release floor for host API 1.13 (`badge.set`), for plugins that require it in `engines.orca`. */
-+export const PLUGIN_HOST_API_1_13_SINCE = '1.4.328'
++export const PLUGIN_HOST_API_1_13_SINCE = '1.4.329'
 diff --git a/src/shared/plugins/workers/plugin-host-api-badge.ts b/src/shared/plugins/workers/plugin-host-api-badge.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..755684e7ac5fed5b01f76cb2417c31b66027260f
