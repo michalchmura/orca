@@ -1,4 +1,4 @@
-From b9084c82fc709e911eb359d26ec8b566b7919ad0 Mon Sep 17 00:00:00 2001
+From 5fd9db835e13d85d31f689d31496f700109b543a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 09:56:04 +0000
 Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
@@ -24,10 +24,12 @@ use. Its messages ride the paired connection; nothing listens on loopback.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../ipc/plugins/plugin-frame-entry-ipc.ts     |  44 ++-
+ src/main/ipc/plugins/lazy-plugins-ipc.ts      |   6 +-
+ .../ipc/plugins/plugin-frame-entry-ipc.ts     |  59 +++-
  src/main/ipc/plugins/plugin-panel-push-ipc.ts |  17 +-
- src/main/ipc/plugins/plugins.ts               |   9 +
- .../plugin-frame-guest-sessions.ts            |  55 +++-
+ src/main/ipc/plugins/plugins.ts               |  11 +-
+ .../register-core-handlers.ts                 |   9 +-
+ .../plugin-frame-guest-sessions.ts            |  81 +++--
  .../panels/lazy-plugin-panel-bridge.ts        |   4 +
  .../panels/lazy-plugin-panel-controller.ts    |   3 +
  .../plugin-paired-frame-documents.ts          |  77 +++++
@@ -39,23 +41,23 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/panels/plugin-panel-bridge.ts     |  24 +-
  .../plugins/panels/plugin-panel-controller.ts |  27 +-
  .../runtime/plugin-service-host-call.ts       |   3 +-
- .../callers/declared-rpc-callers.generated.ts |   3 +
+ .../callers/declared-rpc-callers.generated.ts |   4 +
  .../rpc/dispatch/rpc-params-type-parity.ts    |   9 +-
- .../rpc/methods/lazy-rpc-method-groups.ts     |   5 +
- .../plugin-paired-frame-methods.test.ts       | 223 +++++++++++++
+ .../rpc/methods/lazy-rpc-method-groups.ts     |   4 +
+ .../plugin-paired-frame-methods.test.ts       | 222 +++++++++++++
  .../plugins/plugin-paired-frame-methods.ts    | 209 ++++++++++++
  src/preload/api/plugins/plugin-host-api.ts    |   3 +
  src/preload/api/plugins/plugins-bridge.ts     |   3 +
  .../editor/panel/EditorEditFileSurface.tsx    |   1 +
  .../PluginCustomEditorFrame.tsx               |  18 +-
  .../frames/PluginPairedFrameNotice.tsx        |  67 ++++
- .../plugins/frames/use-paired-frame.ts        | 118 +++++++
+ .../plugins/frames/use-paired-frame.ts        | 120 +++++++
  .../plugins/frames/use-plugin-frame-entry.ts  |  74 ++++-
  .../plugin-panels/PluginPanel.tsx             |  32 +-
  .../plugins/frames/plugin-frame-bridge.ts     |   3 +
  .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
  .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
- 31 files changed, 1708 insertions(+), 52 deletions(-)
+ 33 files changed, 1747 insertions(+), 72 deletions(-)
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
@@ -68,21 +70,47 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/renderer/src/components/plugins/frames/use-paired-frame.ts
  create mode 100644 src/shared/plugins/frames/plugin-paired-frame.ts
 
+diff --git a/src/main/ipc/plugins/lazy-plugins-ipc.ts b/src/main/ipc/plugins/lazy-plugins-ipc.ts
+index a74dcb5c47504a58cc97ba0c41f5ce5fab1b8b85..02327aa8a39c42baf4b32e1f8e41f2a7d3bc355a 100644
+--- a/src/main/ipc/plugins/lazy-plugins-ipc.ts
++++ b/src/main/ipc/plugins/lazy-plugins-ipc.ts
+@@ -1,4 +1,5 @@
+ import type { Store } from '../../persistence/loading-store/store'
++import type { openPluginFrameFromServer } from '../../plugins/panels/paired-frames/plugin-paired-frame-entry'
+ import type * as PluginFrameGuests from '../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'
+ import type { PluginService } from '../../plugins/plugin-service'
+ import type { IpcHandleListener, IpcHandleRegistrar } from '../lazy-ipc-group'
+@@ -50,7 +51,10 @@ export type LoadPluginFrameHost = () => Promise<
+     | 'revokeUnapprovedPluginFrames'
+     | 'preparePluginFrameGuest'
+     | 'clearPluginFrameStorage'
+-  >
++  > & {
++    /** Absent where no window of this process can draw a paired server's page. */
++    openPluginFrameFromServer?: typeof openPluginFrameFromServer
++  }
+ >
+ 
+ export type LazyPluginHandlersOptions = {
 diff --git a/src/main/ipc/plugins/plugin-frame-entry-ipc.ts b/src/main/ipc/plugins/plugin-frame-entry-ipc.ts
-index 3592a425b742e14d66219dacb8ae95d4296570c2..ef7680cf7f36ef9c10ed84bc6788cf8fbb660abe 100644
+index 0ff8aad56ef23460571bb5dd587d012afce75cde..00807c40b3a6bcf1e43386ca3bb90de9e6f8a4fe 100644
 --- a/src/main/ipc/plugins/plugin-frame-entry-ipc.ts
 +++ b/src/main/ipc/plugins/plugin-frame-entry-ipc.ts
-@@ -3,6 +3,8 @@ import { z } from 'zod'
- import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
- import type { PluginFrameEntry } from '../../../shared/plugins/frames/plugin-frame-bridge'
+@@ -3,22 +3,28 @@ import { z } from 'zod'
+ import { lazyZodSchema } from '#shared/schema/lazy-zod-schema'
+ import type { PluginFrameEntry } from '#shared/plugins/frames/plugin-frame-bridge'
  import type { Store } from '../../persistence/loading-store/store'
 +import type { PluginPairedFrameTarget } from '../../../shared/plugins/frames/plugin-paired-frame'
-+import { openPluginFrameFromServer } from '../../plugins/panels/paired-frames/plugin-paired-frame-entry'
  import type { PluginService } from '../../plugins/plugin-service'
  import { bindPluginPanelOwnerLifecycle } from '../../plugins/panels/panel-lifetime/plugin-panel-owner-lifecycle'
- import { preparePluginFrameGuest } from '../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'
-@@ -14,11 +16,16 @@ import {
- import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
+-import type { preparePluginFrameGuest } from '../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'
+ import { isPluginFrameIsolationEnabled } from '../../plugins/panels/guest-isolation/plugin-frame-isolation'
+ import {
+   notePluginFrameTheme,
+   pluginFrameThemeSchema
+ } from '../../plugins/panels/guest-isolation/plugin-frame-theme-snapshot'
+ import type { IpcHandleRegistrar } from '../lazy-ipc-group'
++import type { LoadPluginFrameHost } from './lazy-plugins-ipc'
  import { rendererPanelOwner } from './plugin-panel-owner-key'
  
 +const pairedTargetSchema = lazyZodSchema(() =>
@@ -99,7 +127,7 @@ index 3592a425b742e14d66219dacb8ae95d4296570c2..ef7680cf7f36ef9c10ed84bc6788cf8f
    })
  )
  
-@@ -26,13 +33,19 @@ const readCustomEditorEntryArgsSchema = lazyZodSchema(() =>
+@@ -26,22 +32,34 @@ const readCustomEditorEntryArgsSchema = lazyZodSchema(() =>
    z.object({
      pluginKey: z.string().min(1),
      editorId: z.string().min(1),
@@ -121,16 +149,33 @@ index 3592a425b742e14d66219dacb8ae95d4296570c2..ef7680cf7f36ef9c10ed84bc6788cf8f
  
  /** Desktop frame entries: an isolated guest, or (kill switch off) the srcdoc iframe document. */
  export function registerPluginFrameEntryHandlers(
-@@ -40,7 +53,7 @@ export function registerPluginFrameEntryHandlers(
+   store: Pick<Store, 'getSettings'>,
    pluginService: PluginService,
-   ipc: IpcHandleRegistrar = ipcMain
+   ipc: IpcHandleRegistrar,
+-  prepareGuest: typeof preparePluginFrameGuest
++  {
++    preparePluginFrameGuest,
++    openPluginFrameFromServer
++  }: Pick<
++    Awaited<ReturnType<LoadPluginFrameHost>>,
++    'preparePluginFrameGuest' | 'openPluginFrameFromServer'
++  >
  ): void {
 -  const openFrameEntry = async (
 +  const openLocalEntry = async (
      sender: IpcMainInvokeEvent['sender'],
      frame: FrameRequest
    ): Promise<PluginFrameEntry | null> => {
-@@ -70,6 +83,23 @@ export function registerPluginFrameEntryHandlers(
+@@ -63,7 +81,7 @@ export function registerPluginFrameEntryHandlers(
+     if (!entry || !isolated) {
+       return entry
+     }
+-    const guest = await prepareGuest(pluginKey, frame.surface, id)
++    const guest = await preparePluginFrameGuest(pluginKey, frame.surface, id)
+     if (!guest) {
+       // Fail closed: with isolation on, the srcdoc iframe is never a fallback for a setup failure.
+       pluginService.panels.revokeSession(ownerKey, entry.sessionToken)
+@@ -71,6 +89,27 @@ export function registerPluginFrameEntryHandlers(
      }
      return { ...entry, guest }
    }
@@ -140,7 +185,11 @@ index 3592a425b742e14d66219dacb8ae95d4296570c2..ef7680cf7f36ef9c10ed84bc6788cf8f
 +  ): Promise<PluginFrameEntry | null> => {
 +    const { server, ...local } = frame
 +    // Guests only: a server's page never runs in the srcdoc fallback, inside Orca's own page.
-+    if (!server || !isPluginFrameIsolationEnabled(store.getSettings())) {
++    if (
++      !server ||
++      !openPluginFrameFromServer ||
++      !isPluginFrameIsolationEnabled(store.getSettings())
++    ) {
 +      return openLocalEntry(sender, local)
 +    }
 +    await pluginService.whenReady()
@@ -154,7 +203,7 @@ index 3592a425b742e14d66219dacb8ae95d4296570c2..ef7680cf7f36ef9c10ed84bc6788cf8f
  
    ipc.handle('plugins:readPanelEntry', (event, args: unknown) => {
      const parsed = readPanelEntryArgsSchema.parse(args)
-@@ -77,7 +107,8 @@ export function registerPluginFrameEntryHandlers(
+@@ -78,7 +117,8 @@ export function registerPluginFrameEntryHandlers(
      return openFrameEntry(event.sender, {
        pluginKey: parsed.pluginKey,
        surface: 'panel',
@@ -164,7 +213,7 @@ index 3592a425b742e14d66219dacb8ae95d4296570c2..ef7680cf7f36ef9c10ed84bc6788cf8f
      })
    })
  
-@@ -87,7 +118,8 @@ export function registerPluginFrameEntryHandlers(
+@@ -88,7 +128,8 @@ export function registerPluginFrameEntryHandlers(
      return openFrameEntry(event.sender, {
        pluginKey: parsed.pluginKey,
        surface: 'editor',
@@ -175,18 +224,18 @@ index 3592a425b742e14d66219dacb8ae95d4296570c2..ef7680cf7f36ef9c10ed84bc6788cf8f
    })
  }
 diff --git a/src/main/ipc/plugins/plugin-panel-push-ipc.ts b/src/main/ipc/plugins/plugin-panel-push-ipc.ts
-index f8568807922002b39c6bdacec51fb66c2ca2b956..4d4e8f37862c70bd1f7e46936f8b260ca4edf814 100644
+index 7e18a1e4deb18eaa03d65ec9252d9ac7610906e7..0840167bda48be41f5af62c896e3d6a2f8ff3d57 100644
 --- a/src/main/ipc/plugins/plugin-panel-push-ipc.ts
 +++ b/src/main/ipc/plugins/plugin-panel-push-ipc.ts
-@@ -5,6 +5,7 @@ import { panelSessionTokenSchema } from '../../../shared/plugins/frames/plugin-f
+@@ -4,6 +4,7 @@ import { panelSessionTokenSchema } from '#shared/plugins/frames/plugin-frame-bri
  import type { PluginService } from '../../plugins/plugin-service'
  import { addFanoutListener } from '../../runtime/events/event-listener-fanout'
- import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
+ import type { IpcHandleRegistrar } from '../lazy-ipc-group'
 +import { pairedFrameRoute } from '../../plugins/panels/paired-frames/plugin-paired-frame-registry'
  import { rendererPanelOwner } from './plugin-panel-owner-key'
  
  const panelPushArgsSchema = lazyZodSchema(() =>
-@@ -26,9 +27,20 @@ export function registerPluginPanelPushHandlers(
+@@ -25,9 +26,20 @@ export function registerPluginPanelPushHandlers(
    const pushes = new Map<string, { stop: () => void; releaseDestroyed: () => void }>()
    const openGenerations = new Map<string, number>()
    ipc.handle('plugins:openPanelPush', async (event, args: unknown): Promise<boolean> => {
@@ -209,7 +258,7 @@ index f8568807922002b39c6bdacec51fb66c2ca2b956..4d4e8f37862c70bd1f7e46936f8b260c
      const session = parsed.success
        ? pluginService.panels.sessionCaller(rendererPanelOwner(sender.id), parsed.data.sessionToken)
        : null
-@@ -68,6 +80,7 @@ export function registerPluginPanelPushHandlers(
+@@ -67,6 +79,7 @@ export function registerPluginPanelPushHandlers(
    ipc.handle('plugins:closePanelPush', (event, args: unknown): void => {
      const parsed = panelPushArgsSchema.safeParse(args)
      if (parsed.success) {
@@ -218,10 +267,10 @@ index f8568807922002b39c6bdacec51fb66c2ca2b956..4d4e8f37862c70bd1f7e46936f8b260c
        openGenerations.delete(key)
        const push = pushes.get(key)
 diff --git a/src/main/ipc/plugins/plugins.ts b/src/main/ipc/plugins/plugins.ts
-index 78494df01e89b80d2e72203d7101091c5087d057..af271039726b1b07ef0af7db9979afc46188271b 100644
+index d19f2ba12c0d854859ef8bd7e92454d064040043..5b692bac04a385e8e2733c30908b0ba061341fe6 100644
 --- a/src/main/ipc/plugins/plugins.ts
 +++ b/src/main/ipc/plugins/plugins.ts
-@@ -2,10 +2,12 @@ import { ipcMain } from 'electron'
+@@ -1,10 +1,12 @@
  import { z } from 'zod'
  import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
  import type { Store } from '../../persistence/loading-store/store'
@@ -234,7 +283,16 @@ index 78494df01e89b80d2e72203d7101091c5087d057..af271039726b1b07ef0af7db9979afc4
  import { rendererPanelOwner } from './plugin-panel-owner-key'
  import { registerPluginPanelPushHandlers } from './plugin-panel-push-ipc'
  import { registerPluginStatusBarHandlers } from './plugin-status-bar-ipc'
-@@ -201,6 +203,13 @@ export function registerPluginHandlers(
+@@ -165,7 +167,7 @@ export function registerPluginHandlers(
+       ensurePluginFrameGuestsBound(),
+       import('./plugin-frame-entry-ipc')
+     ])
+-    registerPluginFrameEntryHandlers(store, pluginService, frameIpc, host.preparePluginFrameGuest)
++    registerPluginFrameEntryHandlers(store, pluginService, frameIpc, host)
+   })
+   registerPluginPanelPushHandlers(pluginService, ipc)
+   registerPluginStatusBarHandlers(pluginService, ipc)
+@@ -190,6 +192,13 @@ export function registerPluginHandlers(
    ipc.handle(
      'plugins:panelAction',
      async (event, args: unknown): Promise<PluginHostCallOutcome> => {
@@ -248,13 +306,33 @@ index 78494df01e89b80d2e72203d7101091c5087d057..af271039726b1b07ef0af7db9979afc4
        await pluginService.whenReady()
        return pluginService.panels.execute(rendererPanelOwner(event.sender.id), args, {
          desktop: true,
+diff --git a/src/main/ipc/register-core-handlers/register-core-handlers.ts b/src/main/ipc/register-core-handlers/register-core-handlers.ts
+index 94faf4a015483d76835db67fb7495c78d628e235..9c664607327d5b72e337295955d692aabc62a171 100644
+--- a/src/main/ipc/register-core-handlers/register-core-handlers.ts
++++ b/src/main/ipc/register-core-handlers/register-core-handlers.ts
+@@ -208,8 +208,13 @@ export async function registerCoreHandlers({
+         ipc: ipcMain,
+         getUserDataPath: () => app.getPath('userData'),
+         getAppVersion: () => app.getVersion(),
+-        loadFrameHost: () =>
+-          import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'),
++        loadFrameHost: async () => {
++          const [guests, { openPluginFrameFromServer }] = await Promise.all([
++            import('../../plugins/panels/guest-isolation/plugin-frame-guest-sessions'),
++            import('../../plugins/panels/paired-frames/plugin-paired-frame-entry')
++          ])
++          return { ...guests, openPluginFrameFromServer }
++        },
+         store,
+         getPluginService: resolvePluginService,
+         isPluginInitializationInFlight: lifecycleOptions.isPluginInitializationInFlight,
 diff --git a/src/main/plugins/panels/guest-isolation/plugin-frame-guest-sessions.ts b/src/main/plugins/panels/guest-isolation/plugin-frame-guest-sessions.ts
-index fb7052ea428b69b9f2e48a75376ff6ddcc5682cc..5cc4034338594b5775d638616c69e5825eadc246 100644
+index df4d64977c2aa1c9aeeb611793e2c8bf09abf9ab..17cfa8973afbc77800cb20c6a28efc5cc23f2c67 100644
 --- a/src/main/plugins/panels/guest-isolation/plugin-frame-guest-sessions.ts
 +++ b/src/main/plugins/panels/guest-isolation/plugin-frame-guest-sessions.ts
-@@ -15,6 +15,12 @@ import type { ValidDiscoveredPlugin } from '../../discovery/plugin-discovery'
+@@ -16,6 +16,12 @@ import type { ValidDiscoveredPlugin } from '../../discovery/plugin-discovery'
  import { pluginFrameContentRevision } from '../../development/plugin-dev-revision'
- import type { KeybindingOverrides } from '../../../../shared/keybindings/types'
+ import type { KeybindingOverrides } from '#shared/keybindings/types'
  import { createPluginFrameRequestHandler } from '../plugin-frame-protocol'
 +import {
 +  createPairedFrameRequestHandler,
@@ -265,13 +343,26 @@ index fb7052ea428b69b9f2e48a75376ff6ddcc5682cc..5cc4034338594b5775d638616c69e582
  import { pluginFrameAttachKey } from './plugin-frame-request-policy'
  import { applyPluginFrameSessionPolicies } from './plugin-frame-session-policies'
  import {
-@@ -114,15 +120,17 @@ async function configureSession(frameKey: string): Promise<Session> {
+@@ -118,28 +124,30 @@ async function configureSession(frameKey: string): Promise<Session> {
    if (!sess.protocol.isProtocolHandled(PLUGIN_FRAME_SCHEME)) {
      sess.protocol.handle(
        PLUGIN_FRAME_SCHEME,
 -      createPluginFrameRequestHandler(
 -        {
--          findApprovedPluginByFrameKey,
+-          findApprovedPluginByFrameKey: (key) =>
+-            source?.available?.() === false ? null : findApprovedPluginByFrameKey(key),
+-          verifyTree: source?.verifyTree,
+-          stillApproved: source?.available
+-            ? (plugin) => {
+-                const current =
+-                  source?.available?.() === true && source.findApprovedPlugin(plugin.pluginKey)
+-                return (
+-                  !!current &&
+-                  current.rootDir === plugin.rootDir &&
+-                  current.contentHash === plugin.contentHash
+-                )
+-              }
+-            : undefined,
 -          currentTheme: currentPluginFrameThemeSnapshot,
 -          log: (pluginKey, line) => console.warn(`[plugins] ${pluginKey}: ${line}`),
 -          readDeclarativeRuntime
@@ -282,7 +373,20 @@ index fb7052ea428b69b9f2e48a75376ff6ddcc5682cc..5cc4034338594b5775d638616c69e582
 +        ? createPairedFrameRequestHandler(frameKey, currentPluginFrameThemeSnapshot)
 +        : createPluginFrameRequestHandler(
 +            {
-+              findApprovedPluginByFrameKey,
++              findApprovedPluginByFrameKey: (key) =>
++                source?.available?.() === false ? null : findApprovedPluginByFrameKey(key),
++              verifyTree: source?.verifyTree,
++              stillApproved: source?.available
++                ? (plugin) => {
++                    const current =
++                      source?.available?.() === true && source.findApprovedPlugin(plugin.pluginKey)
++                    return (
++                      !!current &&
++                      current.rootDir === plugin.rootDir &&
++                      current.contentHash === plugin.contentHash
++                    )
++                  }
++                : undefined,
 +              currentTheme: currentPluginFrameThemeSnapshot,
 +              log: (pluginKey, line) => console.warn(`[plugins] ${pluginKey}: ${line}`),
 +              readDeclarativeRuntime
@@ -292,7 +396,7 @@ index fb7052ea428b69b9f2e48a75376ff6ddcc5682cc..5cc4034338594b5775d638616c69e582
      )
    }
    applyPluginFrameSessionPolicies(sess, frameKey)
-@@ -215,13 +223,36 @@ export async function preparePluginFrameGuest(
+@@ -232,6 +240,29 @@ export async function preparePluginFrameGuest(
    })
  }
  
@@ -322,7 +426,8 @@ index fb7052ea428b69b9f2e48a75376ff6ddcc5682cc..5cc4034338594b5775d638616c69e582
  function admitAttach(partition: string, src: string): boolean {
    const frameKey = pluginFrameAttachKey(readPluginFramePartitionKey(partition), src)
    return (
-     frameKey !== null &&
+@@ -239,7 +270,7 @@ function admitAttach(partition: string, src: string): boolean {
+     source?.available?.() !== false &&
      !dirtyFrameKeys.has(frameKey) &&
      readyKeys.has(frameKey) &&
 -    findApprovedPluginByFrameKey(frameKey) !== null
@@ -330,7 +435,7 @@ index fb7052ea428b69b9f2e48a75376ff6ddcc5682cc..5cc4034338594b5775d638616c69e582
    )
  }
  
-@@ -317,13 +348,13 @@ export async function clearPluginFrameStorage(pluginKey: string): Promise<void>
+@@ -339,13 +370,13 @@ export async function clearPluginFrameStorage(pluginKey: string): Promise<void>
   *  and a kill-listed one loses its storage too. */
  export async function revokeUnapprovedPluginFrames(): Promise<void> {
    for (const [frameKey, pending] of sessionsByKey) {
@@ -347,7 +452,7 @@ index fb7052ea428b69b9f2e48a75376ff6ddcc5682cc..5cc4034338594b5775d638616c69e582
      }
    }
 diff --git a/src/main/plugins/panels/lazy-plugin-panel-bridge.ts b/src/main/plugins/panels/lazy-plugin-panel-bridge.ts
-index 675272395666eca93e0c352cb5dea7e07be7f5f9..c5fbcf16ff62b3259609b548d2cdb07dd63a3d13 100644
+index e102d4080030faaaefec8072336174e8631a700a..2fea540b1d4feb621e27251a323d145a3d4f8ec1 100644
 --- a/src/main/plugins/panels/lazy-plugin-panel-bridge.ts
 +++ b/src/main/plugins/panels/lazy-plugin-panel-bridge.ts
 @@ -80,6 +80,10 @@ export class LazyPluginPanelBridge {
@@ -362,7 +467,7 @@ index 675272395666eca93e0c352cb5dea7e07be7f5f9..c5fbcf16ff62b3259609b548d2cdb07d
      return this.bridge?.hasSubscribers(event) ?? false
    }
 diff --git a/src/main/plugins/panels/lazy-plugin-panel-controller.ts b/src/main/plugins/panels/lazy-plugin-panel-controller.ts
-index 7eeae1aa98f5ccc41853ab46979f1555915badf8..48662a51e38077d0c2b0a06b4a79ded545d6177c 100644
+index 8d0f62b798a8285f687890837a8fd9c0e091cbd7..ff3816185261f76a9eb8a9691108996bc70aed39 100644
 --- a/src/main/plugins/panels/lazy-plugin-panel-controller.ts
 +++ b/src/main/plugins/panels/lazy-plugin-panel-controller.ts
 @@ -47,6 +47,9 @@ export class LazyPluginPanelController implements PluginPanelControllerSurface {
@@ -1211,7 +1316,7 @@ index 3bc18035cac20dae2cdef00efe686435abf24a37..b64f9d0f856250171c0338b76dd6d830
  
  function findFrameContribution(
 diff --git a/src/main/plugins/runtime/plugin-service-host-call.ts b/src/main/plugins/runtime/plugin-service-host-call.ts
-index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58b7642f21 100644
+index 6d8ef06015c185894e88e2c98575232abc5c25d2..88f16bee2d8d23e4bf065bf59c82e34f76deff7a 100644
 --- a/src/main/plugins/runtime/plugin-service-host-call.ts
 +++ b/src/main/plugins/runtime/plugin-service-host-call.ts
 @@ -17,6 +17,7 @@ import {
@@ -1222,7 +1327,7 @@ index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58
  import type { PluginPanelBridge } from '../panels/plugin-panel-bridge'
  import { pluginStatusBarRevision } from '../status-bar/plugin-status-bar-state'
  import type {
-@@ -126,7 +127,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
+@@ -135,7 +136,7 @@ export function resolvePluginServiceHostCallPolicy(input: {
      services:
        input.runtimeDelegate && hostCallRuntime
          ? hostCallRuntime.bindPluginHostServices({
@@ -1232,19 +1337,27 @@ index 6586f50df49b4342a82e5efb75b93b9213a72885..9f6066dc39c7db2525e6cc68c7db4d58
              desktop: input.desktop,
              panels: input.panels,
 diff --git a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-index 561876ce4879893a6cb62c17f38e884a0b6ba813..ddef8c7bb5f515b64f119d5eb1629a6566492483 100644
+index 18683399ef2360f82e13ba043f87ef0410354de2..328899344f7eed1921eeabfe495909ffcc4bd5dc 100644
 --- a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
 +++ b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-@@ -2384,6 +2384,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
-   'plugins.invokeCommand': { phone: 'refused', teammate: 'refused' },
-   'plugins.list': { phone: 'refused', teammate: 'refused' },
-   'plugins.open': { phone: 'refused', teammate: 'refused' },
-+  'plugins.pairedFrame.call': { phone: 'refused', teammate: 'refused' },
-+  'plugins.pairedFrame.focus': { phone: 'refused', teammate: 'refused' },
-+  'plugins.pairedFrame.open': { phone: 'refused', teammate: 'refused' },
-   'plugins.panelAction': { phone: 'refused', teammate: 'refused' },
-   'plugins.readPanelEntry': { phone: 'refused', teammate: 'refused' },
-   'plugins.refresh': { phone: 'refused', teammate: 'refused' },
+@@ -1275,6 +1275,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
+   'plugins.invokeCommand': CALLERS_0,
+   'plugins.list': CALLERS_0,
+   'plugins.open': CALLERS_0,
++  'plugins.pairedFrame.call': CALLERS_0,
++  'plugins.pairedFrame.focus': CALLERS_0,
++  'plugins.pairedFrame.open': CALLERS_0,
+   'plugins.panelAction': CALLERS_0,
+   'plugins.readPanelEntry': CALLERS_0,
+   'plugins.refresh': CALLERS_0,
+@@ -1629,6 +1632,7 @@ export const STREAMING_RPC_METHODS: readonly string[] = [
+   'orcaAccount.subscribe',
+   'orchestration.workerApprovalsSubscribe',
+   'orchestration.workerDockSubscribe',
++  'plugins.pairedFrame.open',
+   'runtime.clientEvents.subscribe',
+   'session.tabs.subscribe',
+   'session.tabs.subscribeAll',
 diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
 index cc828f9f274c93c54668db3f3c8cd496d39f21d9..b23081e8386e96bf1141f78f722c0f81cef7e596 100644
 --- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
@@ -1266,27 +1379,26 @@ index cc828f9f274c93c54668db3f3c8cd496d39f21d9..b23081e8386e96bf1141f78f722c0f81
  type IsAny<T> = 0 extends 1 & T ? true : false
  
 diff --git a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-index 0faa3bf7315192345d63b72eb9714da181b29c1b..2342f071418373bc15d96e2fc4d1be23d17bedc8 100644
+index aff3467413406a1ec7c4afab5247801088e99955..e793d6a0645c4d5289e185f45a59357bb5de787d 100644
 --- a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
 +++ b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-@@ -18,6 +18,11 @@ const SERVICE_GROUPS = [
+@@ -18,6 +18,10 @@ const SERVICE_GROUPS = [
    group([], async () => (await import('./plugins/plugin-list-rpc')).PLUGIN_LIST_METHODS, {
      exactNames: ['plugins.list']
    }),
 +  group(
 +    ['plugins.pairedFrame.'],
-+    async () => (await import('./plugins/plugin-paired-frame-methods')).PLUGIN_PAIRED_FRAME_METHODS,
-+    { streamingNames: ['plugins.pairedFrame.open'] }
++    async () => (await import('./plugins/plugin-paired-frame-methods')).PLUGIN_PAIRED_FRAME_METHODS
 +  ),
    group(['plugins.'], async () => {
      const [a, b, c, d, e] = await Promise.all([
        import('./plugins/plugins'),
 diff --git a/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..98dbc61c5d0d21dd89f36d530617f2ce5cd1c14e
+index 0000000000000000000000000000000000000000..341df06bf6545accf13ea5ae98b3fcb2ca902378
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/plugins/plugin-paired-frame-methods.test.ts
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,222 @@
 +import { noClientBrowserPages } from '../../testing/no-client-browser-pages.test-fixtures'
 +import { mkdtemp, rm } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
@@ -1337,10 +1449,9 @@ index 0000000000000000000000000000000000000000..98dbc61c5d0d21dd89f36d530617f2ce
 +  const dispatcher = (): RpcDispatcher =>
 +    new RpcDispatcher({
 +      runtime: {
-+        getRuntimeId: () => 'runtime',
-+        registerSubscriptionCleanup: () => {},
-+        cleanupSubscription: () => {},
 +        parts: {
++          events: { subscriptions: { registerOwned: () => ({ releaseIfCurrent: () => {} }) } },
++          host: { getRuntimeId: () => 'runtime' },
 +          browser: noClientBrowserPages,
 +          catalog: {
 +            showManagedWorktree: async (selector: string) => {
@@ -1726,7 +1837,7 @@ index 0000000000000000000000000000000000000000..7b92b67a73d1c5755d34243208b55c96
 +  })
 +]
 diff --git a/src/preload/api/plugins/plugin-host-api.ts b/src/preload/api/plugins/plugin-host-api.ts
-index a04ad3db34bca1b0b0577e8866d565e0178e998f..429f2b9f1c102793ae0bd60ad0cb6c410e45cbf8 100644
+index 5edc5777153788da9fb0bc2ef3ca115bdcc54b6e..2ab9a7ff0a351ca4ab65ab0b673ac8912732267d 100644
 --- a/src/preload/api/plugins/plugin-host-api.ts
 +++ b/src/preload/api/plugins/plugin-host-api.ts
 @@ -1,3 +1,4 @@
@@ -1734,7 +1845,7 @@ index a04ad3db34bca1b0b0577e8866d565e0178e998f..429f2b9f1c102793ae0bd60ad0cb6c41
  import type { PluginBlockNotice } from '../../../shared/plugins/catalog/plugin-kill-list'
  import type { PluginHostImages } from '../../../shared/plugins/images/plugin-image-url'
  import type { EditorSaveHookDecision } from '../../../shared/plugins/events/plugin-editor-save-hook'
-@@ -174,12 +175,14 @@ export type PluginsApi = {
+@@ -175,12 +176,14 @@ export type PluginsApi = {
      pluginKey: string
      panelId: string
      theme?: PluginFrameTheme
@@ -1750,10 +1861,10 @@ index a04ad3db34bca1b0b0577e8866d565e0178e998f..429f2b9f1c102793ae0bd60ad0cb6c41
    /** A new file's starting text (its template, or empty); null if the plugin is off or lacks it. */
    readNewFileTemplate?: (args: { pluginKey: string; newFileId: string }) => Promise<string | null>
 diff --git a/src/preload/api/plugins/plugins-bridge.ts b/src/preload/api/plugins/plugins-bridge.ts
-index 0613a690e51c28a21b084c2ef44f1dd5ba0822a8..ec3be7d56106d737ede56d74baab442fb8338a11 100644
+index 7f03d9069f6280c47e9dfc325214f0e253d5aec1..95bd7a158c314589602229d6007b7247983dd49c 100644
 --- a/src/preload/api/plugins/plugins-bridge.ts
 +++ b/src/preload/api/plugins/plugins-bridge.ts
-@@ -4,6 +4,7 @@ import type {
+@@ -5,6 +5,7 @@ import type {
    PluginFrameEntry,
    PluginFrameTheme
  } from '../../../shared/plugins/frames/plugin-frame-bridge'
@@ -1761,7 +1872,7 @@ index 0613a690e51c28a21b084c2ef44f1dd5ba0822a8..ec3be7d56106d737ede56d74baab442f
  import type { PluginHostCallOutcome } from '../../../shared/plugins/frames/plugin-protocol'
  import type { PluginConsentRequest } from '../../../shared/plugins/approval/plugin-consent-request'
  import type { PluginChangeEvent } from '../../../shared/plugins/events/plugin-change-event'
-@@ -45,11 +46,13 @@ export const pluginsApi = {
+@@ -47,11 +48,13 @@ export const pluginsApi = {
      pluginKey: string
      panelId: string
      theme?: PluginFrameTheme
@@ -1776,10 +1887,10 @@ index 0613a690e51c28a21b084c2ef44f1dd5ba0822a8..ec3be7d56106d737ede56d74baab442f
    readNewFileTemplate: (args: { pluginKey: string; newFileId: string }): Promise<string | null> =>
      ipcRenderer.invoke('plugins:readNewFileTemplate', args),
 diff --git a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-index c0c99883d05916ba702337f4eb0fa115c26cf7ef..119ad68af8fc894637d716e6808cd7b33b5c8fd0 100644
+index 77b4588b4578746b218f411fa65fea51a442d676..d6a3519b99b2ef0ba988d42b0ed92a8770ad5c29 100644
 --- a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
 +++ b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-@@ -314,6 +314,7 @@ export function EditorEditFileSurface({
+@@ -330,6 +330,7 @@ export function EditorEditFileSurface({
        fileId={activeFile.id}
        viewStateKey={`${editorViewStateKey}:plugin-editor:${customEditor.key}`}
        viewStateOwner={viewStateOwner}
@@ -1788,7 +1899,7 @@ index c0c99883d05916ba702337f4eb0fa115c26cf7ef..119ad68af8fc894637d716e6808cd7b3
        readOnly={activeFile.readOnly === true}
        onContentChange={handleContentChange}
 diff --git a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
-index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e70c1a336 100644
+index 256256c46bbd3de2c06f179543c04b2440f93abe..e23ec08fe59ef0b788f35ddc3d68cf8b9de66746 100644
 --- a/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
 +++ b/src/renderer/src/components/editor/plugin-editors/PluginCustomEditorFrame.tsx
 @@ -15,6 +15,8 @@ import {
@@ -1809,7 +1920,7 @@ index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e
    content: string
    readOnly: boolean
    onContentChange: (content: string) => void
-@@ -72,6 +76,7 @@ export default function PluginCustomEditorFrame({
+@@ -73,6 +77,7 @@ export default function PluginCustomEditorFrame({
    fileId,
    viewStateKey,
    viewStateOwner,
@@ -1817,7 +1928,7 @@ index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e
    content,
    readOnly,
    onContentChange,
-@@ -120,9 +125,15 @@ export default function PluginCustomEditorFrame({
+@@ -122,9 +127,15 @@ export default function PluginCustomEditorFrame({
  
    const {
      entry: liveEntry,
@@ -1834,7 +1945,7 @@ index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e
    const progressRef = useRef<(step: 'delivered' | 'subscribed') => void>(() => {})
    const mergingRef = useRef<(merging: boolean) => void>(() => {})
    const countedRef = useRef(false)
-@@ -249,7 +260,9 @@ export default function PluginCustomEditorFrame({
+@@ -252,7 +263,9 @@ export default function PluginCustomEditorFrame({
    }, [fileId, host])
  
    if (entry.status === 'loading') {
@@ -1845,7 +1956,7 @@ index 45468296a8ebcd68f2f550a105943a138b02e900..9ea9ae54a0200f96bb4a8ebd42ef950e
        <FrameMessage>
          {t('auto.components.editor.PluginCustomEditorFrame.loading', 'Loading editor…')}
        </FrameMessage>
-@@ -296,6 +309,7 @@ export default function PluginCustomEditorFrame({
+@@ -299,6 +312,7 @@ export default function PluginCustomEditorFrame({
        style={captureSize ?? undefined}
        data-plugin-editor-surface={fileId}
      >
@@ -1928,10 +2039,10 @@ index 0000000000000000000000000000000000000000..933404804ab7a720c0d8a2ebcffe7f79
 +}
 diff --git a/src/renderer/src/components/plugins/frames/use-paired-frame.ts b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..148f6b6c2a0b39b17f5792289b91b7880972125c
+index 0000000000000000000000000000000000000000..9c9ed61390c3aa6d7f7eabd57f589137b5240a04
 --- /dev/null
 +++ b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,120 @@
 +import { useEffect } from 'react'
 +import type { z } from 'zod'
 +import { parseExecutionHostId } from '../../../../../shared/execution-host/execution-host'
@@ -1996,7 +2107,9 @@ index 0000000000000000000000000000000000000000..148f6b6c2a0b39b17f5792289b91b788
 +      kind: 'open-file',
 +      requestId: 'paired-frame',
 +      worktreeId,
-+      relativePath
++      relativePath,
++      // The person is looking at this server's workspace, so its host runs.
++      wslHosts: [{ environmentId, running: true }]
 +    })
 +  }
 +}
@@ -2051,10 +2164,11 @@ index 0000000000000000000000000000000000000000..148f6b6c2a0b39b17f5792289b91b788
 +  }, [onLost, sessionToken])
 +}
 diff --git a/src/renderer/src/components/plugins/frames/use-plugin-frame-entry.ts b/src/renderer/src/components/plugins/frames/use-plugin-frame-entry.ts
-index f339ffd7417f1c28228bfaad4fb817d166ee4512..866d3ba3124ed52f00bf56dae448713ae1bbbea2 100644
+index 4925e714bd06cd281d5380901118d7e798146311..b4c0eea74b043233146bacc734e514be5ef1fd2d 100644
 --- a/src/renderer/src/components/plugins/frames/use-plugin-frame-entry.ts
 +++ b/src/renderer/src/components/plugins/frames/use-plugin-frame-entry.ts
-@@ -1,6 +1,11 @@
+@@ -1,7 +1,12 @@
+ import { isBackendUnavailableError } from '@/runtime/hosts/wsl/wsl-distro-running-signal'
  import { useCallback, useEffect, useRef, useState } from 'react'
 +import type {
 +  PluginPairedFrameState,
@@ -2066,7 +2180,7 @@ index f339ffd7417f1c28228bfaad4fb817d166ee4512..866d3ba3124ed52f00bf56dae448713a
  import { notePluginFrameIsolation } from '@/store/plugins/frames/plugin-frame-isolation'
  
  export type PluginFrameEntryState =
-@@ -28,10 +33,33 @@ export function usePluginFrameEntry(
+@@ -29,10 +34,33 @@ export function usePluginFrameEntry(
    /** Null while there is no plugin to read from. */
    pluginKey: string | null,
    /** The panel or custom editor id in the plugin's manifest. */
@@ -2102,7 +2216,7 @@ index f339ffd7417f1c28228bfaad4fb817d166ee4512..866d3ba3124ed52f00bf56dae448713a
  
    useEffect(() => {
      if (!pluginKey || !contributionId) {
-@@ -39,10 +67,11 @@ export function usePluginFrameEntry(
+@@ -40,10 +68,11 @@ export function usePluginFrameEntry(
      }
      let cancelled = false
      let currentHtml: string | null = null
@@ -2115,7 +2229,7 @@ index f339ffd7417f1c28228bfaad4fb817d166ee4512..866d3ba3124ed52f00bf56dae448713a
      const pluginsApi = window.api?.plugins
      if (!pluginsApi) {
        setEntry({ status: 'error' })
-@@ -56,10 +85,19 @@ export function usePluginFrameEntry(
+@@ -57,10 +86,19 @@ export function usePluginFrameEntry(
        const readId = ++latestRead
        // Main bakes this into an isolated guest's document so its first paint already matches.
        const theme = currentPluginFrameTheme()
@@ -2137,7 +2251,7 @@ index f339ffd7417f1c28228bfaad4fb817d166ee4512..866d3ba3124ed52f00bf56dae448713a
        if (!pending) {
          fail()
          return
-@@ -73,19 +111,28 @@ export function usePluginFrameEntry(
+@@ -74,19 +112,28 @@ export function usePluginFrameEntry(
              fail()
              return
            }
@@ -2168,7 +2282,7 @@ index f339ffd7417f1c28228bfaad4fb817d166ee4512..866d3ba3124ed52f00bf56dae448713a
              ...(result.guest ? { guest: result.guest } : {}),
              ...(result.ui === 'components' ? { ui: 'components' as const } : {})
            }
-@@ -101,6 +148,7 @@ export function usePluginFrameEntry(
+@@ -109,6 +156,7 @@ export function usePluginFrameEntry(
          })
      }
      load()
@@ -2176,7 +2290,7 @@ index f339ffd7417f1c28228bfaad4fb817d166ee4512..866d3ba3124ed52f00bf56dae448713a
      // A guest main closed (revoked, crashed) at an unchanged URL would stay blank: re-read the
      // entry and force a new document; a few tries, then the error state.
      const goneAt: number[] = []
-@@ -120,11 +168,19 @@ export function usePluginFrameEntry(
+@@ -128,11 +176,19 @@ export function usePluginFrameEntry(
      const unsubscribe = pluginsApi.onChanged ? pluginsApi.onChanged(load) : null
      return () => {
        cancelled = true
@@ -2406,7 +2520,7 @@ index 0000000000000000000000000000000000000000..87b21e43e2612c68f401bafeb3e2ca62
 +  ])
 +)
 diff --git a/src/shared/plugins/workers/plugin-panel-bridge-protocol.ts b/src/shared/plugins/workers/plugin-panel-bridge-protocol.ts
-index 4b10905d9ded0be1d1e2be42e8825260bb681851..9eafe04262aaa9f0ed439f53ef2b90a0c45e51e3 100644
+index 7b99540cee5164592e6a21c712384820c29e9ace..ae532c42d96739d42d5dc5646e7c05a83888b07b 100644
 --- a/src/shared/plugins/workers/plugin-panel-bridge-protocol.ts
 +++ b/src/shared/plugins/workers/plugin-panel-bridge-protocol.ts
 @@ -26,7 +26,9 @@ export const pluginPanelCallerSchema = lazyZodSchema(() =>

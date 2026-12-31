@@ -1,4 +1,4 @@
-From 161111cd6ea298e71471f6257d9692b930cbe368 Mon Sep 17 00:00:00 2001
+From aa92de14d6b72d680d9420209225f027d091fb49 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 21:35:52 +0000
 Subject: [PATCH] feat(plugins): open a plugin panel with the keyboard in it
@@ -12,6 +12,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../plugins/view/plugin-open-focus-flag.ts    | 23 ++++++++++
  src/cli/plugins/view/plugin-view.ts           |  3 ++
+ src/cli/skills/bundled-skill-guides.ts        |  2 +-
+ .../orca-plugin-authoring/references/cli.md   |  2 +-
  src/cli/specs/plugin-view.ts                  |  7 +--
  src/main/plugins/view/plugin-view-desktop.ts  |  5 ++-
  .../plugins/view/plugin-view-focus-ticket.ts  | 43 +++++++++++++++++++
@@ -22,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/view/plugin-view-protocol.ts      | 12 +++++-
  .../protocol/protocol-version.ts              |  4 +-
  .../rpc-contract/plugins/plugins-params.ts    |  7 ++-
- 12 files changed, 170 insertions(+), 13 deletions(-)
+ 14 files changed, 172 insertions(+), 15 deletions(-)
  create mode 100644 src/cli/plugins/view/plugin-open-focus-flag.ts
  create mode 100644 src/renderer/src/components/plugins/view/plugin-view-focus-ticket.ts
  create mode 100644 src/shared/plugins/view/plugin-open-focus-capability.ts
@@ -57,10 +59,10 @@ index 0000000000000000000000000000000000000000..6eb8131b1ee730d0068918bd3944ae4b
 +  return true
 +}
 diff --git a/src/cli/plugins/view/plugin-view.ts b/src/cli/plugins/view/plugin-view.ts
-index f83a60d93360ea64d67b357725b0b72c27a6a497..0332165f5e1eaf49021a580de23ca72074010c29 100644
+index 11d0886e1e38a4b6b8fe5b5d87a336a09300c090..46a96aa1f96acf58658db76cce3586bec48ddffe 100644
 --- a/src/cli/plugins/view/plugin-view.ts
 +++ b/src/cli/plugins/view/plugin-view.ts
-@@ -5,6 +5,7 @@ import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
+@@ -6,6 +6,7 @@ import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
  import { getOptionalPositiveIntegerFlag } from '../../arguments/flags'
  import { printPluginResult } from '../plugin-cli-output'
  import { RuntimeClientError } from '../../runtime/connection/types'
@@ -68,18 +70,42 @@ index f83a60d93360ea64d67b357725b0b72c27a6a497..0332165f5e1eaf49021a580de23ca720
  import {
    PLUGIN_SHOT_MAX_WIDTH,
    PLUGIN_SHOT_MIN_WIDTH
-@@ -248,9 +249,11 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
+@@ -222,9 +223,11 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
      if (panelId !== undefined && editor !== undefined) {
        throw new RuntimeClientError('invalid_argument', 'Pass --panel or --editor, not both.')
      }
 +    const focus = await pluginOpenFocusFlag(ctx, editor !== undefined)
-     const result = await callPlugins<PluginOpenReply>(ctx, 'plugins.open', {
+     const result = await callPlugins(ctx, 'plugins.open', {
        pluginKey,
        ...(panelId === undefined ? {} : { panelId }),
 +      ...(focus ? { focus } : {}),
        ...(editor === undefined ? {} : { filePath: resolveHostPluginPath(ctx, editor) })
      })
      printPluginResult(ctx, result, formatPluginOpenReply(result))
+diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
+index 7768f39d8a09682a9f714ee8be03c6956a72c62b..57942fda5b0aac227ce44bc475a6b15e1243b8da 100644
+--- a/src/cli/skills/bundled-skill-guides.ts
++++ b/src/cli/skills/bundled-skill-guides.ts
+@@ -3783,7 +3783,7 @@ const ORCA_PLUGIN_AUTHORING_CLI_REFERENCE_MARKDOWN = [
+   "- `ORCA plugin dev hook <dir|plugin-key> <hook> --data <json> [--json]`: Run a hook through a development plugin's worker and print what the chain decided",
+   "- `ORCA plugin dev request <dir|plugin-key> <name> [--data <json>] [--panel <id>] [--timeout-ms <ms>] [--json]`: Call a development plugin's worker handler the way a panel's plugin.request does",
+   "- `ORCA plugin dev unload <dir|plugin-key> [--json]`: Remove a development folder from Orca",
+-  "- `ORCA plugin open <plugin-key> [--panel <id> | --editor <file>] [--json]`: Show a plugin's panel in Orca's right sidebar, or open a file in its editor",
++  "- `ORCA plugin open <plugin-key> [--panel <id> [--focus] | --editor <file>] [--json]`: Show a plugin's panel in Orca's right sidebar, or open a file in its editor",
+   "- `ORCA plugin shot <plugin-key|dir> [--panel <id> | --editor <file> | --status-bar | --window] [--theme <light|dark>] [--width <px>] [--height <px>] [--act '<json>' [--in-place] | --scenario <name>] [--out <file.png>] [--json]`: Save a PNG of a plugin panel exactly as Orca draws it, to look at what you built",
+   "",
+ ].join('\n')
+diff --git a/src/cli/skills/guides/orca-plugin-authoring/references/cli.md b/src/cli/skills/guides/orca-plugin-authoring/references/cli.md
+index 1280f78010c61d90dc4391b3c22c1bab7a4c1ff8..17e6e592b9e742f3d70ea647accbf4c33a28119c 100644
+--- a/src/cli/skills/guides/orca-plugin-authoring/references/cli.md
++++ b/src/cli/skills/guides/orca-plugin-authoring/references/cli.md
+@@ -26,5 +26,5 @@
+ - `ORCA plugin dev hook <dir|plugin-key> <hook> --data <json> [--json]`: Run a hook through a development plugin's worker and print what the chain decided
+ - `ORCA plugin dev request <dir|plugin-key> <name> [--data <json>] [--panel <id>] [--timeout-ms <ms>] [--json]`: Call a development plugin's worker handler the way a panel's plugin.request does
+ - `ORCA plugin dev unload <dir|plugin-key> [--json]`: Remove a development folder from Orca
+-- `ORCA plugin open <plugin-key> [--panel <id> | --editor <file>] [--json]`: Show a plugin's panel in Orca's right sidebar, or open a file in its editor
++- `ORCA plugin open <plugin-key> [--panel <id> [--focus] | --editor <file>] [--json]`: Show a plugin's panel in Orca's right sidebar, or open a file in its editor
+ - `ORCA plugin shot <plugin-key|dir> [--panel <id> | --editor <file> | --status-bar | --window] [--theme <light|dark>] [--width <px>] [--height <px>] [--act '<json>' [--in-place] | --scenario <name>] [--out <file.png>] [--json]`: Save a PNG of a plugin panel exactly as Orca draws it, to look at what you built
 diff --git a/src/cli/specs/plugin-view.ts b/src/cli/specs/plugin-view.ts
 index 6a2b086c772749567f0d0b989f319f3ed2b9a457..1fb02e4a9d1b23ec9284f50fb89d1a1a7fa33cb5 100644
 --- a/src/cli/specs/plugin-view.ts
@@ -109,10 +135,10 @@ index 6a2b086c772749567f0d0b989f319f3ed2b9a457..1fb02e4a9d1b23ec9284f50fb89d1a1a
      ]
    },
 diff --git a/src/main/plugins/view/plugin-view-desktop.ts b/src/main/plugins/view/plugin-view-desktop.ts
-index 244c86763ed91a89a9d7b5815ca2f7a7658c7d89..ac6e3ab48d61f5910730dff4f58609982c25e448 100644
+index da72d666477ba2512e5aa9c874e3dc6360ac94a2..d15e18b9adbea690c16c94db926986f7e7989553 100644
 --- a/src/main/plugins/view/plugin-view-desktop.ts
 +++ b/src/main/plugins/view/plugin-view-desktop.ts
-@@ -93,6 +93,7 @@ export type PluginViewDesktop = {
+@@ -45,6 +45,7 @@ export type PluginViewDesktop = {
      pluginKey: string
      panelId?: string
      filePath?: string
@@ -120,7 +146,7 @@ index 244c86763ed91a89a9d7b5815ca2f7a7658c7d89..ac6e3ab48d61f5910730dff4f5860998
    }): Promise<PluginViewOpenResult>
    shot(params: {
      pluginKey: string
-@@ -160,7 +161,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
+@@ -112,7 +113,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
    }
  
    return {
@@ -129,7 +155,7 @@ index 244c86763ed91a89a9d7b5815ca2f7a7658c7d89..ac6e3ab48d61f5910730dff4f5860998
        if (filePath !== undefined) {
          const editor = await resolvePluginViewEditor(deps.source, pluginKey, filePath)
          const target = await pluginEditorFileTarget(filePath)
-@@ -190,7 +191,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
+@@ -142,7 +143,7 @@ export function createPluginViewDesktop(deps: PluginViewDesktopDeps): PluginView
        const panel = await resolvePluginViewPanel(deps.source, pluginKey, panelId)
        const reply = await requestPluginViewFromRenderer(
          requireContents(),
@@ -267,7 +293,7 @@ index e04ac5c3bdfb9d824dac38a62c4ec015dc813a4d..df61bd2bb8730efaae41418a94dad9fd
  export function measurePluginPanelGuest(
    tabKey: string
 diff --git a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
-index 2a2036af7d40d4dc230e18106807bad03d3319bd..a66a889e6734abd4bde6b7e92145a5a7a1e2397c 100644
+index cd7ffc4a55860e7d90559ef80b60857152913d98..0ca0ad363678230d52ccd69f7aae59ba86d6703f 100644
 --- a/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
 +++ b/src/renderer/src/components/plugins/view/plugin-view-request-handler.ts
 @@ -1,6 +1,7 @@
@@ -293,7 +319,7 @@ index 2a2036af7d40d4dc230e18106807bad03d3319bd..a66a889e6734abd4bde6b7e92145a5a7
  import { restoreActedPanel, settleAndActOnPanel } from './plugin-view-capture-acts'
  import { pluginPanelNotShownReason } from './plugin-view-shown'
  import { openPluginPageView } from '../rail-pages/plugin-page-view-request'
-@@ -90,8 +93,11 @@ function showWorkspace(requestId: string, leaveSettings: boolean): Failure | nul
+@@ -96,8 +99,11 @@ function showWorkspace(requestId: string, leaveSettings: boolean): Failure | nul
    return null
  }
  
@@ -306,7 +332,7 @@ index 2a2036af7d40d4dc230e18106807bad03d3319bd..a66a889e6734abd4bde6b7e92145a5a7
  ): Promise<PluginViewReply> {
    const { requestId, pluginKey, panelId, capture } = request
    // Why fetch first: a folder `dev load` just added is not in this window's list yet.
-@@ -108,7 +114,9 @@ async function openPanel(
+@@ -114,7 +120,9 @@ async function openPanel(
    }
    const page = openPluginPageView(request, tabKey, capturePanel)
    if (page) {
@@ -317,7 +343,7 @@ index 2a2036af7d40d4dc230e18106807bad03d3319bd..a66a889e6734abd4bde6b7e92145a5a7
    }
    if (capture?.ifShown) {
      // Never open or switch: the person may have moved on to another tab.
-@@ -124,12 +132,29 @@ async function openPanel(
+@@ -130,12 +138,29 @@ async function openPanel(
    const state = useAppStore.getState()
    state.setRightSidebarTab(tabKey)
    state.setRightSidebarOpen(true)
@@ -347,13 +373,13 @@ index 2a2036af7d40d4dc230e18106807bad03d3319bd..a66a889e6734abd4bde6b7e92145a5a7
  async function capturePanel(
    requestId: string,
    tabKey: string,
-@@ -238,12 +263,13 @@ async function openEditor(
+@@ -252,12 +277,13 @@ async function openEditor(
  }
  
  export async function handlePluginViewRequest(
 -  request: PluginViewRequest
 +  request: PluginViewRequest,
-+  ticket: PluginPanelFocusTicket | null
++  ticket: PluginPanelFocusTicket | null = null
  ): Promise<PluginViewReply> {
    try {
      switch (request.kind) {
@@ -372,11 +398,11 @@ index 0000000000000000000000000000000000000000..e40a5a15c0754355cfba6102cb5f6ffa
 +// Hosts with it give a panel the keyboard on `plugins.open` with `focus`; older ones strip the field.
 +export const PLUGIN_OPEN_FOCUS_RUNTIME_CAPABILITY = 'plugins.open-focus.v1' as const
 diff --git a/src/shared/plugins/view/plugin-view-protocol.ts b/src/shared/plugins/view/plugin-view-protocol.ts
-index e7a6bca14e6e46a2ed6412dbb1c8b9ee0e08c837..2e9ea0787f8811531a93166d5ecae1f44ffa32cd 100644
+index e231099dce53684be1bb49a71530d95207ec5a59..37db4775421fa16c766f2337c1f5c1c618a05e22 100644
 --- a/src/shared/plugins/view/plugin-view-protocol.ts
 +++ b/src/shared/plugins/view/plugin-view-protocol.ts
-@@ -57,7 +57,14 @@ export type PluginViewEditorCapture = {
- }
+@@ -64,7 +64,14 @@ export const PLUGIN_CHAT_REFUSED_CODE = 'chat_refused'
+ export type PluginViewWslHost = { environmentId: string; running: boolean }
  
  export type PluginViewRequestBody =
 -  | { kind: 'open-panel'; pluginKey: string; panelId: string; capture?: PluginViewCapture }
@@ -391,7 +417,7 @@ index e7a6bca14e6e46a2ed6412dbb1c8b9ee0e08c837..2e9ea0787f8811531a93166d5ecae1f4
    | {
        kind: 'open-editor'
        pluginKey: string
-@@ -149,3 +156,6 @@ export const PLUGIN_EDITOR_SUBSCRIBE_TIMEOUT_MS = 5_000
+@@ -177,3 +184,6 @@ export const PLUGIN_EDITOR_SUBSCRIBE_TIMEOUT_MS = 5_000
  
  /** An `ifShown` capture found another tab, a closed sidebar or another view on screen. */
  export const PLUGIN_VIEW_NOT_SHOWN_CODE = 'not_shown'
@@ -399,7 +425,7 @@ index e7a6bca14e6e46a2ed6412dbb1c8b9ee0e08c837..2e9ea0787f8811531a93166d5ecae1f4
 +/** `open --focus` showed the panel, but its frame did not take the keyboard. */
 +export const PLUGIN_VIEW_NOT_FOCUSED_CODE = 'not_focused'
 diff --git a/src/shared/remote-runtime/protocol/protocol-version.ts b/src/shared/remote-runtime/protocol/protocol-version.ts
-index 9cbf1b387eaa0e19240d727571c98ba1cbb584bf..36f8daf71a2423992f2445f7b653bf0300704c9f 100644
+index 983ec2ccffdd8c9622d5803d7c7b74edcb4f55e3..e79ad529f372685523ff3127c43200ca8ed9259c 100644
 --- a/src/shared/remote-runtime/protocol/protocol-version.ts
 +++ b/src/shared/remote-runtime/protocol/protocol-version.ts
 @@ -16,6 +16,7 @@ import {
@@ -410,7 +436,7 @@ index 9cbf1b387eaa0e19240d727571c98ba1cbb584bf..36f8daf71a2423992f2445f7b653bf03
  import { MCP_SERVERS_RUNTIME_CAPABILITY } from '../../mcp-servers/mcp-servers-capability'
  import { BROWSER_RUNTIME_CAPABILITIES } from '../../browser/runtime/browser-runtime-capabilities'
  import {
-@@ -107,7 +108,8 @@ export const RUNTIME_CAPABILITIES = /* @__PURE__ */ (() =>
+@@ -108,7 +109,8 @@ export const RUNTIME_CAPABILITIES = /* @__PURE__ */ (() =>
      ...TASK_SOURCE_RUNTIME_CAPABILITIES,
      ...AI_VAULT_RUNTIME_CAPABILITIES,
      ...BOT_RUNTIME_CAPABILITIES,

@@ -1,4 +1,4 @@
-From 9a77de411caa90fc80fca5ee2baeae62fdd96a29 Mon Sep 17 00:00:00 2001
+From 1f64601d81e5bea73244e27c3c3e30085416f6d7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 17:20:54 +0000
 Subject: [PATCH] feat(navigation): Back and Forward step through what was
@@ -8,7 +8,7 @@ Opening something inside a view is now its own step: an item, panel tab or setti
 Settings section, a tab, skill, artifact or plugin of the other pages. Views report what is open in them through one
 hook, so typing, scrolling and folding stay out.
 
-A plugin page or panel adds its own steps with `history.push` (host API 1.13): a small JSON state and
+A plugin page or panel adds its own steps with `history.push` (host API 1.14): a small JSON state and
 a title. Orca hands the state back with `history.restore`, or through `history.read` when it had to
 open the page first. The window answers these calls itself, so they also work for a page of a paired
 server whose Orca is older. Ten steps in ten seconds at most, 2 KB each, and only while shown.
@@ -28,7 +28,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../host-api/plugin-host-method-bindings.ts   |   2 +
  .../components/artifacts/ArtifactsPage.tsx    |   5 +-
  .../bots/panel/BotActivityPanel.tsx           |   2 +
- .../bots/settings-view/BotSettingsView.tsx    |   2 +
+ .../bots/settings-view/BotSettingsView.tsx    |   6 +-
  .../settings-view/use-bot-settings-history.ts |  28 ++++
  .../plugins/frames/plugin-frame-host-lanes.ts |   7 +-
  .../plugins/frames/plugin-frame-host.ts       |  18 ++-
@@ -47,8 +47,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../settings/page/use-settings-place.ts       |  29 ++++
  .../components/skills/catalog/SkillsList.tsx  |   4 +
  .../task-page/use-task-page-provider-state.ts |   8 +
- src/renderer/src/lib/bot-group-home-return.ts |   3 +-
- .../lib/bots/settings/bot-settings-place.ts   |  56 +++++--
+ src/renderer/src/lib/bot-group-home-return.ts |   4 +-
+ .../lib/bots/settings/bot-settings-place.ts   |  54 +++++--
  .../worktree-nav-view-history-replay.ts       |  30 +++-
  .../saved-screen-history.test.ts              |  16 +-
  .../screen-history/saved-screen-history.ts    |  31 +++-
@@ -56,19 +56,19 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../screen-history/workspace-screen-layout.ts |  60 ++++++--
  .../workspace-screen-recorder.ts              |  57 ++++++-
  .../src/store/navigation/view-places.ts       |  75 ++++++++++
- .../store/slices/ui/ui-slice-task-actions.ts  |  11 +-
+ .../store/slices/ui/ui-slice-task-actions.ts  |  10 +-
  .../slices/ui/workspace-navigation-entry.ts   |  27 +++-
- .../slices/ui/workspace-navigation-history.ts |  51 +++++--
+ .../slices/ui/workspace-navigation-history.ts |  52 +++++--
  .../slices/ui/workspace-screen-entry.test.ts  |  71 ++++++++-
  .../store/slices/ui/workspace-screen-entry.ts |  98 +++++++++++-
  .../plugins/frames/plugin-frame-bridge.ts     |   4 +-
  .../plugins/frames/plugin-panel-shell.ts      |   4 +-
- .../plugins/workers/plugin-host-api-1-13.ts   |   2 +
+ .../plugins/workers/plugin-host-api-1-14.ts   |   2 +
  .../workers/plugin-host-api-history.ts        |  67 +++++++++
  .../workers/plugin-host-api-panel-methods.ts  |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../workers/plugin-host-method-spec.ts        |   1 +
- 53 files changed, 1152 insertions(+), 92 deletions(-)
+ 53 files changed, 1154 insertions(+), 93 deletions(-)
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-history-method-bindings.ts
  create mode 100644 src/renderer/src/components/bots/settings-view/use-bot-settings-history.ts
  create mode 100644 src/renderer/src/components/plugins/frames/use-plugin-frame-history.test.tsx
@@ -77,11 +77,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/renderer/src/components/settings/page/use-settings-place.ts
  create mode 100644 src/renderer/src/lib/workspace/screen-history/use-view-place.ts
  create mode 100644 src/renderer/src/store/navigation/view-places.ts
- create mode 100644 src/shared/plugins/workers/plugin-host-api-1-13.ts
+ create mode 100644 src/shared/plugins/workers/plugin-host-api-1-14.ts
  create mode 100644 src/shared/plugins/workers/plugin-host-api-history.ts
 
 diff --git a/config/oxlint-plugins/app-store-action-keys.mjs b/config/oxlint-plugins/app-store-action-keys.mjs
-index 08726c0fe31c28327ed50419da0f6ade860ed9d8..849058aad42222f4cbc5c3fac49c89908141def0 100644
+index 6aff732215becd5b6866091d28d6f5d8e996f26f..a09c31f6a71ecb37c24f49c697110b108c190c83 100644
 --- a/config/oxlint-plugins/app-store-action-keys.mjs
 +++ b/config/oxlint-plugins/app-store-action-keys.mjs
 @@ -86,6 +86,7 @@ const ACTION_KEY_LIST = [
@@ -93,7 +93,7 @@ index 08726c0fe31c28327ed50419da0f6ade860ed9d8..849058aad42222f4cbc5c3fac49c8990
    'hydrateWorkspaceSession hydrateWorkspaceSpaceFromCache importCookiesFromBrowser',
    'importCookiesToProfile importNestedRepos initGitHubCache',
 @@ -133,6 +134,7 @@ const ACTION_KEY_LIST = [
-   'recordClientHostedBrowserCloseIntents recordClosedChatTab recordFeatureInteraction',
+   'recordClientHostedBrowserCloseIntents recordClosedChatTab recordClosedTerminalTab recordFeatureInteraction',
    'recordPairedTerminalTabCloseIntent recordSshRepoReadoptions recordTaskOpenAct recordTaskRepoPick recordTerminalInput',
    'recordViewVisit recordWorkspaceDocVisit recordWorktreeVisit',
 +  'recordScreenVisit',
@@ -101,15 +101,15 @@ index 08726c0fe31c28327ed50419da0f6ade860ed9d8..849058aad42222f4cbc5c3fac49c8990
    'refreshClaudeUsage refreshCodexRateLimitsForTarget refreshCodexUsage',
    'refreshCopilotRateLimits refreshCurrentOrcaProfileAuth refreshCursorRateLimits',
 diff --git a/docs/reference/plugin-host-api.md b/docs/reference/plugin-host-api.md
-index e0694a07814c0b97c3a925c94cfcd9cef2e11ad1..5f6735e5f7e70c49e39f33d87dcd49dbc813d5a2 100644
+index 360b14e6901e9bd0e3c2cc9d02057cafef97687d..e13778484b61a52ae587b914a33a2b31d7cdf7e2 100644
 --- a/docs/reference/plugin-host-api.md
 +++ b/docs/reference/plugin-host-api.md
 @@ -2,7 +2,7 @@
  
  <!-- Generated by `pnpm generate:plugin-schemas` from src/shared/plugins. Do not edit. -->
  
--Host API 1.12 (`"pluginApi": 1`). Workers call a method with `await orca.host.call(name, params)`; panels and custom editors call the same methods through `window.orca.host.call(name, params)`. Each method lists the surfaces allowed to call it; any other surface gets `not_permitted`. `orca.host.has(name)` answers synchronously whether this Orca offers a method on the current surface, and `orca.api` is `{ major, minor }`. See [Plugin authoring](./plugin-authoring.md) for the frame API.
-+Host API 1.13 (`"pluginApi": 1`). Workers call a method with `await orca.host.call(name, params)`; panels and custom editors call the same methods through `window.orca.host.call(name, params)`. Each method lists the surfaces allowed to call it; any other surface gets `not_permitted`. `orca.host.has(name)` answers synchronously whether this Orca offers a method on the current surface, and `orca.api` is `{ major, minor }`. See [Plugin authoring](./plugin-authoring.md) for the frame API.
+-Host API 1.13 (`"pluginApi": 1`). Workers call a method with `await orca.host.call(name, params)`; panels and custom editors call the same methods through `window.orca.host.call(name, params)`. Each method lists the surfaces allowed to call it; any other surface gets `not_permitted`. `orca.host.has(name)` answers synchronously whether this Orca offers a method on the current surface, and `orca.api` is `{ major, minor }`. See [Plugin authoring](./plugin-authoring.md) for the frame API.
++Host API 1.14 (`"pluginApi": 1`). Workers call a method with `await orca.host.call(name, params)`; panels and custom editors call the same methods through `window.orca.host.call(name, params)`. Each method lists the surfaces allowed to call it; any other surface gets `not_permitted`. `orca.host.has(name)` answers synchronously whether this Orca offers a method on the current surface, and `orca.api` is `{ major, minor }`. See [Plugin authoring](./plugin-authoring.md) for the frame API.
  
  Every call is checked against the capabilities the user approved, and params are validated before Orca runs anything: params are strict, so a field this Orca does not know is refused with `invalid_params` instead of being dropped. Mutations are recorded in the audit log as `plugin:<publisher>.<id>`.
  
@@ -117,9 +117,9 @@ index e0694a07814c0b97c3a925c94cfcd9cef2e11ad1..5f6735e5f7e70c49e39f33d87dcd49db
  | [`settings.set`](#settingsset) | `settings:own` | worker, panel, editor | yes | 1.0 | Writes one setting the plugin owns. |
  | [`shell.openExternal`](#shellopenexternal) | none | panel, editor | no | 1.1 | Opens an http:, https: or mailto: URL in the default browser. Needs a click or key press in the frame; desktop app only. Orca asks the person before an http(s) host the plugin was not allowed; `opened` is false if they cancel. |
  | [`files.saveAs`](#filessaveas) | none | panel, editor | yes | 1.1 | Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only. |
-+| [`history.push`](#historypush) | none | panel | no | 1.13 | Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. |
-+| [`history.replace`](#historyreplace) | none | panel | no | 1.13 | Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. |
-+| [`history.read`](#historyread) | none | panel | no | 1.13 | The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page. |
++| [`history.push`](#historypush) | none | panel | no | 1.14 | Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. |
++| [`history.replace`](#historyreplace) | none | panel | no | 1.14 | Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. |
++| [`history.read`](#historyread) | none | panel | no | 1.14 | The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page. |
  | [`plugin.request`](#pluginrequest) | none | panel, editor | no | 1.2 | Asks the plugin's own worker to run the handler it registered with `orca.panels.handle(name)`, starting the worker if needed; resolves with what the handler returned. `unknown_method` when no handler has that name. |
  | [`agents.list`](#agentslist) | `agent:read` | worker, panel, editor | no | 1.2 (`workspaceId`: 1.10) | The agents in the focused workspace, or in the one `workspaceId` names (rejected when no workspace has it): their terminal, title, agent kind, status, session and dispatched task. `agent.status.changed` reports each change after. `blocked` and `waiting` both mean the agent needs a person; which one appears depends on the agent. |
  | [`events.subscribe`](#eventssubscribe) | none | panel, editor | no | 1.2 | Delivers a workspace, agent or editor event to this panel as `orca.on(event)`; needs the event's read capability, when it has one. The frame APIs call it for you. |
@@ -154,11 +154,11 @@ index e0694a07814c0b97c3a925c94cfcd9cef2e11ad1..5f6735e5f7e70c49e39f33d87dcd49db
  ### `plugin.request`
  
  Asks the plugin's own worker to run the handler it registered with `orca.panels.handle(name)`, starting the worker if needed; resolves with what the handler returned. `unknown_method` when no handler has that name.
-@@ -474,3 +501,4 @@ The first Orca release with each minor, which is what `engines.orca` must reach
- | 1.10 | 1.4.260 |
- | 1.11 | 1.4.317 |
- | 1.12 | 1.4.317 |
-+| 1.13 | 1.4.317 |
+@@ -475,3 +502,4 @@ The first Orca release with each minor, which is what `engines.orca` must reach
+ | 1.11 | 1.4.328 |
+ | 1.12 | 1.4.329 |
+ | 1.13 | 1.4.329 |
++| 1.14 | 1.4.329 |
 diff --git a/examples/plugins/hello-page/page.html b/examples/plugins/hello-page/page.html
 index 3df6eb0ab29d010e802a193b0f4cef623d9263cc..1ef120535056350f7d6bcf13f79d9e60601bd658 100644
 --- a/examples/plugins/hello-page/page.html
@@ -232,7 +232,7 @@ index cc58185a7036107c41eb6acad00c8430e5d4fff6..417a46464202b8b72938036304b78751
      "plugin.request": { params: { name: string; input?: JsonValue; timeoutMs?: number }; result: { output: JsonValue } }
      /** The agents in the focused workspace, or in the one `workspaceId` names (rejected when no workspace has it): their terminal, title, agent kind, status, session and dispatched task. `agent.status.changed` reports each change after. `blocked` and `waiting` both mean the agent needs a person; which one appears depends on the agent. */
 diff --git a/resources/plugins/types/orca-frame.d.ts b/resources/plugins/types/orca-frame.d.ts
-index 621ae6708e69eb09528d2027ef9c14f2473ac563..2eebbaacf39b584714943edf3e46e91baa9dace7 100644
+index 621ae6708e69eb09528d2027ef9c14f2473ac563..4b5978d158dad429b09c0eaa8747557173f8f941 100644
 --- a/resources/plugins/types/orca-frame.d.ts
 +++ b/resources/plugins/types/orca-frame.d.ts
 @@ -6,6 +6,7 @@ declare module 'orca/frame' {
@@ -247,20 +247,20 @@ index 621ae6708e69eb09528d2027ef9c14f2473ac563..2eebbaacf39b584714943edf3e46e91b
    export type FrameEvents = PluginEvents & {
      /** The `--orca-*` variables and the `light`/`dark` class on `<html>` already changed. */
      theme: FrameTheme
-+    /** HTML pages and panels (host API 1.13): Back or Forward reached one of the steps you added with
++    /** HTML pages and panels (host API 1.14): Back or Forward reached one of the steps you added with
 +     *  `history.push`; null is your first view. Show it without pushing again. */
 +    'history.restore': { step: HostResult<'history.read'>['step'] }
      /** Custom editors: a new document; `orca.document.onDidChange` is the usual way to listen. */
      'editor.document': EditorDocument
      /** Custom editors: post pending edits before a save; Orca waits for a returned promise. */
 diff --git a/resources/plugins/types/orca-host.d.ts b/resources/plugins/types/orca-host.d.ts
-index 4d3b4c4ea737a955c696881b0d23e81f0c7069fc..ca2fa195c3d376077c142eecc7d8e893cd2d294e 100644
+index 3b2da6afa2e184385ace77182f637b43859187c2..545eb675c3ca1269719121a43f3b1793fa2362e1 100644
 --- a/resources/plugins/types/orca-host.d.ts
 +++ b/resources/plugins/types/orca-host.d.ts
 @@ -1,5 +1,5 @@
  // Generated by `pnpm generate:plugin-author-typings` from src/shared/plugins. Do not edit.
--// Host API 1.12 types shared by frames (`window.orca`) and workers (`activate(orca)`).
-+// Host API 1.13 types shared by frames (`window.orca`) and workers (`activate(orca)`).
+-// Host API 1.13 types shared by frames (`window.orca`) and workers (`activate(orca)`).
++// Host API 1.14 types shared by frames (`window.orca`) and workers (`activate(orca)`).
  
  declare module 'orca/host' {
    // Why from 'orca': authors declare `PluginRequests` and `PluginPanelEvents` there once, and
@@ -268,19 +268,19 @@ index 4d3b4c4ea737a955c696881b0d23e81f0c7069fc..ca2fa195c3d376077c142eecc7d8e893
        result: { status: "saved" | "cancelled" }
        surfaces: "panel" | "editor"
      }
-+    /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. Since host API 1.13. */
++    /** Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden. Since host API 1.14. */
 +    "history.push": {
 +      params: { state: JsonValue; title: string }
 +      result: { ok: true }
 +      surfaces: "panel"
 +    }
-+    /** Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. Since host API 1.13. */
++    /** Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden. Since host API 1.14. */
 +    "history.replace": {
 +      params: { state: JsonValue; title: string }
 +      result: { ok: true }
 +      surfaces: "panel"
 +    }
-+    /** The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page. Since host API 1.13. */
++    /** The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page. Since host API 1.14. */
 +    "history.read": {
 +      params: Record<string, never> | undefined
 +      result: { step: { state: JsonValue; title: string } | null }
@@ -290,14 +290,14 @@ index 4d3b4c4ea737a955c696881b0d23e81f0c7069fc..ca2fa195c3d376077c142eecc7d8e893
      "plugin.request": {
        params: { name: string; input?: JsonValue; timeoutMs?: number }
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 895c89331ce4d41eabee3b2030a61a8af12cd584..3317ec4ea2a8cbfd7ea59f763971c0d56395e27c 100644
+index 3b00b5fb1e1d5e03fdc09a9c1d26b4a304400bfb..dbcbce16ac303f77da8d1dafebff2c6c8cbcb29a 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -3922,6 +3922,7 @@ const ORCA_PLUGIN_AUTHORING_EVENTS_REFERENCE_MARKDOWN = [
    "## Frame events (`orca.on(event, handler)` in HTML panels and custom editors)",
    "",
    "- `theme: FrameTheme`: The `--orca-*` variables and the `light`/`dark` class on `<html>` already changed.",
-+  "- `'history.restore': { step: HostResult<'history.read'>['step'] }`: HTML pages and panels (host API 1.13): Back or Forward reached one of the steps you added with `history.push`; null is your first view. Show it without pushing again.",
++  "- `'history.restore': { step: HostResult<'history.read'>['step'] }`: HTML pages and panels (host API 1.14): Back or Forward reached one of the steps you added with `history.push`; null is your first view. Show it without pushing again.",
    "- `'editor.document': EditorDocument`: Custom editors: a new document; `orca.document.onDidChange` is the usual way to listen.",
    "- `'editor.flush': undefined`: Custom editors: post pending edits before a save; Orca waits for a returned promise.",
    "",
@@ -305,8 +305,8 @@ index 895c89331ce4d41eabee3b2030a61a8af12cd584..3317ec4ea2a8cbfd7ea59f763971c0d5
    "",
    "<!-- Generated by config/scripts/generate-plugin-authoring-skill-references.mjs. Do not edit. -->",
    "",
--  "Host API 1.12 (`\"pluginApi\": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.",
-+  "Host API 1.13 (`\"pluginApi\": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.",
+-  "Host API 1.13 (`\"pluginApi\": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.",
++  "Host API 1.14 (`\"pluginApi\": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.",
    "",
    "## Methods per surface",
    "",
@@ -320,37 +320,37 @@ index 895c89331ce4d41eabee3b2030a61a8af12cd584..3317ec4ea2a8cbfd7ea59f763971c0d5
    "  `(params: { url: string }) => { opened: boolean; reason?: \"cancelled\" | \"consent-unavailable\" }`",
    "- `files.saveAs` (no capability; panel, editor; since 1.1; needs a user gesture): Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only.",
    "  `(params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: \"saved\" | \"cancelled\" }`",
-+  "- `history.push` (no capability; panel; since 1.13): Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.",
++  "- `history.push` (no capability; panel; since 1.14): Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.",
 +  "  `(params: { state: JSON; title: string }) => { ok: true }`",
-+  "- `history.replace` (no capability; panel; since 1.13): Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden.",
++  "- `history.replace` (no capability; panel; since 1.14): Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden.",
 +  "  `(params: { state: JSON; title: string }) => { ok: true }`",
-+  "- `history.read` (no capability; panel; since 1.13): The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page.",
++  "- `history.read` (no capability; panel; since 1.14): The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page.",
 +  "  `(params?: {}) => { step: { state: JSON; title: string } | null }`",
    "- `plugin.request` (no capability; panel, editor; since 1.2): Asks the plugin's own worker to run the handler it registered with `orca.panels.handle(name)`, starting the worker if needed; resolves with what the handler returned. `unknown_method` when no handler has that name.",
    "  `(params: { name: string; input?: JSON; timeoutMs?: number }) => { output: JSON }`",
    "- `agents.list` (capability `agent:read`; worker, panel, editor; since 1.2; `workspaceId` since 1.10): The agents in the focused workspace, or in the one `workspaceId` names (rejected when no workspace has it): their terminal, title, agent kind, status, session and dispatched task. `agent.status.changed` reports each change after. `blocked` and `waiting` both mean the agent needs a person; which one appears depends on the agent.",
 diff --git a/src/cli/skills/guides/orca-plugin-authoring/references/events.md b/src/cli/skills/guides/orca-plugin-authoring/references/events.md
-index c14251a136df264771d0fcaf0c3f4bc4fe9a8962..96ca3519bfb78b7c524e849bce52b862578924f0 100644
+index c14251a136df264771d0fcaf0c3f4bc4fe9a8962..1aaa4119ce8e39829022084a637e4b419e1d3332 100644
 --- a/src/cli/skills/guides/orca-plugin-authoring/references/events.md
 +++ b/src/cli/skills/guides/orca-plugin-authoring/references/events.md
 @@ -20,6 +20,7 @@ List each in `contributes.events` (`{ "on": "<event>" }`), with `main`, the `tru
  ## Frame events (`orca.on(event, handler)` in HTML panels and custom editors)
  
  - `theme: FrameTheme`: The `--orca-*` variables and the `light`/`dark` class on `<html>` already changed.
-+- `'history.restore': { step: HostResult<'history.read'>['step'] }`: HTML pages and panels (host API 1.13): Back or Forward reached one of the steps you added with `history.push`; null is your first view. Show it without pushing again.
++- `'history.restore': { step: HostResult<'history.read'>['step'] }`: HTML pages and panels (host API 1.14): Back or Forward reached one of the steps you added with `history.push`; null is your first view. Show it without pushing again.
  - `'editor.document': EditorDocument`: Custom editors: a new document; `orca.document.onDidChange` is the usual way to listen.
  - `'editor.flush': undefined`: Custom editors: post pending edits before a save; Orca waits for a returned promise.
  
 diff --git a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
-index 473ba28dab7d65c74b521fda3412b3a32b2d3b19..ed8e5de23a306dfa2c9250c7ba4ff6be0ff8282f 100644
+index a763d844b17c92507c4b31035077e4b1cf2d3457..e39229257fefc765a5dbd50027924acb2ccf3c8c 100644
 --- a/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 +++ b/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md
 @@ -2,12 +2,12 @@
  
  <!-- Generated by config/scripts/generate-plugin-authoring-skill-references.mjs. Do not edit. -->
  
--Host API 1.12 (`"pluginApi": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.
-+Host API 1.13 (`"pluginApi": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.
+-Host API 1.13 (`"pluginApi": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.
++Host API 1.14 (`"pluginApi": 1`). Call `host.call(method, params, { signal })`; a surface not listed for a method gets `not_permitted`. Params are strict: a field this Orca does not know is refused with `invalid_params`, so check `host.has(method)` or `api.minor` before using a method newer than your `engines.orca` floor. Each call also needs the manifest capability and the user's approval.
  
  ## Methods per surface
  
@@ -364,11 +364,11 @@ index 473ba28dab7d65c74b521fda3412b3a32b2d3b19..ed8e5de23a306dfa2c9250c7ba4ff6be
    `(params: { url: string }) => { opened: boolean; reason?: "cancelled" | "consent-unavailable" }`
  - `files.saveAs` (no capability; panel, editor; since 1.1; needs a user gesture): Offers data (a string or ArrayBuffer, up to 64 MiB) in Orca's save dialog; the plugin never learns the path. Needs a click or key press in the frame; desktop app only.
    `(params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }) => { status: "saved" | "cancelled" }`
-+- `history.push` (no capability; panel; since 1.13): Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.
++- `history.push` (no capability; panel; since 1.14): Adds a step to Orca's Back/Forward history for what this HTML page or panel now shows, and drops Forward. `state` is any JSON up to 2048 bytes: ids, never secrets, as it is saved in plain text. Orca hands it back with `history.restore`. At most 10 in 10 s, then `rate_limited`; `unavailable` while hidden.
 +  `(params: { state: JSON; title: string }) => { ok: true }`
-+- `history.replace` (no capability; panel; since 1.13): Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden.
++- `history.replace` (no capability; panel; since 1.14): Changes the current step instead of adding one, such as for a filter. `unavailable` while hidden.
 +  `(params: { state: JSON; title: string }) => { ok: true }`
-+- `history.read` (no capability; panel; since 1.13): The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page.
++- `history.read` (no capability; panel; since 1.14): The step to show, or null for the first view. Read it once at start, after listening for `history.restore`: Back, Forward or a restart may have opened the page.
 +  `(params?: {}) => { step: { state: JSON; title: string } | null }`
  - `plugin.request` (no capability; panel, editor; since 1.2): Asks the plugin's own worker to run the handler it registered with `orca.panels.handle(name)`, starting the worker if needed; resolves with what the handler returned. `unknown_method` when no handler has that name.
    `(params: { name: string; input?: JSON; timeoutMs?: number }) => { output: JSON }`
@@ -394,7 +394,7 @@ index 0000000000000000000000000000000000000000..1b90846583fb012cbc68367c13a04f6c
 +  'history.read': bind(PLUGIN_HOST_API['history.read'], noHistory)
 +} satisfies Record<string, BoundPluginHostMethod>
 diff --git a/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts b/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
-index 6dd19801348ce214ab34790e49da08dbc5a8b590..180ebb0f5b336db506b2a783e42c5f496eedc832 100644
+index 174159930acfa3ea686876b737be7b6ed8f2a058..ada653141a9fd6bf15cb741eedbe0d9834d9fc17 100644
 --- a/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
 +++ b/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts
 @@ -29,6 +29,7 @@ import {
@@ -405,7 +405,7 @@ index 6dd19801348ce214ab34790e49da08dbc5a8b590..180ebb0f5b336db506b2a783e42c5f49
  import { PLUGIN_WORKSPACE_ACTION_HANDLERS } from './plugin-host-workspace-method-bindings'
  import { PLUGIN_TERMINAL_ACTION_HANDLERS } from './plugin-host-terminal-method-bindings'
  import { PLUGIN_WORKSPACE_CREATE_HANDLERS } from './plugin-host-workspace-create-bindings'
-@@ -279,6 +280,7 @@ const HANDLERS: Record<PluginHostMethodName, BoundPluginHostMethod> = {
+@@ -291,6 +292,7 @@ const HANDLERS: Record<PluginHostMethodName, BoundPluginHostMethod> = {
    ...PLUGIN_PANEL_BRIDGE_HANDLERS,
    ...PLUGIN_STATUS_BAR_HANDLERS,
    ...PLUGIN_BADGE_HANDLERS,
@@ -414,7 +414,7 @@ index 6dd19801348ce214ab34790e49da08dbc5a8b590..180ebb0f5b336db506b2a783e42c5f49
    ...PLUGIN_PROJECT_VISIBILITY_HANDLERS,
    ...PLUGIN_TERMINAL_ACTION_HANDLERS,
 diff --git a/src/renderer/src/components/artifacts/ArtifactsPage.tsx b/src/renderer/src/components/artifacts/ArtifactsPage.tsx
-index 2f60514c24b8287be7d3f375d046c198d80b6616..657ff36081f3a3277df029e02a696b37266c60e5 100644
+index 7e8ef5528b6b15b40808bdb58098b9a3b2079779..9966b04cf9553dd44fb351d2ad9bf07dbe2d7cea 100644
 --- a/src/renderer/src/components/artifacts/ArtifactsPage.tsx
 +++ b/src/renderer/src/components/artifacts/ArtifactsPage.tsx
 @@ -1,4 +1,5 @@
@@ -423,7 +423,7 @@ index 2f60514c24b8287be7d3f375d046c198d80b6616..657ff36081f3a3277df029e02a696b37
  import { useAppStoreKey } from '@/store/use-app-store-keys'
  import { useTranslate } from '@/i18n/use-translate'
  import { useOrcaTeamFeatureBlocked } from '@/lib/orca-team-policy'
-@@ -86,7 +87,9 @@ export default function ArtifactsPage(): React.JSX.Element {
+@@ -87,7 +88,9 @@ export default function ArtifactsPage(): React.JSX.Element {
        ? null
        : (artifacts.find(({ artifact }) => artifact.slug === selectedSlug) ?? null)
  
@@ -435,10 +435,10 @@ index 2f60514c24b8287be7d3f375d046c198d80b6616..657ff36081f3a3277df029e02a696b37
      setSelectedSlug(null)
    }
 diff --git a/src/renderer/src/components/bots/panel/BotActivityPanel.tsx b/src/renderer/src/components/bots/panel/BotActivityPanel.tsx
-index 322ca07e3b4c87ab47630b0bb16f55e832d58d46..da3d7b0bbcb9112ce178ebb97ded0947f87720e6 100644
+index 3a9c793479e9020f8df2f288ba442e56ac63edb2..e7432c6d19d60c27d2a524c90f4ee3ca49fc7093 100644
 --- a/src/renderer/src/components/bots/panel/BotActivityPanel.tsx
 +++ b/src/renderer/src/components/bots/panel/BotActivityPanel.tsx
-@@ -41,6 +41,7 @@ import {
+@@ -43,6 +43,7 @@ import {
    setBotSettingsPlace,
    useBotSettingsPlace
  } from '@/lib/bots/settings/bot-settings-place'
@@ -446,7 +446,7 @@ index 322ca07e3b4c87ab47630b0bb16f55e832d58d46..da3d7b0bbcb9112ce178ebb97ded0947
  import { BotSettingsView } from '../settings-view/BotSettingsView'
  import {
    BOT_ITEM_GROUP_IDS,
-@@ -124,6 +125,7 @@ function BotActivityForBot({ bot }: { bot: Bot }): React.JSX.Element {
+@@ -126,6 +127,7 @@ function BotActivityForBot({ bot }: { bot: Bot }): React.JSX.Element {
  
  function BotActivityOrSettings({ bot }: { bot: Bot }): React.JSX.Element {
    const settings = useBotSettingsPlace('panel', bot)
@@ -455,25 +455,29 @@ index 322ca07e3b4c87ab47630b0bb16f55e832d58d46..da3d7b0bbcb9112ce178ebb97ded0947
    if (!settings) {
      return (
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
-index 8eb386bee9de24d643df829543ed7e513c612ee3..c70db30f7b3583ea269d6d26f266e9fc36e21b78 100644
+index 8eb663a76844c40bd623fe53d5e34c53242ad7ba..1365e8e7759c2d7247c8e18acdfa8812f4c3524d 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsView.tsx
-@@ -26,6 +26,7 @@ import {
-   BotSettingsLeaveGuardContext
- } from './bot-settings-leave-guard'
- import {
-+  holdBotSettingsLeaveCheck,
-   type BotSettingsHost,
+@@ -30,6 +30,7 @@ import {
    type BotSettingsPage,
    botSettingsPageTitle,
-@@ -174,6 +175,7 @@ export function BotSettingsView({
-     [bot]
+   botSettingsKey,
++  registerBotSettingsPageLeave,
+   registerBotSettingsPanelLeave,
+   setBotSettingsPlace,
+   useBotSettingsPlace
+@@ -176,7 +177,10 @@ export function BotSettingsView({
    )
    const guards = useMemo(() => createBotSettingsLeaveGuards(), [])
-+  useEffect(() => holdBotSettingsLeaveCheck(host, guards.ask), [guards, host])
+   useEffect(
+-    () => (host === 'panel' ? registerBotSettingsPanelLeave(guards.ask) : undefined),
++    () =>
++      host === 'panel'
++        ? registerBotSettingsPanelLeave(guards.ask)
++        : registerBotSettingsPageLeave(guards.ask),
+     [guards, host]
+   )
    // The subpage Back left, whose row takes focus on the root, and the root scroll position to restore.
-   const cameFrom = useRef<BotSettingsPage | null>(null)
-   const screenRef = useRef<HTMLElement | null>(null)
 diff --git a/src/renderer/src/components/bots/settings-view/use-bot-settings-history.ts b/src/renderer/src/components/bots/settings-view/use-bot-settings-history.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..db52e567f13dd2a61020d3698fa3a46c1f8c5a9f
@@ -509,7 +513,7 @@ index 0000000000000000000000000000000000000000..db52e567f13dd2a61020d3698fa3a46c
 +  })
 +}
 diff --git a/src/renderer/src/components/plugins/frames/plugin-frame-host-lanes.ts b/src/renderer/src/components/plugins/frames/plugin-frame-host-lanes.ts
-index 890af4ada75058f92db6767b07027faa69c976a0..a71e10603d2ef4ebb4c85cef57029eee011a1356 100644
+index 21c47b6702f29a24b0a6e354cfc7c69e6fa39765..2db2ed381da837cb243e5a21845c9bb1583e7b10 100644
 --- a/src/renderer/src/components/plugins/frames/plugin-frame-host-lanes.ts
 +++ b/src/renderer/src/components/plugins/frames/plugin-frame-host-lanes.ts
 @@ -16,6 +16,7 @@ import {
@@ -517,7 +521,7 @@ index 890af4ada75058f92db6767b07027faa69c976a0..a71e10603d2ef4ebb4c85cef57029eee
  } from '../../../../../shared/plugins/workers/plugin-host-api'
  import { PLUGIN_HOST_API_MAJOR } from '../../../../../shared/plugins/workers/plugin-host-api-major'
 +import { withoutPluginHistory } from '../../../../../shared/plugins/workers/plugin-host-api-history'
- import { getIntlLocale } from '@/i18n/i18n'
+ import { getUiIntlLocale } from '@/i18n/i18n'
  import { currentPluginFrameTheme } from './plugin-panel-design-token-css'
  
 @@ -69,9 +70,11 @@ export function pluginWebviewFrameWindow(webview: PluginFrameWebview): PluginFra
@@ -535,7 +539,7 @@ index 890af4ada75058f92db6767b07027faa69c976a0..a71e10603d2ef4ebb4c85cef57029eee
      protocol: PLUGIN_PROTOCOL_VERSION,
      surface,
 diff --git a/src/renderer/src/components/plugins/frames/plugin-frame-host.ts b/src/renderer/src/components/plugins/frames/plugin-frame-host.ts
-index b15663a651342b6e28526bf7f225b0019751e578..cd0552606b56af68e923866f5c3cf9b0975cb7d3 100644
+index bdc4a0366e4bea0ca853be303a9bd2bb0166b5a1..0fa11f168807e4e41157e36ad5ec631a315446d3 100644
 --- a/src/renderer/src/components/plugins/frames/plugin-frame-host.ts
 +++ b/src/renderer/src/components/plugins/frames/plugin-frame-host.ts
 @@ -23,6 +23,7 @@ import {
@@ -585,7 +589,7 @@ index b15663a651342b6e28526bf7f225b0019751e578..cd0552606b56af68e923866f5c3cf9b0
        respond(pluginFailure(request.id, pluginError('unavailable', 'plugin session is not ready')))
        return
 diff --git a/src/renderer/src/components/plugins/frames/use-paired-frame.ts b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
-index 148f6b6c2a0b39b17f5792289b91b7880972125c..f23fa20fb2d7493aafcea3c5b50e89ef75612cf8 100644
+index 9c9ed61390c3aa6d7f7eabd57f589137b5240a04..12df875af4963fefc89a75ddc0b30dc5ed8f087f 100644
 --- a/src/renderer/src/components/plugins/frames/use-paired-frame.ts
 +++ b/src/renderer/src/components/plugins/frames/use-paired-frame.ts
 @@ -47,6 +47,10 @@ export function useFocusedPairedFrameTarget(): PluginPairedFrameTarget | null {
@@ -851,7 +855,7 @@ index 0000000000000000000000000000000000000000..be942ce41a381436cabbebec466ab488
 +  )
 +}
 diff --git a/src/renderer/src/components/plugins/frames/use-plugin-frame-host.ts b/src/renderer/src/components/plugins/frames/use-plugin-frame-host.ts
-index 94191c22ef5824dfc730c0663284168c383253fb..4317168de53418055b0feb42692d89d979427fd4 100644
+index e96ac9148ee1b2d414c756871a141371f7effaa1..1e4d46bfc874a30d252b497956b8c026ee8cf79a 100644
 --- a/src/renderer/src/components/plugins/frames/use-plugin-frame-host.ts
 +++ b/src/renderer/src/components/plugins/frames/use-plugin-frame-host.ts
 @@ -10,7 +10,8 @@ import {
@@ -913,7 +917,7 @@ index 8761d9de250f0993b45690a262f8830b6b20e7d8..2ad96798a87b2fe2fd9d0c2213e64e12
  }
  
 diff --git a/src/renderer/src/components/plugins/list/PluginManager.tsx b/src/renderer/src/components/plugins/list/PluginManager.tsx
-index 19c36435a99449b008c48442e6c11f35ac3129bb..644cf023ab9c537ea91d5c143da60708688afe6c 100644
+index 9cc05306f30634043799850a9c43133710ba109f..44ee2c565e3dbe1b406b414d8c82d7bc2070cb3a 100644
 --- a/src/renderer/src/components/plugins/list/PluginManager.tsx
 +++ b/src/renderer/src/components/plugins/list/PluginManager.tsx
 @@ -4,6 +4,7 @@ import { translate } from '@/i18n/i18n'
@@ -960,7 +964,7 @@ index 0000000000000000000000000000000000000000..5b55b2c913c1063038879ed51ad773d2
 +  )
 +}
 diff --git a/src/renderer/src/components/rail-page/RailPageToolbar.tsx b/src/renderer/src/components/rail-page/RailPageToolbar.tsx
-index 3dff43981eba6951027931fd2246e0956241cdd1..24d6c4fc91f2c3686fdf1a3ae1d565c4aaee6248 100644
+index f01f5d6e4509a51b2b7a857cfc4e4a144b5694af..8ee94c90c8b75f137568172c88bc6b637ea33200 100644
 --- a/src/renderer/src/components/rail-page/RailPageToolbar.tsx
 +++ b/src/renderer/src/components/rail-page/RailPageToolbar.tsx
 @@ -1,4 +1,5 @@
@@ -1037,7 +1041,7 @@ index c4deaf5a9a54cd8d008b255468cd13ca7e6fbe00..39f1edbbdfe3d211faecb3967cb8f878
      return renderSettingsLoading(interactions, t)
    }
 diff --git a/src/renderer/src/components/settings/bots/BotConnectorsSection.tsx b/src/renderer/src/components/settings/bots/BotConnectorsSection.tsx
-index 83a4109b4acb6ea60d9d10a2734dfb9b094a8685..b723b042cb7d0e7f2c73371a6085b5f1b84ba0e4 100644
+index 8ea486a85ce4866237ec22f3294adb30a4a61ef7..877112fae6b7c5fdca1b2e94b2c9f6731e5a729c 100644
 --- a/src/renderer/src/components/settings/bots/BotConnectorsSection.tsx
 +++ b/src/renderer/src/components/settings/bots/BotConnectorsSection.tsx
 @@ -19,6 +19,7 @@ import {
@@ -1048,7 +1052,7 @@ index 83a4109b4acb6ea60d9d10a2734dfb9b094a8685..b723b042cb7d0e7f2c73371a6085b5f1
  import { BotDiscordCard } from '@/components/bots/discord/BotDiscordCard'
  import { BotGitHubCard } from '@/components/bots/github/BotGitHubCard'
  import { BotTelegramCard } from '@/components/bots/telegram/BotTelegramCard'
-@@ -201,6 +202,7 @@ export function BotConnectorsSection({
+@@ -212,6 +213,7 @@ export function BotConnectorsSection({
      entries,
      webhooks === null ? [...inventory.unresolved, 'webhooks'] : inventory.unresolved
    )
@@ -1057,7 +1061,7 @@ index 83a4109b4acb6ea60d9d10a2734dfb9b094a8685..b723b042cb7d0e7f2c73371a6085b5f1
    const rows = entries.map((entry) => (
      <BotConnectorEntryRow key={botConnectorRowKey(bot, entry.key)} bot={bot} entry={entry} />
 diff --git a/src/renderer/src/components/settings/bots/settings-bots-section-renderer.tsx b/src/renderer/src/components/settings/bots/settings-bots-section-renderer.tsx
-index 77de38f501b2707013876b471e7a4a474f3960dd..82b4f52247e0a510b7ec07e386e3d362053b650a 100644
+index b517526f26b72ca2fcb1eec7e90cd8e2d8c56f4f..ad0e660dff37978536785bb0bbc2c08f29426531 100644
 --- a/src/renderer/src/components/settings/bots/settings-bots-section-renderer.tsx
 +++ b/src/renderer/src/components/settings/bots/settings-bots-section-renderer.tsx
 @@ -12,8 +12,10 @@ import { BotSettingsView } from '../../bots/settings-view/BotSettingsView'
@@ -1116,11 +1120,11 @@ index 0000000000000000000000000000000000000000..3e3dfb71450a60709612f2312b615c05
 +  )
 +}
 diff --git a/src/renderer/src/components/skills/catalog/SkillsList.tsx b/src/renderer/src/components/skills/catalog/SkillsList.tsx
-index 96194658d58d15ea2d5bb3ad32ace4c3b40432f3..cd2bb08cae3a094493d282ce3d95f770ee3d4d64 100644
+index 9934e83f27e2c9133a01ce0c5bd4aaecefea09d9..e3d41f0088db3dd3bac40e0cfc5101df82ecf00f 100644
 --- a/src/renderer/src/components/skills/catalog/SkillsList.tsx
 +++ b/src/renderer/src/components/skills/catalog/SkillsList.tsx
 @@ -1,4 +1,5 @@
- import { useRef, useState } from 'react'
+ import { useEffect, useRef, useState } from 'react'
 +import { useViewPlace } from '@/lib/workspace/screen-history/use-view-place'
  import { toast } from 'sonner'
  import { useTranslate } from '@/i18n/use-translate'
@@ -1134,20 +1138,20 @@ index 96194658d58d15ea2d5bb3ad32ace4c3b40432f3..cd2bb08cae3a094493d282ce3d95f770
 +  )
    const [focusedId, setFocusedId] = useState<string | null>(null)
  
-   const shareSkill = (skill: DiscoveredSkill): void => onShare([skill])
+   useEffect(() => {
 diff --git a/src/renderer/src/components/task-page/use-task-page-provider-state.ts b/src/renderer/src/components/task-page/use-task-page-provider-state.ts
-index 74defc438fce306fc2810472c1e8575cdcde5c93..4c4b84508a4d2817c6b97a57df1483a080dc8cc2 100644
+index 9505f51178e39f57b3eb6b098ce8a59d342cffbf..e257769e172f707fb4fbb95fcd3a26b94c53dbcd 100644
 --- a/src/renderer/src/components/task-page/use-task-page-provider-state.ts
 +++ b/src/renderer/src/components/task-page/use-task-page-provider-state.ts
-@@ -13,6 +13,7 @@ import type {
- } from '../../../../shared/gitlab/gitlab-types'
+@@ -15,6 +15,7 @@ import type {
+ import type { GitLabPartialFailure } from './gitlab/merge-gitlab-task-rows'
  import { getRepoBackedTaskEmptyState } from './task-page-empty-state'
  import { isGitLabIssueFilter, isGitLabMRFilter } from './task-page-source-context'
 +import { useViewPlace } from '@/lib/workspace/screen-history/use-view-place'
  import { useTaskSearchDebouncedApply } from './use-task-search-debounced-apply'
  export function useTaskPageProviderState(
    groups: Pick<TaskPageGroups, 'taskPage' | 'repoScope' | 'listOptions' | 'sourceState'>
-@@ -30,6 +31,13 @@ export function useTaskPageProviderState(
+@@ -32,6 +33,13 @@ export function useTaskPageProviderState(
    const linearViewPersistReadyRef = useRef(false)
    const jiraSearchPersistReadyRef = useRef(false)
    const [taskResumeApplied, setTaskResumeApplied] = useState(false)
@@ -1162,30 +1166,32 @@ index 74defc438fce306fc2810472c1e8575cdcde5c93..4c4b84508a4d2817c6b97a57df1483a0
    // Sidebar source clicks change pageData after mount; synchronize beyond useState’s initial value.
    useEffect(() => {
 diff --git a/src/renderer/src/lib/bot-group-home-return.ts b/src/renderer/src/lib/bot-group-home-return.ts
-index fd6df310c86d1f7309cad37bd8dd8cd11d15fd78..301a819e172d73387da13c9b751ed19996893f8a 100644
+index 71c0d20260efa268f7410f429d89124c631595c3..5eb1acb57f816841fa748001cbeca8370c50939b 100644
 --- a/src/renderer/src/lib/bot-group-home-return.ts
 +++ b/src/renderer/src/lib/bot-group-home-return.ts
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
+ import { workspaceHistoryEntryMatches } from '@/store/slices/ui/workspace-navigation-workspace-entry'
  import { useAppStore } from '@/store'
-+import { historyEntryWorkspaceId } from '@/store/slices/ui/workspace-navigation-history'
++import { isSameHistoryStep } from '@/store/slices/ui/workspace-navigation-history'
  
  /**
   * Brings a group's home up and returns the way back to the workspace it replaced, for a room main
-@@ -12,7 +13,7 @@ export function bringHomeUpWithReturn(bringHomeUp: () => void): () => void {
-   const canReturn =
-     before.activeView === 'terminal' &&
-     before.activeWorktreeId !== null &&
--    before.activeWorktreeId === replaced &&
-+    before.activeWorktreeId === historyEntryWorkspaceId(replaced) &&
-     up.worktreeNavHistory !== before.worktreeNavHistory
-   return () => {
-     const now = useAppStore.getState()
+@@ -25,8 +26,7 @@ export function bringHomeUpWithReturn(bringHomeUp: () => void): () => void {
+       canReturn &&
+       now.activeView === up.activeView &&
+       now.activeWorktreeId === up.activeWorktreeId &&
+-      now.worktreeNavHistory === up.worktreeNavHistory &&
+-      now.worktreeNavHistoryIndex === up.worktreeNavHistoryIndex
++      isSameHistoryStep(now, up)
+     ) {
+       now.goBackWorktree()
+     }
 diff --git a/src/renderer/src/lib/bots/settings/bot-settings-place.ts b/src/renderer/src/lib/bots/settings/bot-settings-place.ts
-index 8b5134dd23fd3a9505a1befcf63097c39bdeac7d..0a8100b864e8bee3d162f8fc47861d50add966c8 100644
+index dca50d3b1d54e1064974a942c2c7ff6c5c505469..30835f74afb5472983015eb0630353316b90337f 100644
 --- a/src/renderer/src/lib/bots/settings/bot-settings-place.ts
 +++ b/src/renderer/src/lib/bots/settings/bot-settings-place.ts
-@@ -6,19 +6,21 @@ import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
- import { createListenerSet } from '../../../../../shared/collections/listener-set'
+@@ -7,19 +7,21 @@ import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
+ import { createListenerSet } from '#shared/collections/listener-set'
  
  /** One drill-in of the view; the root has none. */
 -export type BotSettingsPage =
@@ -1219,29 +1225,8 @@ index 8b5134dd23fd3a9505a1befcf63097c39bdeac7d..0a8100b864e8bee3d162f8fc47861d50
  
  export type BotSettingsHost = 'panel' | 'page'
  
-@@ -50,10 +52,36 @@ export function readBotSettingsPlace(host: BotSettingsHost): BotSettingsPlace |
-   return places[host]
- }
+@@ -65,8 +67,15 @@ export function readBotSettingsPlace(host: BotSettingsHost): BotSettingsPlace |
  
-+const leaveChecks = new Map<BotSettingsHost, () => Promise<boolean>>()
-+
-+/** The open view's unsaved-changes question, for navigation from outside it. */
-+export function holdBotSettingsLeaveCheck(
-+  host: BotSettingsHost,
-+  ask: () => Promise<boolean>
-+): () => void {
-+  leaveChecks.set(host, ask)
-+  return () => {
-+    if (leaveChecks.get(host) === ask) {
-+      leaveChecks.delete(host)
-+    }
-+  }
-+}
-+
-+export function mayLeaveBotSettings(host: BotSettingsHost): Promise<boolean> {
-+  return leaveChecks.get(host)?.() ?? Promise.resolve(true)
-+}
-+
  /** The place `host` shows for this bot; null when it shows another bot or none. */
  export function useBotSettingsPlace(host: BotSettingsHost, bot: BotRef): BotSettingsPlace | null {
 +  return useBotSettingsPlaceByKey(host, botSettingsKey(bot))
@@ -1256,7 +1241,31 @@ index 8b5134dd23fd3a9505a1befcf63097c39bdeac7d..0a8100b864e8bee3d162f8fc47861d50
 +  return place?.botKey === botKey ? place : null
  }
  
- export function botSettingsPageTitle(page: BotSettingsPage): string {
+ /** The place whose row is lit now, in either host; a new link makes a new one. */
+@@ -88,6 +97,23 @@ export function registerBotSettingsPanelLeave(ask: () => Promise<boolean>): () =
+   }
+ }
+ 
++let askPage: (() => Promise<boolean>) | null = null
++
++/** The same question in Settings › Bots. */
++export function registerBotSettingsPageLeave(ask: () => Promise<boolean>): () => void {
++  askPage = ask
++  return () => {
++    if (askPage === ask) {
++      askPage = null
++    }
++  }
++}
++
++/** Whether Back or Forward may leave the open page. */
++export function mayLeaveBotSettings(host: BotSettingsHost): Promise<boolean> {
++  return (host === 'panel' ? askPanel : askPage)?.() ?? Promise.resolve(true)
++}
++
+ /** Runs `leave` once the panel's open page may go, such as Soul with an edit it would lose; false
+  *  when the person stays. */
+ export async function leaveBotSettingsPanelThen(leave: () => void): Promise<boolean> {
 diff --git a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts b/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
 index 488e088d53e24b9d220719b4826b1c5eb2143561..baa6a55dbb08b09f69765a43c3689f404d13f088 100644
 --- a/src/renderer/src/lib/workspace/activation/worktree-nav-view-history-replay.ts
@@ -1764,20 +1773,19 @@ index 0000000000000000000000000000000000000000..b9f363b1b5e0edeb2addaa5df06b41dc
 +  return Object.keys(a).every((slot) => !Object.hasOwn(b, slot) || a[slot] === b[slot])
 +}
 diff --git a/src/renderer/src/store/slices/ui/ui-slice-task-actions.ts b/src/renderer/src/store/slices/ui/ui-slice-task-actions.ts
-index 34601c863887439158439109126023b57a5c16ff..4294878cce9667e68fabe74a86984aceace8ebfc 100644
+index d6e635d40078fb830fe1ece9e3d74dad678dc52a..cbf0fe6acfb9af759fab366860c16277d9afce01 100644
 --- a/src/renderer/src/store/slices/ui/ui-slice-task-actions.ts
 +++ b/src/renderer/src/store/slices/ui/ui-slice-task-actions.ts
-@@ -3,7 +3,7 @@ import { taskPageShownSource } from '@/lib/work-items/task-page-shown-source'
- import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
- import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
+@@ -5,6 +5,7 @@ import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-vi
  import type { UISlice } from './ui-slice-contract'
--import { findPrevLiveNonTaskStackHistoryIndex } from './workspace-navigation-history'
-+import { findPrevLiveNonTaskStackHistoryIndex, isEntryOfView } from './workspace-navigation-history'
- import { hasFeatureInteraction } from '../../../../../shared/feature-education/interactions/feature-interactions'
  import {
-   CROSS_REPO_DISPLAY_LIMIT,
-@@ -154,7 +154,7 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
-               : null
+   findPrevLiveNonTaskStackHistoryIndex,
++  isEntryOfView,
+   taskHistoryDetail
+ } from './workspace-navigation-history'
+ import { hasFeatureInteraction } from '../../../../../shared/feature-education/interactions/feature-interactions'
+@@ -159,7 +160,7 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
+       const detailEntry = taskHistoryDetail(data)
        const currentEntry = get().worktreeNavHistory[get().worktreeNavHistoryIndex]
        const currentIsTaskStack =
 -        currentEntry === 'tasks' ||
@@ -1785,7 +1793,7 @@ index 34601c863887439158439109126023b57a5c16ff..4294878cce9667e68fabe74a86984ace
          (typeof currentEntry === 'object' && currentEntry.kind === 'task-detail')
        if (!detailEntry || !currentIsTaskStack) {
          get().recordViewVisit('tasks')
-@@ -247,13 +247,16 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
+@@ -249,13 +250,16 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
          const currentEntry = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
          let nextHistoryIndex = state.worktreeNavHistoryIndex
          if (
@@ -1805,16 +1813,17 @@ index 34601c863887439158439109126023b57a5c16ff..4294878cce9667e68fabe74a86984ace
            }
          }
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
-index 4add4dc6c444223f5db5beab09a0d52ff8d7717d..e24069a286e763c456844afbdbced3447fe1a065 100644
+index 9a159921a08d720631ddebbce6e9ac4bf5b151c2..c5efcee38da5d1f8ee8e0acb56ebbb70337a35d7 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
-@@ -11,7 +11,14 @@ import {
+@@ -11,8 +11,15 @@ import {
    automationsPageLocationKey,
    type AutomationsPageLocation
  } from './automations-page-location'
--import { isScreenEntry, screenEntryKey, type WorkspaceScreenEntry } from './workspace-screen-entry'
 +import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 +import type { ViewPlaces } from '../../navigation/view-places'
+ import { readWorkspaceHistoryEntry } from './workspace-navigation-workspace-entry'
+-import { isScreenEntry, screenEntryKey, type WorkspaceScreenEntry } from './workspace-screen-entry'
 +import {
 +  isScreenEntry,
 +  screenEntryKey,
@@ -1824,7 +1833,7 @@ index 4add4dc6c444223f5db5beab09a0d52ff8d7717d..e24069a286e763c456844afbdbced344
  
  // Why: entries may be page sentinels, not just worktree IDs; names keep the "worktree" prefix for call-site stability.
  export type WorktreeNavHistorySimpleViewEntry = 'tasks' | 'automations' | 'artifacts' | 'skills'
-@@ -52,12 +59,16 @@ export type WorktreeNavHistoryAutomationsPageEntry = {
+@@ -53,12 +60,16 @@ export type WorktreeNavHistoryAutomationsPageEntry = {
    kind: 'automations-page'
    location: AutomationsPageLocation
  }
@@ -1843,7 +1852,7 @@ index 4add4dc6c444223f5db5beab09a0d52ff8d7717d..e24069a286e763c456844afbdbced344
  }
  export type WorktreeNavHistoryViewEntry =
    | { kind: 'start-page'; id: number }
-@@ -83,6 +94,14 @@ export function isViewEntry(entry: WorktreeNavHistoryEntry): entry is WorktreeNa
+@@ -84,6 +95,14 @@ export function isViewEntry(entry: WorktreeNavHistoryEntry): entry is WorktreeNa
    return isSimpleViewEntry(entry) || (typeof entry === 'object' && !isScreenEntry(entry))
  }
  
@@ -1858,7 +1867,7 @@ index 4add4dc6c444223f5db5beab09a0d52ff8d7717d..e24069a286e763c456844afbdbced344
  /** The workspace an entry shows; null for pages. */
  export function historyEntryWorkspaceId(entry: WorktreeNavHistoryEntry | undefined): string | null {
    if (entry === undefined || isViewEntry(entry)) {
-@@ -102,7 +121,7 @@ export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
+@@ -103,7 +122,7 @@ export function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
      return `view:start-page:${entry.id}`
    }
    if (entry.kind === 'page') {
@@ -1868,18 +1877,18 @@ index 4add4dc6c444223f5db5beab09a0d52ff8d7717d..e24069a286e763c456844afbdbced344
    if (entry.kind === 'automations-page') {
      return `view:automations-page:${automationsPageLocationKey(entry.location)}`
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b0665612cb6ad6 100644
+index e7ba796addf0de77e6634eae6e5493ab133cccd3..4ac3713aa29c65fdabc9fc57d6e850580e400138 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-@@ -8,6 +8,7 @@ import type { WindowOwnershipSnapshot as OwnershipSnap } from '../../../../../sh
- import { isLiveWorkspaceHistoryEntry } from './workspace-navigation-live-entry'
+@@ -12,6 +12,7 @@ import {
+ } from './workspace-navigation-live-entry'
  import {
    isScreenEntry,
 +  recordPage,
    recordWorkspaceScreen,
    screenTabClosed,
    type WorkspaceScreenEntry
-@@ -18,8 +19,10 @@ import { leaveSettingsThen } from '../../../components/settings/page/settings-le
+@@ -27,8 +28,10 @@ import {
  import {
    getHistoryEntryKey,
    historyEntryWorkspaceId,
@@ -1888,9 +1897,9 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    type WorktreeNavHistoryEntry,
 +  type WorktreeNavHistoryPageEntry,
    type WorktreeNavHistorySimpleViewEntry,
+   type WorktreeNavHistoryTaskDetailEntry,
    type WorktreeNavHistoryViewEntry
- } from './workspace-navigation-entry'
-@@ -27,6 +30,7 @@ import {
+@@ -37,6 +40,7 @@ import {
  export {
    getHistoryEntryKey,
    historyEntryWorkspaceId,
@@ -1898,8 +1907,8 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    isViewEntry,
    type WorktreeNavHistoryAutomationsPageEntry,
    type WorktreeNavHistoryEntry,
-@@ -50,7 +54,10 @@ export type WorktreeNavHistorySlice = {
-   recordWorktreeVisit: (worktreeId: string) => void
+@@ -60,7 +64,10 @@ export type WorktreeNavHistorySlice = {
+   recordWorktreeVisit: (worktreeId: string, executionHostId?: ExecutionHostId) => void
    recordViewVisit: (entry: WorktreeNavHistoryViewEntry) => void
    /** `landed`: the first record after Back/Forward, which updates that step instead of adding one. */
 -  recordScreenVisit: (screen: WorkspaceScreenEntry, landed: boolean) => void
@@ -1910,9 +1919,9 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    /** Puts back the history saved on this computer, unless this session already made its own. */
    hydrateNavHistory: (
      saved: Pick<AppState, 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
-@@ -61,9 +68,11 @@ export type WorktreeNavHistorySlice = {
+@@ -71,9 +78,11 @@ export type WorktreeNavHistorySlice = {
  
- type ActivateFn = (worktreeId: string, hostId?: ExecutionHostId) => unknown
+ type ActivateFn = (worktreeId: string, executionHostId?: ExecutionHostId) => unknown
  type ViewActivateFn = (entry: WorktreeNavHistoryViewEntry) => void
 -/** The screen recorder: `capture` records the shown screen before it is left, `restore` lays one out. */
 +/** The screen recorder: `capture` records the shown screen before it is left, `land` marks the
@@ -1924,7 +1933,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    restore: (entry: WorkspaceScreenEntry) => void
  }
  
-@@ -85,8 +94,20 @@ export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null):
+@@ -95,8 +104,20 @@ export function setWorktreeNavScreenHooks(hooks: WorktreeNavScreenHooks | null):
    screenHooks = hooks
  }
  
@@ -1946,20 +1955,21 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
  }
  
  function isSameHistoryEntry(
-@@ -157,7 +178,10 @@ export function appendHistoryEntry(
+@@ -181,7 +202,11 @@ export function appendHistoryEntry(
      return s
    }
-   // Re-opening the shown workspace is no step; the recorder adds one when its tab changes.
--  if (typeof entry === 'string' && historyEntryWorkspaceId(current) === entry) {
-+  if (
-+    typeof entry === 'string' &&
-+    (historyEntryWorkspaceId(current) === entry || isEntryOfView(current, entry))
-+  ) {
+   // Why: de-dup only against the current entry so A -> B -> A stays a valid stack.
+-  if (isSameHistoryEntry(s.worktreeNavHistory[s.worktreeNavHistoryIndex], entry)) {
++  const current = s.worktreeNavHistory[s.worktreeNavHistoryIndex]
++  if (isSameHistoryEntry(current, entry)) {
++    return s
++  }
++  if (typeof entry === 'string' && isEntryOfView(current, entry)) {
      return s
    }
  
-@@ -210,10 +234,6 @@ export function findPrevLiveNonTaskStackHistoryIndex(
-   return null
+@@ -278,10 +303,6 @@ export function taskHistoryDetail(
+           : null
  }
  
 -function isEntryOfView(entry: WorktreeNavHistoryEntry, view: AppState['activeView']): boolean {
@@ -1969,17 +1979,17 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
  /** Escape reveals the opener, which may be ahead of the composer after Back. */
  export function historyIndexAfterLeavingStartPage(
    state: AppState,
-@@ -226,7 +246,8 @@ export function historyIndexAfterLeavingStartPage(
-   }
-   const matches = (entry: WorktreeNavHistoryEntry): boolean => {
-     if (view === 'terminal') {
--      return historyEntryWorkspaceId(entry) === state.activeWorktreeId
-+      const workspaceId = historyEntryWorkspaceId(entry)
-+      return workspaceId !== null && workspaceId === state.activeWorktreeId
+@@ -302,7 +323,8 @@ export function historyIndexAfterLeavingStartPage(
+       )
      }
      if (view === 'tasks') {
-       return isTaskStackEntry(entry)
-@@ -251,7 +272,7 @@ export function rewindHistoryIndexPastView(
+-      return isSameHistoryEntry(entry, taskHistoryDetail(state.taskPageData) ?? 'tasks')
++      const detail = taskHistoryDetail(state.taskPageData)
++      return detail ? isSameHistoryEntry(entry, detail) : isEntryOfView(entry, 'tasks')
+     }
+     return view === 'automations' ? isAutomationsHistoryEntry(entry) : isEntryOfView(entry, view)
+   }
+@@ -324,7 +346,7 @@ export function rewindHistoryIndexPastView(
  ): number {
    // Why: Automations records one entry per sub-page; closing the page leaves all of them behind.
    const isView = (entry?: WorktreeNavHistoryEntry): boolean =>
@@ -1988,8 +1998,8 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    if (!isView(state.worktreeNavHistory[state.worktreeNavHistoryIndex])) {
      return state.worktreeNavHistoryIndex
    }
-@@ -285,7 +306,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
-   recordWorktreeVisit: (id) => set((s) => appendWorkspaceVisit(s, id) ?? s),
+@@ -359,7 +381,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
+     set((s) => appendWorkspaceVisit(s, id, executionHostId) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
    recordScreenVisit: (screen, landed) =>
 -    set((s) => recordWorkspaceScreen(s, screen, s, appendHistoryEntry, landed)),
@@ -2001,7 +2011,7 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
    hydrateNavHistory: (saved) => set((s) => (s.worktreeNavHistory.length <= 1 ? saved : s)),
    goBackWorktree: () => navigateAfterSettings(get, set, 'back'),
    goForwardWorktree: () => navigateAfterSettings(get, set, 'forward')
-@@ -339,6 +364,7 @@ function navigateToIndex(
+@@ -413,6 +439,7 @@ function navigateToIndex(
        // Why: use setActiveView (not open*Page) so replay doesn't mutate previousViewBefore* or fire page-open side effects.
        viewActivator(targetEntry)
        set({ worktreeNavHistoryIndex: targetIndex })
@@ -2009,9 +2019,9 @@ index b45a498ab8210d684e5b9e364eb312c7d952de5e..f8b6f72e0e52a476d55c457ac0b06656
      } else {
        if (!activator) {
          // Why: warn (not a silent no-op) so a missing activator is diagnosable.
-@@ -353,6 +379,7 @@ function navigateToIndex(
-       if (activator(workspaceId, screen?.hostId ?? undefined) !== false) {
-         const preview = previewWorkspaceHistory(get(), workspaceId, direction, targetIndex)
+@@ -428,6 +455,7 @@ function navigateToIndex(
+         const visit = workspaceHistoryEntry(get(), worktreeId, executionHostId)
+         const preview = previewWorkspaceHistory(get(), visit, direction, targetIndex)
          set({ worktreeNavHistoryIndex: targetIndex, ...preview })
 +        screenHooks?.land()
          if (screen) {
@@ -2142,7 +2152,7 @@ index af20a9a345c952e4600f1039aadd069dee9ef931..86504d09f80d09149cb039d6c9c78487
      for (let visit = 0; visit < 60; visit++) {
        show(screen('A', visit % 2 ? '1' : '2'))
 diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.ts
-index 53a499059c4948bfa78fdaed50d4d542783de2b7..983afd16420053d8f9f4984dcc721ba5c15be764 100644
+index a3bb2dc96c4ee6b316d391c24b16896fe1a641c9..2264c3d6fa40fdfe90a9125bff54fa09a34096fc 100644
 --- a/src/renderer/src/store/slices/ui/workspace-screen-entry.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-screen-entry.ts
 @@ -2,7 +2,11 @@ import type { AppState } from '../../types'
@@ -2155,10 +2165,10 @@ index 53a499059c4948bfa78fdaed50d4d542783de2b7..983afd16420053d8f9f4984dcc721ba5
 +  WorktreeNavHistoryEntry,
 +  WorktreeNavHistoryPageEntry
 +} from './workspace-navigation-entry'
+ import { readWorkspaceHistoryEntry } from './workspace-navigation-workspace-entry'
  
  export type ScreenTabRef = Pick<Tab, 'id' | 'contentType' | 'entityId'>
- 
-@@ -23,6 +27,8 @@ export type WorkspaceScreenEntry = {
+@@ -24,6 +28,8 @@ export type WorkspaceScreenEntry = {
    botPanel: string | null
    /** The item open in it; null is its list. */
    botItem: string | null
@@ -2167,8 +2177,8 @@ index 53a499059c4948bfa78fdaed50d4d542783de2b7..983afd16420053d8f9f4984dcc721ba5
  }
  
  export type ScreenTabsState = Pick<AppState, 'unifiedTabsByWorktree'>
-@@ -34,10 +40,30 @@ export function isScreenEntry(
-   return typeof entry === 'object' && entry !== null && entry.kind === 'workspace-screen'
+@@ -38,10 +44,30 @@ export function isScreenEntry(entry: unknown): entry is WorkspaceScreenEntry {
+   )
  }
  
 +export function sortedPlaces(places: ViewPlaces): [string, string | null][] {
@@ -2200,7 +2210,7 @@ index 53a499059c4948bfa78fdaed50d4d542783de2b7..983afd16420053d8f9f4984dcc721ba5
  }
  
  /** undefined while the workspace's tabs are still loading, e.g. from a paired server. */
-@@ -75,6 +101,19 @@ function replaceAt(history: History, index: number, entry: WorktreeNavHistoryEnt
+@@ -79,6 +105,19 @@ function replaceAt(history: History, index: number, entry: WorktreeNavHistoryEnt
    return { worktreeNavHistory, worktreeNavHistoryIndex: index }
  }
  
@@ -2220,7 +2230,7 @@ index 53a499059c4948bfa78fdaed50d4d542783de2b7..983afd16420053d8f9f4984dcc721ba5
  function showsSameWorkspace(
    entry: WorktreeNavHistoryEntry | undefined,
    screen: WorkspaceScreenEntry
-@@ -113,12 +152,10 @@ export function recordWorkspaceScreen(
+@@ -117,12 +156,10 @@ export function recordWorkspaceScreen(
      const continues =
        landed ||
        current.tab === null ||
@@ -2235,7 +2245,7 @@ index 53a499059c4948bfa78fdaed50d4d542783de2b7..983afd16420053d8f9f4984dcc721ba5
      }
      return append(history, screen)
    }
-@@ -127,9 +164,54 @@ export function recordWorkspaceScreen(
+@@ -131,9 +168,54 @@ export function recordWorkspaceScreen(
      typeof current === 'object' &&
      current.kind === 'page' &&
      showsSameWorkspace(previous, screen) &&
@@ -2328,17 +2338,17 @@ index 1adfe45dd3d374ad32bba34bdc5098da65e1832d..5f7acf429a321254fbe8f3edb171e068
    const config = JSON.stringify({
      protocol: PLUGIN_PROTOCOL_VERSION,
      surface,
-diff --git a/src/shared/plugins/workers/plugin-host-api-1-13.ts b/src/shared/plugins/workers/plugin-host-api-1-13.ts
+diff --git a/src/shared/plugins/workers/plugin-host-api-1-14.ts b/src/shared/plugins/workers/plugin-host-api-1-14.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..2904e9e0b72c3f0968b39e4d76dc2936273c5fe5
+index 0000000000000000000000000000000000000000..5c6357fa7dd44e989c516f221df182a2a43c2484
 --- /dev/null
-+++ b/src/shared/plugins/workers/plugin-host-api-1-13.ts
++++ b/src/shared/plugins/workers/plugin-host-api-1-14.ts
 @@ -0,0 +1,2 @@
-+/** Release floor for host API 1.13 (`history.*`), for plugins that require it in `engines.orca`. */
-+export const PLUGIN_HOST_API_1_13_SINCE = '1.4.317'
++/** Release floor for host API 1.14 (`history.*`), for plugins that require it in `engines.orca`. */
++export const PLUGIN_HOST_API_1_14_SINCE = '1.4.329'
 diff --git a/src/shared/plugins/workers/plugin-host-api-history.ts b/src/shared/plugins/workers/plugin-host-api-history.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..513620b6f604dbf6743c4802bb7c646a8c900dac
+index 0000000000000000000000000000000000000000..2cc1d56d820e3fb8f4eed10fd84e45191e86e3f3
 --- /dev/null
 +++ b/src/shared/plugins/workers/plugin-host-api-history.ts
 @@ -0,0 +1,67 @@
@@ -2379,7 +2389,7 @@ index 0000000000000000000000000000000000000000..513620b6f604dbf6743c4802bb7c646a
 +  methods.filter((method) => !isPluginHistoryMethod(method))
 +
 +const common = {
-+  since: 13,
++  since: 14,
 +  scope: 'plugin-private',
 +  capability: null,
 +  mutation: false,
@@ -2430,32 +2440,32 @@ index b0ef8b83f16a131b8014711f098c084ad4c9f8c8..9f5773cce1ca0f51dd0c691b9dfd28ab
      summary:
        "Asks the plugin's own worker to run the handler it registered with `orca.panels.handle(name)`, starting the worker if needed; resolves with what the handler returned. `unknown_method` when no handler has that name.",
 diff --git a/src/shared/plugins/workers/plugin-host-api-releases.ts b/src/shared/plugins/workers/plugin-host-api-releases.ts
-index 16514e9a10b5807d8f4bcfc26a90b18151deb099..76f28eafa0b79ebf12eaa515a84944af42aee329 100644
+index f096ba5a794390ae1451ffc2767bc37d42ce6280..8e2ec8f004aad2c87ea4a3233805c9f1a466fc01 100644
 --- a/src/shared/plugins/workers/plugin-host-api-releases.ts
 +++ b/src/shared/plugins/workers/plugin-host-api-releases.ts
-@@ -8,6 +8,7 @@ import { PLUGIN_HOST_API_1_9_SINCE } from './plugin-host-api-1-9'
- import { PLUGIN_HOST_API_1_10_SINCE } from './plugin-host-api-1-10'
+@@ -9,6 +9,7 @@ import { PLUGIN_HOST_API_1_10_SINCE } from './plugin-host-api-1-10'
  import { PLUGIN_HOST_API_1_11_SINCE } from './plugin-host-api-1-11'
  import { PLUGIN_HOST_API_1_12_SINCE } from './plugin-host-api-1-12'
-+import { PLUGIN_HOST_API_1_13_SINCE } from './plugin-host-api-1-13'
+ import { PLUGIN_HOST_API_1_13_SINCE } from './plugin-host-api-1-13'
++import { PLUGIN_HOST_API_1_14_SINCE } from './plugin-host-api-1-14'
  import { PLUGIN_HOST_API_1_7_SINCE } from './plugin-host-api-workspace-methods'
  import { pluginHostMethodSinceFor, type PluginHostMethodSpec } from './plugin-host-method-spec'
  
-@@ -30,7 +31,8 @@ export const PLUGIN_HOST_API_MINOR_SINCE: readonly string[] = [
-   PLUGIN_HOST_API_1_9_SINCE,
+@@ -33,7 +34,8 @@ export const PLUGIN_HOST_API_MINOR_SINCE: readonly string[] = [
    PLUGIN_HOST_API_1_10_SINCE,
    PLUGIN_HOST_API_1_11_SINCE,
--  PLUGIN_HOST_API_1_12_SINCE
-+  PLUGIN_HOST_API_1_12_SINCE,
-+  PLUGIN_HOST_API_1_13_SINCE
+   PLUGIN_HOST_API_1_12_SINCE,
+-  PLUGIN_HOST_API_1_13_SINCE
++  PLUGIN_HOST_API_1_13_SINCE,
++  PLUGIN_HOST_API_1_14_SINCE
  ]
  
  /** `orca.host.has` arrived with manifest format 2; on older Orca a guard throws instead of answering. */
 diff --git a/src/shared/plugins/workers/plugin-host-method-spec.ts b/src/shared/plugins/workers/plugin-host-method-spec.ts
-index 7824e7ff09d4aafe7d5d44c46d08ebdcb92a5337..8ed91aa04a727d500ed958507b95884a0801e202 100644
+index 4bb2dc46aeeadc82f1aa9a9ce981a77b470f2522..4448fdf7d023304ca37145dabc119fe47e6d812b 100644
 --- a/src/shared/plugins/workers/plugin-host-method-spec.ts
 +++ b/src/shared/plugins/workers/plugin-host-method-spec.ts
-@@ -38,6 +38,7 @@ export type PluginHostMethodSpec<
+@@ -41,6 +41,7 @@ export type PluginHostMethodSpec<
  
  export const ALL_SURFACES = ['worker', 'panel', 'editor'] as const
  export const WORKER_ONLY = ['worker'] as const
