@@ -134,6 +134,20 @@ cmd_background; cmd_background; cat "$NQ_HOME/cli"`,
   assert.ok(!existsSync(path.join(nq, 'plugin-answers/abc')))
 })
 
+test('an approval that comes while another one runs is kept for the next run', () => {
+  const { text } = run(
+    `app_running() { true; }
+plugin_helper() { :; }
+app_node() { for id in $(ls "$ANSWERS"); do printf 'local\\t%s\\tprint\\n' "$id"; done; }
+orca_cli() { say "CLI $3" >>"$NQ_HOME/cli"; if [ "$3" = a ]; then : >"$ANSWERS/b"; fi; }
+plugin_updates() { :; }
+mkdir "$ANSWERS"; : >"$ANSWERS/a"; : >"$DECISIONS"
+cmd_background; cmd_background; cmd_background; cat "$NQ_HOME/cli"`,
+    { arch: 'arm64', installed: last, apps: both }
+  )
+  assert.match(text, /CLI a\nCLI b\n$/)
+})
+
 test('while nothing is newer it still looks, and leaves the plugins their time', () => {
   const { text } = run(
     `CHECK_SECONDS=1

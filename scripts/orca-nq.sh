@@ -404,9 +404,10 @@ plugin_updates() {
 
 # Approvals given in Orca's notice; each runs once, with the fingerprint shown there.
 plugin_answers() {
-  local env key fingerprint where
+  local env key fingerprint where seen answer
   [ -d "$ANSWERS" ] && [ -f "$DECISIONS" ] && app_running || return 0
-  [ -n "$(ls -A "$ANSWERS" 2>/dev/null)" ] || return 0
+  seen=$(ls "$ANSWERS" 2>/dev/null) || return 0
+  [ -n "$seen" ] || return 0
   plugin_helper
   while IFS='	' read -r env key fingerprint; do
     where=()
@@ -417,8 +418,8 @@ plugin_answers() {
       notify "Orca could not update $key. Run: orca plugin update $key --approve $fingerprint${where[*]:+ ${where[*]}}"
     fi
   done < <(app_node "$WORK/plugins.js" approved "$DECISIONS" "$ANSWERS" 2>/dev/null || true)
-  # Also answers to decisions that are gone by now.
-  rm -f "$ANSWERS"/*
+  # Also answers to decisions that are gone by now, but none that came meanwhile.
+  for answer in $seen; do rm -f "${ANSWERS:?}/$answer"; done
   PLUGINS_ANSWERED=yes
 }
 
@@ -444,7 +445,7 @@ plugins_wait() {
     waited=$((waited + 1))
   done
 }
-# What Orca already started goes on inside Orca. The next run repeats an approval that was cut off.
+# What Orca already started goes on inside Orca. The next run tries an approval that was cut off once more.
 plugins_stop() {
   local pid
   if plugins_running; then

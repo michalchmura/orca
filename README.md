@@ -314,9 +314,9 @@ the Mac files get the same build without publishing.
 Macs take `orca-nq.sh` from `nq/automation` by themselves after each update. So those PRs also run
 `scripts/nq-mac-updater-test.sh` on a Mac runner, against a fake GitHub and a stand-in app: two runs
 that wait for the same quit, a release that appears during the wait, and an Orca that does not answer.
-The `verify-release` job runs `scripts/nq-mac-lifecycle.sh` on the newest published app: it installs with
-the published script, then updates and goes back to the official app with the PR's. Only `pr-check` is required, so wait for
-both before you merge a change to that script.
+The `verify-release` job runs `scripts/nq-mac-lifecycle.sh` on the newest published app: it installs
+with the published script, then updates and goes back to the official app with the PR's. Only `pr-check`
+is required, so wait for both before you merge a change to that script.
 
 Every Mac build first rebuilds the key helper from source and stops if the bytes differ from
 `key-helper/dist`. After the build, the `vouch` job reads the app's cdhash and the zip's checksum from
