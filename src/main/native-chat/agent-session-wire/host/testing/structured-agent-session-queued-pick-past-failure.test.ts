@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { CancelParams } from '#shared/rpc-contract/structured-agent-session/structured-agent-session-params'
 import { agentJournalSubmissionKey } from '#shared/agent-session/journal/agent-session-journal-item-key'
 import { AGENT_JOURNAL_THREAD_SCOPE } from '#shared/agent-session/journal/agent-session-journal-types'
 import { agentSessionFailureFact } from '#shared/agent-session/failures/agent-session-failure'
@@ -11,6 +12,7 @@ import {
 } from './structured-agent-session-host-test-data.test-fixture'
 import {
   createQueuedMessageTestRig,
+  QUEUED_RIG_CALLER,
   type QueuedMessageTestRig
 } from './structured-agent-session-queued-message-rig.test-fixture'
 import { eventually } from './structured-agent-session-queued-message-rig-provider.test-fixture'
@@ -155,3 +157,117 @@ it.each(['interrupted', 'failed'] as const)(
     expect(dispatched(current, 'continue on Codex')).toHaveLength(1)
   }
 )
+
+it('a stop that names a call reaches the agent as that call and leaves the turn alone', async () => {
+  const stopCommand = vi.fn(async () => ({ cancelled: true }))
+  rig = await createQueuedMessageTestRig({
+    agent: 'claude',
+    wrapAdapter: (adapter) => Object.assign(adapter, { stopCommand })
+  })
+  const working = await rig.workingSend()
+  await rig.settleAccepted(working, 'working')
+  await providerTurn(working, 'running')
+  const fields = { callId: 'call-2' }
+  const envelope = rig.envelope(fields, 'agentSession.cancel', hostTestOperationId())
+  const stopped = await rig.host.mutations.cancel(
+    QUEUED_RIG_CALLER,
+    CancelParams.parse({ envelope, ...fields })
+  )
+  expect(stopped).toMatchObject({ ok: true, value: { cancelled: true } })
+  expect(stopCommand).toHaveBeenCalledExactlyOnceWith({
+    sessionId: SESSION,
+    fence: 1,
+    callId: 'call-2'
+  })
+  expect(rig.cancelTurn).not.toHaveBeenCalled()
+  expect(rig.interruptTurn).not.toHaveBeenCalled()
+  // Naming a turn as well would be read as a Stop of that turn.
+  expect(CancelParams.safeParse({ envelope, ...fields, turnId: 'turn-1' }).success).toBe(false)
+})
+
+it.each(['taken', 'refused'] as const)(
+  'a forced message goes next, once, ahead of waiting messages that keep their order; interrupt %s',
+  async (interrupt) => {
+    const current = await claudeChat()
+    const working = await current.workingSend()
+    await current.settleAccepted(working, 'working')
+    await providerTurn(working, 'running')
+    await queue(current, 'first waiting')
+    await queue(current, 'second waiting')
+    const forced = await queue(current, 'forced through')
+    if (interrupt === 'refused') {
+      current.interruptTurn.mockResolvedValueOnce({ cancelled: false, refusal: {} })
+    }
+
+    const turnId = `turn-of-${working}`
+    const fields = { messageId: forced, interruptTurnId: turnId }
+    const press = hostTestOperationId()
+    const send = () =>
+      current.host.queued.queuedMessageSend(QUEUED_RIG_CALLER, {
+        envelope: current.envelope(fields, 'agentSession.queuedMessageSend', press),
+        ...fields
+      })
+    expect(await send()).toMatchObject({ ok: interrupt === 'taken' })
+    // A lost reply's retry interrupts nothing more.
+    await send()
+    expect(current.interruptTurn).toHaveBeenCalledTimes(1)
+    expect(current.interruptTurn.mock.calls[0]![0]).toMatchObject({
+      turnId,
+      endsCommand: true
+    })
+    // It waits for the turn to end rather than joining the one being interrupted.
+    await drained(current)
+    expect(dispatched(current, 'forced through')).toHaveLength(0)
+
+    await providerTurn(working, 'interrupted')
+    await eventually(() => expect(dispatched(current, 'forced through')).toHaveLength(1))
+    expect(dispatched(current, 'first waiting')).toHaveLength(0)
+    expect(await current.queuePause()).toBeNull()
+    const left = await journal().queuedMessages.nextInputCard()
+    expect(JSON.stringify(left?.body)).toContain('first waiting')
+  }
+)
+
+it('a forced message never ends a later turn than the one the person saw', async () => {
+  const current = await claudeChat()
+  const working = await current.workingSend()
+  await current.settleAccepted(working, 'working')
+  await providerTurn(working, 'running')
+  const forced = await queue(current, 'forced through')
+  const fields = { messageId: forced, interruptTurnId: 'turn-that-ended' }
+  const press = hostTestOperationId()
+  const sent = await current.host.queued.queuedMessageSend(QUEUED_RIG_CALLER, {
+    envelope: current.envelope(fields, 'agentSession.queuedMessageSend', press),
+    ...fields
+  })
+  expect(sent).toMatchObject({ ok: true })
+  expect(current.interruptTurn).not.toHaveBeenCalled()
+})
+
+it('a forced message passes an earlier one that someone is editing', async () => {
+  const current = await claudeChat()
+  const working = await current.workingSend()
+  await current.settleAccepted(working, 'working')
+  await providerTurn(working, 'running')
+  const edited = await queue(current, 'being edited')
+  const forced = await queue(current, 'forced through')
+  const row = await journal().queuedMessages.get(edited)
+  await current.host.queued.queuedMessageEditHold(
+    { callerKey: 'window-2' },
+    {
+      sessionId: SESSION,
+      messageId: edited,
+      editId: hostTestOperationId(),
+      action: 'acquire',
+      expectedBodyFingerprint: row!.fingerprint
+    }
+  )
+  const fields = { messageId: forced, interruptTurnId: `turn-of-${working}` }
+  await current.host.queued.queuedMessageSend(QUEUED_RIG_CALLER, {
+    envelope: current.envelope(fields, 'agentSession.queuedMessageSend', hostTestOperationId()),
+    ...fields
+  })
+  await providerTurn(working, 'interrupted')
+  await eventually(() => expect(dispatched(current, 'forced through')).toHaveLength(1))
+  expect(dispatched(current, 'being edited')).toHaveLength(0)
+})

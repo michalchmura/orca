@@ -55,6 +55,12 @@ export type StructuredAgentSessionAdapterStop = {
   }): Promise<{ cancelled: boolean; stillRunning?: true }>
   /** Undefined when no live session exposes stop support. */
   backgroundTaskStops?(sessionId: string): AgentSessionBackgroundTaskStops | undefined
+  /** End the process of one running command and leave the turn running; false when none was found. */
+  stopCommand?(input: {
+    sessionId: string
+    fence: number
+    callId: string
+  }): Promise<{ cancelled: boolean }>
   /** Cancel only the requested turn; absent turnId also covers dispatches whose turns have not opened. */
   cancelTurn(input: {
     sessionId: string
@@ -74,6 +80,8 @@ export type StructuredAgentSessionAdapterStop = {
     sessionId: string
     turnId: string
     fence: number
+    /** Also end the command this turn waits on, for a provider whose interrupt leaves it running. */
+    endsCommand?: true
   }): Promise<AgentSessionCancelOutcome>
   /** Wait for in-flight work or grace expiry measured from interrupt issuance. */
   awaitStoppedRequestEnd?(sessionId: string, stoppedAt: number): Promise<void>
