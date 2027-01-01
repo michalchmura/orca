@@ -43,7 +43,7 @@ Upstream states are as of 2026-12-20.
 | Nothing visible: it keeps the server's plugin code (0001 and 0003) out of the app's startup files, which upstream's build check requires. | Mac app | [mac/0002](patches/mac/0002-nq-keep-the-orcad-plugin-host-out-of-the-desktop-s-s.patch) | [#9](https://github.com/michalchmura/orca/pull/9) | None, fork only |
 | When the [updater](#install-update-go-back) has downloaded a new version, Orca offers to restart for it: **Restart when safe** (chosen by itself after a 10-second countdown), **Restart now** or **Dismiss**. It also asks about plugin updates that want more access ([details](#updates-reach-every-computer)). | Mac app | [mac/0003](patches/mac/0003-nq-offer-to-restart-for-a-downloaded-nq-build-and-as.patch) | [#46](https://github.com/michalchmura/orca/pull/46) | None, fork only |
 | macOS asks once, not after every update, whether Orca may use "orca Safe Storage" ([details](#the-keychain-prompt)). | Mac app | [mac/0004](patches/mac/0004-nq-read-the-Safe-Storage-key-through-the-key-helper.patch), [key-helper](key-helper/DESIGN.md) | PR pending | None, fork only |
-| Beside a running command, the chat offers **Stop command**: its processes end and the agent carries on, told that you stopped it. While the agent works, **Interrupt & send** beside Send, and on a waiting card, ends the turn and makes that message the agent's next input. Claude and Codex; for other agents, and on a server without this patch, the button reads **Stop turn** ([details](#stop-a-command-or-force-a-message-through)). | Both | [0037](patches/0037-feat-native-chat-stop-one-running-command-and-send-a.patch) | [#145](https://github.com/michalchmura/orca/pull/145) | None |
+| Beside a running command, the chat offers **Stop command**: its processes end and the agent carries on, told that you stopped it. While the agent works, **Interrupt & send** beside Send, and on a waiting card, ends the turn and makes that message the agent's next input. Claude and Codex; for other agents, and on a server without this patch, the button reads **Stop turn** ([details](#stop-a-command-or-force-a-message-through)). | Both | [0037](patches/0037-feat-native-chat-stop-one-running-command-and-send-a.patch) | [#145](https://github.com/michalchmura/orca/pull/145) | PRs [#102386](https://github.com/stablyai/orca/pull/102386) (Stop command) and [#102387](https://github.com/stablyai/orca/pull/102387) (Interrupt & send), open; issues [#102384](https://github.com/stablyai/orca/issues/102384) and [#102385](https://github.com/stablyai/orca/issues/102385) |
 
 The fork also adds these, which are not patches:
 
@@ -542,12 +542,12 @@ Patch 0037. What happens to a message you send while a command runs, without thi
 
 **Stop command** sits on the line of the command that is running. Claude ends the command's process group, and the
 command's own children with it. For Codex, Orca ends the command's terminal and first leaves the agent a note, since
-Codex itself would call the command failed. The turn goes on in both. A command that ends by itself at that moment is no
+Codex itself would call the command failed. A command that you approved first can be ended too. The turn goes on in both. A command that ends by itself at that moment is no
 error. If it cannot be stopped within a few seconds, the chat says so.
 
 **Interrupt & send** saves the message as a waiting card first, puts that card first, and then interrupts the turn you
 were looking at. So it arrives once, with its attachments, and a failure leaves it waiting instead of losing it. Other
-cards keep their order behind it. If the turn has ended meanwhile, nothing is interrupted and the message goes as any
+cards keep their order behind it, also one that somebody is editing. If the turn has ended meanwhile, nothing is interrupted and the message goes as any
 other. It is not offered while Codex works on a goal, which would go on in a new turn. The normal Send and its shortcuts
 are unchanged, and while you have a draft the plain Stop stays beside it.
 
@@ -555,7 +555,8 @@ Codex's interrupt leaves commands running, so Orca also ends the one the turn is
 chat's own agent, started in that turn, with nothing started after it. A subagent's command, and a server that Codex
 left running and then wrote or did something after, keep running. Codex does not say when it goes back to waiting, so a
 command it has commented on since also keeps running; it is listed above the message box with a Stop of its own. In the
-first seconds after Codex starts a server, it still counts as waiting on it.
+first seconds after Codex starts a server, it still counts as waiting on it. Of two commands that Codex runs side by side,
+only the newest ends.
 
 | | Claude, Codex | Other agents |
 | --- | --- | --- |
