@@ -1,6 +1,6 @@
-From 8615e41171a91555a98784935dcb424190673a0e Mon Sep 17 00:00:00 2001
+From 56fc2670a4e3f4b4d9b7421dc7f419956760f9a1 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
-Date: Fri, 1 Jan 2027 20:11:41 +0000
+Date: Fri, 1 Jan 2027 22:53:41 +0000
 Subject: [PATCH] feat(native-chat): stop one running command, and send a
  message that interrupts
 
@@ -19,14 +19,16 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../claude-structured-session-adapter.ts      |   2 +
  .../turns/claude-command-stop.test.ts         |  39 +++++
  .../claude-structured-control-actions.ts      |  15 ++
- .../codex-background-command-tracker.ts       |  36 +++++
+ .../codex-background-command-tracker.ts       |  38 +++++
  .../codex-background-task-tracker.ts          |   8 +
- .../codex-command-stop.test.ts                | 143 ++++++++++++++++++
- .../background-work/codex-command-stop.ts     |  77 ++++++++++
- .../codex-structured-session-adapter.ts       |   9 +-
+ .../codex-command-stop.test.ts                | 111 ++++++++++++++
+ .../background-work/codex-command-stop.ts     |  60 ++++++++
+ .../codex-interrupt-with-command.test.ts      | 141 ++++++++++++++++++
+ .../codex-interrupt-with-command.ts           |  62 ++++++++
+ .../codex-structured-session-adapter.ts       |   7 +-
  ...ructured-agent-session-queued-mutations.ts |  28 +++-
- ...ructured-agent-session-queued-send-pick.ts |  55 +++++--
- ...t-session-queued-pick-past-failure.test.ts |  88 +++++++++++
+ ...ructured-agent-session-queued-send-pick.ts |  56 +++++--
+ ...t-session-queued-pick-past-failure.test.ts | 116 ++++++++++++++
  ...structured-agent-session-host-mutations.ts |   9 ++
  ...structured-agent-session-mutation-plans.ts |   4 +-
  ...tructured-agent-session-stop-acceptance.ts |   4 +-
@@ -47,7 +49,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  ...tive-chat-structured-composer-transport.ts |   1 +
  .../actions/NativeChatRowActionsProvider.tsx  |  11 +-
  .../native-chat-composer-field-props.ts       |   3 +
- ...se-structured-native-chat-submit-reveal.ts |   3 +-
+ ...se-structured-native-chat-submit-reveal.ts |  11 +-
  .../queue/NativeChatQueuedMessageCard.tsx     |  12 ++
  .../queue/NativeChatQueuedMessageList.tsx     |   7 +
  ...ured-agent-session-sending-queued-cards.ts |   5 +-
@@ -57,18 +59,30 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../use-structured-agent-session-mutate.ts    |   7 +-
  .../runs/NativeChatStopCommandButton.tsx      |  63 ++++++++
  .../tools/runs/NativeChatToolRun.tsx          |   2 +
- .../tools/runs/native-chat-command-stop.ts    |  94 ++++++++++++
+ .../tools/runs/native-chat-command-stop.ts    | 103 +++++++++++++
+ src/renderer/src/i18n/locales/de.json         |   6 +
  src/renderer/src/i18n/locales/en.json         |   6 +
+ src/renderer/src/i18n/locales/es.json         |   6 +
+ src/renderer/src/i18n/locales/fr.json         |   6 +
+ src/renderer/src/i18n/locales/ja.json         |   6 +
+ src/renderer/src/i18n/locales/ko.json         |   6 +
+ src/renderer/src/i18n/locales/pt.json         |   6 +
+ src/renderer/src/i18n/locales/ru.json         |   6 +
+ src/renderer/src/i18n/locales/tr.json         |   6 +
+ src/renderer/src/i18n/locales/zh-Hant.json    |   6 +
+ src/renderer/src/i18n/locales/zh.json         |   6 +
  .../structured-agent-session-send-slot.ts     |   2 +
  .../agent-session-stop-capabilities.ts        |  10 +-
  .../structured-agent-session-queued-cards.ts  |   4 +
  ...uctured-agent-session-stop-control.test.ts |  11 ++
- .../structured-agent-session-stop-control.ts  |  10 ++
+ .../structured-agent-session-stop-control.ts  |  12 ++
  .../structured-agent-session-core-params.ts   |  10 ++
- 49 files changed, 1029 insertions(+), 38 deletions(-)
+ 61 files changed, 1290 insertions(+), 39 deletions(-)
  create mode 100644 src/main/claude/structured/turns/claude-command-stop.test.ts
  create mode 100644 src/main/codex/structured/background-work/codex-command-stop.test.ts
  create mode 100644 src/main/codex/structured/background-work/codex-command-stop.ts
+ create mode 100644 src/main/codex/structured/background-work/codex-interrupt-with-command.test.ts
+ create mode 100644 src/main/codex/structured/background-work/codex-interrupt-with-command.ts
  create mode 100644 src/renderer/src/components/native-chat/composer/controls/NativeChatDraftStopButton.tsx
  create mode 100644 src/renderer/src/components/native-chat/composer/controls/NativeChatInterruptSendButton.tsx
  create mode 100644 src/renderer/src/components/native-chat/tools/runs/NativeChatStopCommandButton.tsx
@@ -160,10 +174,10 @@ index 57fda88bd98c7981c988ff8a12adb37995b77777..404d1cf3c5d67b2cca846a395a3a1806
  export function claudeBackgroundTaskStops(sessions: ReadonlyMap<string, ClaudeSession>) {
    return (sessionId: string) => {
 diff --git a/src/main/codex/structured/background-work/codex-background-command-tracker.ts b/src/main/codex/structured/background-work/codex-background-command-tracker.ts
-index ed9a25a8c581ea1f08a72d269b038d2334ee3379..ff65ba86351b66aa4baded5e81151630912482d0 100644
+index ed9a25a8c581ea1f08a72d269b038d2334ee3379..43c0029b887255ec513b0fa74f44a8e5051e3a14 100644
 --- a/src/main/codex/structured/background-work/codex-background-command-tracker.ts
 +++ b/src/main/codex/structured/background-work/codex-background-command-tracker.ts
-@@ -35,8 +35,13 @@ type Command = {
+@@ -35,6 +35,8 @@ type Command = {
    idReused?: boolean
    /** This accepted start; every restatement of the command carries the same one. */
    occurrence: StructuredCommandOccurrence
@@ -171,13 +185,8 @@ index ed9a25a8c581ea1f08a72d269b038d2334ee3379..ff65ba86351b66aa4baded5e81151630
 +  stopNoted?: true
  }
  
-+const hasProcess = (command: Command): command is Command & { processId: string } =>
-+  command.processId !== undefined
-+
  export type CodexListedBackgroundTerminals = {
-   itemIds: ReadonlySet<string>
-   processIds: ReadonlySet<string>
-@@ -70,9 +75,13 @@ export class CodexBackgroundCommandTracker {
+@@ -70,9 +72,13 @@ export class CodexBackgroundCommandTracker {
     *  code-mode cell's approval still pending, which no list names yet. */
    private readonly unproven = new Set<string>()
  
@@ -191,21 +200,26 @@ index ed9a25a8c581ea1f08a72d269b038d2334ee3379..ff65ba86351b66aa4baded5e81151630
      const parsed = this.parse(event)
      if (!parsed || this.settled.has(parsed.key)) {
        return null
-@@ -250,6 +259,33 @@ export class CodexBackgroundCommandTracker {
+@@ -250,6 +256,38 @@ export class CodexBackgroundCommandTracker {
      )
    }
  
-+  /** One call's live command, in the background or not, once its process is known. */
-+  liveCall(itemId: string): (Command & { processId: string }) | undefined {
-+    const command = [...this.commands.values()].find((entry) => entry.itemId === itemId)
-+    return command && hasProcess(command) ? command : undefined
++  /** One call's live command, in the background or not. An approved one may not know its process yet. */
++  liveCall(itemId: string): Command | undefined {
++    return [...this.commands.values()].find((command) => command.itemId === itemId)
 +  }
 +
 +  /** The command `turnId` of the chat's own thread waits on: the last thing that turn started. Any
 +   *  later step proves it moved on, and Codex reports no wait on an earlier command, so that one is
-+   *  spared. A subagent's command never counts. */
-+  awaitedCall(turnId: string): string | undefined {
-+    return this.lastStep?.turnId === turnId ? this.lastStep.commandId : undefined
++   *  spared. A subagent's command never counts. An approved one may not know its process yet. */
++  awaitedCommand(turnId: string): Pick<Command, 'threadId' | 'itemId' | 'processId'> | undefined {
++    const step = this.lastStep
++    if (step?.turnId !== turnId || step.commandId === undefined) {
++      return undefined
++    }
++    const command = this.commands.get(this.commandKey(this.primaryThreadId, step.commandId))
++    // A reused item ID keeps the earlier turn's command, which this turn does not wait on.
++    return command?.turnId === turnId && !command.idReused ? command : undefined
 +  }
 +
 +  private noteStep(event: CodexBackgroundTaskEvent): void {
@@ -226,7 +240,7 @@ index ed9a25a8c581ea1f08a72d269b038d2334ee3379..ff65ba86351b66aa4baded5e81151630
    threadCommands(threadId: string): CodexBackgroundCommandChange[] {
      return [...(this.byThread.get(threadId) ?? [])].flatMap((key) => {
 diff --git a/src/main/codex/structured/background-work/codex-background-task-tracker.ts b/src/main/codex/structured/background-work/codex-background-task-tracker.ts
-index 5da1cff53eedbb9186f2a26ebba423851481bc6b..c713d03e05af2f375306f5e2ae8878c18ee6350e 100644
+index 5da1cff53eedbb9186f2a26ebba423851481bc6b..5305fdbe3be7bb0ada180811b5c30224e59d88bc 100644
 --- a/src/main/codex/structured/background-work/codex-background-task-tracker.ts
 +++ b/src/main/codex/structured/background-work/codex-background-task-tracker.ts
 @@ -102,6 +102,14 @@ export class CodexBackgroundTaskTracker {
@@ -234,11 +248,11 @@ index 5da1cff53eedbb9186f2a26ebba423851481bc6b..c713d03e05af2f375306f5e2ae8878c1
    }
  
 +  liveCall(itemId: string): ReturnType<CodexBackgroundCommandTracker['liveCall']> {
-+    return this.stopsTerminals ? this.commands.liveCall(itemId) : undefined
++    return this.commands.liveCall(itemId)
 +  }
 +
-+  awaitedCall(turnId: string): string | undefined {
-+    return this.commands.awaitedCall(turnId)
++  awaitedCommand(turnId: string): ReturnType<CodexBackgroundCommandTracker['awaitedCommand']> {
++    return this.commands.awaitedCommand(turnId)
 +  }
 +
    /** Includes descendants' active turns and supported terminals; task IDs here are thread IDs. */
@@ -246,14 +260,14 @@ index 5da1cff53eedbb9186f2a26ebba423851481bc6b..c713d03e05af2f375306f5e2ae8878c1
      turns: { threadId: string; turnId: string }[]
 diff --git a/src/main/codex/structured/background-work/codex-command-stop.test.ts b/src/main/codex/structured/background-work/codex-command-stop.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..25651de6922ae2ad166d97d2431deb9687370a99
+index 0000000000000000000000000000000000000000..7b1f34186b38363592e98a1debfcdd48dba73a49
 --- /dev/null
 +++ b/src/main/codex/structured/background-work/codex-command-stop.test.ts
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,111 @@
 +import { expect, it } from 'vitest'
 +import type { CodexSession } from '../session-lifecycle/codex-structured-session-state'
 +import { CodexBackgroundTaskTracker } from './codex-background-task-tracker'
-+import { interruptCodexTurnAndCommand, stopCodexCommand } from './codex-command-stop'
++import { stopCodexCommand } from './codex-command-stop'
 +
 +const MAIN = 'thread-main'
 +
@@ -261,10 +275,8 @@ index 0000000000000000000000000000000000000000..25651de6922ae2ad166d97d2431deb96
 +function chat(stubborn: readonly string[] = []) {
 +  const backgroundTasks = new CodexBackgroundTaskTracker(MAIN)
 +  const running = new Map<string, string>()
-+  const requests: string[] = []
 +  const notes: string[] = []
 +  const request = async (method: string, params: Record<string, string>) => {
-+    requests.push(method)
 +    if (method === 'thread/inject_items') {
 +      notes.push(JSON.stringify(params))
 +    }
@@ -272,7 +284,7 @@ index 0000000000000000000000000000000000000000..25651de6922ae2ad166d97d2431deb96
 +      running.delete(params.processId)
 +    }
 +    return method === 'thread/backgroundTerminals/list'
-+      ? { data: [...running.keys()].map((processId) => ({ processId })) }
++      ? { data: [...running].map(([processId, itemId]) => ({ processId, itemId })) }
 +      : {}
 +  }
 +  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: stopping and interrupting read only these fields.
@@ -285,6 +297,15 @@ index 0000000000000000000000000000000000000000..25651de6922ae2ad166d97d2431deb96
 +    dispatchEchoes: { hasOpened: () => true }
 +  } as unknown as CodexSession
 +  const sessions = new Map([['chat', session]])
++  /** Codex starts an approved command without naming its process. */
++  const startApproved = (id: string) => {
++    backgroundTasks.observe({
++      method: 'item/started',
++      threadId: MAIN,
++      params: { turnId: 'turn-1', item: { type: 'commandExecution', id, status: 'inProgress' } }
++    })
++    running.set(`process-${id}`, id)
++  }
 +  const start = (type: string, id: string, threadId = MAIN, turnId = 'turn-1') => {
 +    const command = type === 'commandExecution'
 +    backgroundTasks.observe({
@@ -313,17 +334,11 @@ index 0000000000000000000000000000000000000000..25651de6922ae2ad166d97d2431deb96
 +  }
 +  return {
 +    start,
-+    requests,
++    startApproved,
 +    notes,
 +    survivors: () => [...running.values()],
 +    stop: (callId: string) =>
-+      stopCodexCommand(sessions, { sessionId: 'chat', fence: 1, callId }, undefined),
-+    interrupt: (endsCommand?: true) =>
-+      interruptCodexTurnAndCommand(
-+        sessions,
-+        { sessionId: 'chat', fence: 1, turnId: 'turn-1', ...(endsCommand ? { endsCommand } : {}) },
-+        {}
-+      )
++      stopCodexCommand(sessions, { sessionId: 'chat', fence: 1, callId }, undefined)
 +  }
 +}
 +
@@ -344,6 +359,171 @@ index 0000000000000000000000000000000000000000..25651de6922ae2ad166d97d2431deb96
 +  expect(await current.stop('gone')).toEqual({ cancelled: false })
 +})
 +
++it('ends an approved command, whose process only the list names', async () => {
++  const current = chat()
++  current.start('commandExecution', 'other')
++  current.startApproved('approved')
++  expect(await current.stop('approved')).toEqual({ cancelled: true })
++  expect(current.survivors()).toEqual(['other'])
++})
++
++it('ends nothing when a later turn reused the item ID of a running command', async () => {
++  const current = chat()
++  current.start('commandExecution', 'reused')
++  current.start('commandExecution', 'reused', MAIN, 'turn-2')
++  expect(await current.stop('reused')).toEqual({ cancelled: false })
++  expect(current.survivors()).toEqual(['reused'])
++  expect(current.notes).toEqual([])
++})
+diff --git a/src/main/codex/structured/background-work/codex-command-stop.ts b/src/main/codex/structured/background-work/codex-command-stop.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..31ff821b79dfe64a7ecb84fd97b1139111c1372c
+--- /dev/null
++++ b/src/main/codex/structured/background-work/codex-command-stop.ts
+@@ -0,0 +1,60 @@
++import type { StructuredAgentSessionAdapter } from '../../../native-chat/agent-session-wire/providers/structured-agent-session-adapter'
++import {
++  listCodexThreadBackgroundTerminals,
++  terminateCodexBackgroundTerminals
++} from './codex-background-terminals'
++import type { CodexSession } from '../session-lifecycle/codex-structured-session-state'
++
++// The note is a courtesy: a Codex that does not answer must not hold up the stop.
++const NOTE_TIMEOUT_MS = 2_000
++
++/** The adapter's `stopCommand`. Codex calls the command failed, so a note says the user ended it. */
++export async function stopCodexCommand(
++  sessions: ReadonlyMap<string, CodexSession>,
++  input: Parameters<NonNullable<StructuredAgentSessionAdapter['stopCommand']>>[0],
++  timeoutMs: number | undefined
++): Promise<{ cancelled: boolean }> {
++  const session = sessions.get(input.sessionId)
++  const isCurrent = () =>
++    session !== undefined &&
++    sessions.get(input.sessionId) === session &&
++    !session.ended &&
++    session.fence === input.fence
++  const command = isCurrent() ? session?.backgroundTasks.liveCall(input.callId) : undefined
++  // A reused item ID keeps the earlier command, which is not the one the person chose.
++  if (!session || !command || command.idReused) {
++    return { cancelled: false }
++  }
++  const { threadId } = command
++  if (command.processId === undefined) {
++    // An approved command starts without its process, which only Codex's list names.
++    const listed = await listCodexThreadBackgroundTerminals(session.connection, threadId, timeoutMs)
++    session.backgroundTasks.adoptListed(listed ?? [])
++  }
++  const { processId } = command
++  if (processId === undefined || !session.backgroundTasks.stopsTerminals || !isCurrent()) {
++    return { cancelled: false }
++  }
++  if (!command.stopNoted) {
++    command.stopNoted = true
++    const text = `The user pressed Stop on the running command \`${command.task.description ?? ''}\`. If that ended it early, do not start it again unless the user asks.`
++    const content = [{ type: 'input_text', text }]
++    // First, so the model's next step reads it. A Codex without the method still stops the command.
++    await session.connection
++      .request(
++        'thread/inject_items',
++        { threadId, items: [{ type: 'message', role: 'developer', content }] },
++        { timeoutMs: NOTE_TIMEOUT_MS }
++      )
++      .catch(() => undefined)
++  }
++  const { stopped } = await terminateCodexBackgroundTerminals(
++    session.connection,
++    [{ threadId, processId }],
++    {
++      timeoutMs,
++      isCurrent
++    }
++  )
++  return { cancelled: stopped > 0 }
++}
+diff --git a/src/main/codex/structured/background-work/codex-interrupt-with-command.test.ts b/src/main/codex/structured/background-work/codex-interrupt-with-command.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e9f000c855b7c7a4367210d25f4713afd64f107
+--- /dev/null
++++ b/src/main/codex/structured/background-work/codex-interrupt-with-command.test.ts
+@@ -0,0 +1,141 @@
++import { expect, it } from 'vitest'
++import type { CodexSession } from '../session-lifecycle/codex-structured-session-state'
++import { CodexBackgroundTaskTracker } from './codex-background-task-tracker'
++import { interruptCodexTurnAndCommand } from './codex-interrupt-with-command'
++
++const MAIN = 'thread-main'
++
++/** A chat on turn-1 whose Codex keeps a list of running processes. */
++function chat() {
++  const backgroundTasks = new CodexBackgroundTaskTracker(MAIN)
++  const running = new Map<string, string>()
++  const request = async (method: string, params: Record<string, string>) => {
++    if (method === 'thread/backgroundTerminals/terminate') {
++      running.delete(params.processId)
++    }
++    return method === 'thread/backgroundTerminals/list'
++      ? { data: [...running].map(([processId, itemId]) => ({ processId, itemId })) }
++      : {}
++  }
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: interrupting reads only these fields.
++  const session = {
++    threadId: MAIN,
++    fence: 1,
++    ended: false,
++    backgroundTasks,
++    connection: { request },
++    dispatchEchoes: { hasOpened: () => true }
++  } as unknown as CodexSession
++  const sessions = new Map([['chat', session]])
++  /** Codex starts an approved command without naming its process. */
++  const startApproved = (id: string) => {
++    backgroundTasks.observe({
++      method: 'item/started',
++      threadId: MAIN,
++      params: { turnId: 'turn-1', item: { type: 'commandExecution', id, status: 'inProgress' } }
++    })
++    running.set(`process-${id}`, id)
++  }
++  const start = (type: string, id: string, threadId = MAIN, turnId = 'turn-1') => {
++    const command = type === 'commandExecution'
++    backgroundTasks.observe({
++      method: 'item/started',
++      threadId,
++      params: {
++        turnId,
++        item: {
++          type,
++          id,
++          ...(command
++            ? {
++                status: 'inProgress',
++                source: 'unifiedExecStartup',
++                command: `run ${id}`,
++                processId: `process-${id}`
++              }
++            : {})
++        }
++      }
++    })
++    if (command) {
++      running.set(`process-${id}`, id)
++      backgroundTasks.adoptListed([{ threadId, processId: `process-${id}`, itemId: id }])
++    }
++  }
++  return {
++    start,
++    startApproved,
++    survivors: () => [...running.values()],
++    interrupt: (endsCommand?: true) =>
++      interruptCodexTurnAndCommand(
++        sessions,
++        { sessionId: 'chat', fence: 1, turnId: 'turn-1', ...(endsCommand ? { endsCommand } : {}) },
++        {}
++      )
++  }
++}
++
 +it('an interrupt for a message ends the command its turn waits on', async () => {
 +  const current = chat()
 +  current.start('commandExecution', 'loop')
@@ -351,7 +531,6 @@ index 0000000000000000000000000000000000000000..25651de6922ae2ad166d97d2431deb96
 +  current.start('userMessage', 'steer')
 +  expect(await current.interrupt(true)).toMatchObject({ cancelled: true })
 +  expect(current.survivors()).toEqual([])
-+  expect(current.notes).toEqual([])
 +})
 +
 +it('spares a server the agent moved on from, by writing or by another command', async () => {
@@ -393,58 +572,38 @@ index 0000000000000000000000000000000000000000..25651de6922ae2ad166d97d2431deb96
 +  await plain.interrupt()
 +  expect(plain.survivors()).toEqual(['loop'])
 +})
-diff --git a/src/main/codex/structured/background-work/codex-command-stop.ts b/src/main/codex/structured/background-work/codex-command-stop.ts
++
++it('ends an approved command, whose process only the list names', async () => {
++  const current = chat()
++  current.start('commandExecution', 'server')
++  current.startApproved('approved')
++  await current.interrupt(true)
++  expect(current.survivors()).toEqual(['server'])
++})
++
++it("spares an earlier turn's command whose item ID this turn reused", async () => {
++  const current = chat()
++  current.start('commandExecution', 'reused', MAIN, 'turn-0')
++  current.start('commandExecution', 'reused')
++  await current.interrupt(true)
++  expect(current.survivors()).toEqual(['reused'])
++})
+diff --git a/src/main/codex/structured/background-work/codex-interrupt-with-command.ts b/src/main/codex/structured/background-work/codex-interrupt-with-command.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..eac5a4b0cd1e141119e10dd7d0da61de9f833084
+index 0000000000000000000000000000000000000000..51997cd00bb6c981c4f9bebe539a85aef9bceb41
 --- /dev/null
-+++ b/src/main/codex/structured/background-work/codex-command-stop.ts
-@@ -0,0 +1,77 @@
++++ b/src/main/codex/structured/background-work/codex-interrupt-with-command.ts
+@@ -0,0 +1,62 @@
 +import type { StructuredAgentSessionAdapter } from '../../../native-chat/agent-session-wire/providers/structured-agent-session-adapter'
 +import { interruptCodexStructuredTurn } from '../prompts/codex-structured-prompt-ownership'
-+import type { CodexStructuredSessionAdapterDeps } from '../session-lifecycle/codex-structured-session-state'
-+import { terminateCodexBackgroundTerminals } from './codex-background-terminals'
-+import type { CodexSession } from '../session-lifecycle/codex-structured-session-state'
-+
-+// The note is a courtesy: a Codex that does not answer must not hold up the stop.
-+const NOTE_TIMEOUT_MS = 2_000
-+
-+/** The adapter's `stopCommand`. Codex calls the command failed, so a note says the user ended it;
-+ *  `silent` leaves the note out, for a turn that is over anyway. */
-+export async function stopCodexCommand(
-+  sessions: ReadonlyMap<string, CodexSession>,
-+  input: Parameters<NonNullable<StructuredAgentSessionAdapter['stopCommand']>>[0],
-+  timeoutMs: number | undefined,
-+  silent = false
-+): Promise<{ cancelled: boolean }> {
-+  const session = sessions.get(input.sessionId)
-+  const isCurrent = () =>
-+    session !== undefined &&
-+    sessions.get(input.sessionId) === session &&
-+    !session.ended &&
-+    session.fence === input.fence
-+  const command = isCurrent() ? session?.backgroundTasks.liveCall(input.callId) : undefined
-+  if (!session || !command) {
-+    return { cancelled: false }
-+  }
-+  if (!silent && !command.stopNoted) {
-+    command.stopNoted = true
-+    const text = `The user pressed Stop on the running command \`${command.task.description ?? ''}\`. If that ended it early, do not start it again unless the user asks.`
-+    const content = [{ type: 'input_text', text }]
-+    // First, so the model's next step reads it. A Codex without the method still stops the command.
-+    await session.connection
-+      .request(
-+        'thread/inject_items',
-+        { threadId: command.threadId, items: [{ type: 'message', role: 'developer', content }] },
-+        { timeoutMs: NOTE_TIMEOUT_MS }
-+      )
-+      .catch(() => undefined)
-+  }
-+  const { stopped } = await terminateCodexBackgroundTerminals(session.connection, [command], {
-+    timeoutMs,
-+    isCurrent
-+  })
-+  return { cancelled: stopped > 0 }
-+}
++import type {
++  CodexSession,
++  CodexStructuredSessionAdapterDeps
++} from '../session-lifecycle/codex-structured-session-state'
++import {
++  listCodexThreadBackgroundTerminals,
++  terminateCodexBackgroundTerminals
++} from './codex-background-terminals'
 +
 +/** The adapter's `interruptTurn`. Codex leaves a turn's command running; with `endsCommand` the one
 + *  that turn still waits on ends too, never a server it moved on from or a subagent's command. */
@@ -460,12 +619,17 @@ index 0000000000000000000000000000000000000000..eac5a4b0cd1e141119e10dd7d0da61de
 +  const session = sessions.get(sessionId)
 +  const ownTurnId = session?.translator ? session.translator.commandProviderTurnId(turnId) : turnId
 +  // Read first: once the turn is over its queue may start the next one.
-+  const callId =
-+    endsCommand && ownTurnId ? session?.backgroundTasks.awaitedCall(ownTurnId) : undefined
++  const command =
++    endsCommand && ownTurnId ? session?.backgroundTasks.awaitedCommand(ownTurnId) : undefined
 +  const outcome = await interruptCodexStructuredTurn(request, sessions, requestTimeoutMs)
-+  if (outcome.cancelled && callId) {
++  const isCurrent = () =>
++    session !== undefined &&
++    sessions.get(sessionId) === session &&
++    !session.ended &&
++    session.fence === fence
++  if (session && command && outcome.cancelled) {
 +    // The turn is over either way; a command that survives shows among the background work.
-+    await stopCodexCommand(sessions, { sessionId, fence, callId }, requestTimeoutMs, true).catch(
++    await endCommand(session, command, { timeoutMs: requestTimeoutMs, isCurrent }).catch(
 +      (error: unknown) =>
 +        logger?.warn('ending an interrupted Codex command failed', {
 +          scope: 'codex-background-terminals',
@@ -476,22 +640,36 @@ index 0000000000000000000000000000000000000000..eac5a4b0cd1e141119e10dd7d0da61de
 +  }
 +  return outcome
 +}
++
++async function endCommand(
++  { connection }: Pick<CodexSession, 'connection'>,
++  { threadId, itemId, processId: known }: { threadId: string; itemId: string; processId?: string },
++  options: Parameters<typeof terminateCodexBackgroundTerminals>[2]
++): Promise<void> {
++  // An approved command starts without its process, which only Codex's list names.
++  const processId =
++    known ??
++    (await listCodexThreadBackgroundTerminals(connection, threadId, options.timeoutMs))?.find(
++      (terminal) => terminal.itemId === itemId
++    )?.processId
++  if (processId !== undefined) {
++    await terminateCodexBackgroundTerminals(connection, [{ threadId, processId }], options)
++  }
++}
 diff --git a/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter.ts b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter.ts
-index ec3ba78ebebac99e02ebe23a45df1da0dd9f99a8..607d3743f899b68c4844c33418e947ba9654ca8d 100644
+index ec3ba78ebebac99e02ebe23a45df1da0dd9f99a8..29ad7cc5d98085bada4e000cee038a024b3c7a86 100644
 --- a/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter.ts
 +++ b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter.ts
-@@ -35,6 +35,10 @@ import {
+@@ -35,6 +35,8 @@ import {
    listCodexThreadBackgroundTerminals,
    runCodexBackgroundWorkProbes
  } from '../background-work/codex-background-terminals'
-+import {
-+  interruptCodexTurnAndCommand,
-+  stopCodexCommand
-+} from '../background-work/codex-command-stop'
++import { stopCodexCommand } from '../background-work/codex-command-stop'
++import { interruptCodexTurnAndCommand } from '../background-work/codex-interrupt-with-command'
  import * as backgroundStops from '../background-work/codex-background-task-stops'
  import * as prompts from '../prompts/codex-structured-prompt-ownership'
  import { renameCodexProviderSession } from './codex-provider-session-rename'
-@@ -277,7 +281,10 @@ export class CodexStructuredSessionAdapter implements SessionAdapter {
+@@ -277,7 +279,10 @@ export class CodexStructuredSessionAdapter implements SessionAdapter {
      })
  
    interruptTurn: NonNullable<SessionAdapter['interruptTurn']> = (request) =>
@@ -564,7 +742,7 @@ index 1a529fac7fa4c983b7732992c84546000c9692d6..955958ca4ff0a05aaf6a9ac0beff01a1
  
  /** Discard with no text in the reply; published removal is the client’s outcome. */
 diff --git a/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-send-pick.ts b/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-send-pick.ts
-index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..d9c50ba8955a06ea096b9fcd10522f2a6d23d66a 100644
+index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..2bf9158e02e27ac2f8f58015fa51ef275a0bcfed 100644
 --- a/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-send-pick.ts
 +++ b/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-send-pick.ts
 @@ -28,6 +28,7 @@ import {
@@ -604,7 +782,7 @@ index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..d9c50ba8955a06ea096b9fcd10522f2a
    const { kind, options, targetSelection } = await queuedCardFit(
      context,
      sessionId,
-@@ -283,6 +299,20 @@ export async function prepareQueuedSendDispatch(args: {
+@@ -283,6 +299,21 @@ export async function prepareQueuedSendDispatch(args: {
    return { kind: 'send', options, targetSelection, switchesAgent: picksOtherAgent }
  }
  
@@ -615,9 +793,10 @@ index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..d9c50ba8955a06ea096b9fcd10522f2a
 +): Promise<QueuedMessageRow> {
 +  const { messageId } = row
 +  const card = (await queuedMessages.steerWhenReady(messageId, true)) ?? row
-+  const next = await queuedMessages.nextInputCard()
-+  if (next && next.messageId !== messageId) {
-+    await queuedMessages.move({ messageId, beforeMessageId: next.messageId })
++  // By place, not by what may go now: a card being edited would otherwise keep its place ahead.
++  const first = (await queuedMessages.list()).find(({ state }) => state === 'waiting')
++  if (first && first.messageId !== messageId) {
++    await queuedMessages.move({ messageId, beforeMessageId: first.messageId })
 +  }
 +  return card
 +}
@@ -625,7 +804,7 @@ index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..d9c50ba8955a06ea096b9fcd10522f2a
  /** The running turn a pick may end: only when the drain would hand this card over next. */
  async function turnToInterrupt(
    journal: Pick<SqlAgentSessionJournal, 'queuedMessages'>,
-@@ -297,27 +327,31 @@ async function turnToInterrupt(
+@@ -297,27 +328,31 @@ async function turnToInterrupt(
    return next?.messageId === row.messageId ? work.activeTurnId() : null
  }
  
@@ -665,7 +844,7 @@ index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..d9c50ba8955a06ea096b9fcd10522f2a
          logger.warn('the agent refused to interrupt its turn for a picked card', {
            scope: 'queued-send',
            sessionId,
-@@ -325,13 +359,16 @@ export function interruptTurnForPick(
+@@ -325,13 +360,16 @@ export function interruptTurnForPick(
            turnMayOpen: outcome.refusal?.turnMayOpen === true
          })
        }
@@ -684,7 +863,7 @@ index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..d9c50ba8955a06ea096b9fcd10522f2a
    )
  }
 diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-pick-past-failure.test.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-pick-past-failure.test.ts
-index 6c8334868856836e0e38872ef85a22e22a2b04e4..7281b36429b6d9bce1c6fd2eb5ef23563209a70f 100644
+index 6c8334868856836e0e38872ef85a22e22a2b04e4..ed7fe6d0c533261e742563aff2dadcf029d2af08 100644
 --- a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-pick-past-failure.test.ts
 +++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-pick-past-failure.test.ts
 @@ -1,4 +1,5 @@
@@ -701,10 +880,37 @@ index 6c8334868856836e0e38872ef85a22e22a2b04e4..7281b36429b6d9bce1c6fd2eb5ef2356
    type QueuedMessageTestRig
  } from './structured-agent-session-queued-message-rig.test-fixture'
  import { eventually } from './structured-agent-session-queued-message-rig-provider.test-fixture'
-@@ -155,3 +157,89 @@ it.each(['interrupted', 'failed'] as const)(
+@@ -155,3 +157,117 @@ it.each(['interrupted', 'failed'] as const)(
      expect(dispatched(current, 'continue on Codex')).toHaveLength(1)
    }
  )
++
++it('a stop that names a call reaches the agent as that call and leaves the turn alone', async () => {
++  const stopCommand = vi.fn(async () => ({ cancelled: true }))
++  rig = await createQueuedMessageTestRig({
++    agent: 'claude',
++    wrapAdapter: (adapter) => Object.assign(adapter, { stopCommand })
++  })
++  const working = await rig.workingSend()
++  await rig.settleAccepted(working, 'working')
++  await providerTurn(working, 'running')
++  const fields = { callId: 'call-2' }
++  const envelope = rig.envelope(fields, 'agentSession.cancel', hostTestOperationId())
++  const stopped = await rig.host.mutations.cancel(
++    QUEUED_RIG_CALLER,
++    CancelParams.parse({ envelope, ...fields })
++  )
++  expect(stopped).toMatchObject({ ok: true, value: { cancelled: true } })
++  expect(stopCommand).toHaveBeenCalledExactlyOnceWith({
++    sessionId: SESSION,
++    fence: 1,
++    callId: 'call-2'
++  })
++  expect(rig.cancelTurn).not.toHaveBeenCalled()
++  expect(rig.interruptTurn).not.toHaveBeenCalled()
++  // Naming a turn as well would be read as a Stop of that turn.
++  expect(CancelParams.safeParse({ envelope, ...fields, turnId: 'turn-1' }).success).toBe(false)
++})
 +
 +it.each(['taken', 'refused'] as const)(
 +  'a forced message goes next, once, ahead of waiting messages that keep their order; interrupt %s',
@@ -765,31 +971,32 @@ index 6c8334868856836e0e38872ef85a22e22a2b04e4..7281b36429b6d9bce1c6fd2eb5ef2356
 +  expect(current.interruptTurn).not.toHaveBeenCalled()
 +})
 +
-+it('a stop that names a call reaches the agent as that call and leaves the turn alone', async () => {
-+  const stopCommand = vi.fn(async () => ({ cancelled: true }))
-+  rig = await createQueuedMessageTestRig({
-+    agent: 'claude',
-+    wrapAdapter: (adapter) => Object.assign(adapter, { stopCommand })
-+  })
-+  const working = await rig.workingSend()
-+  await rig.settleAccepted(working, 'working')
++it('a forced message passes an earlier one that someone is editing', async () => {
++  const current = await claudeChat()
++  const working = await current.workingSend()
++  await current.settleAccepted(working, 'working')
 +  await providerTurn(working, 'running')
-+  const fields = { callId: 'call-2' }
-+  const envelope = rig.envelope(fields, 'agentSession.cancel', hostTestOperationId())
-+  const stopped = await rig.host.mutations.cancel(
-+    QUEUED_RIG_CALLER,
-+    CancelParams.parse({ envelope, ...fields })
++  const edited = await queue(current, 'being edited')
++  const forced = await queue(current, 'forced through')
++  const row = await journal().queuedMessages.get(edited)
++  await current.host.queued.queuedMessageEditHold(
++    { callerKey: 'window-2' },
++    {
++      sessionId: SESSION,
++      messageId: edited,
++      editId: hostTestOperationId(),
++      action: 'acquire',
++      expectedBodyFingerprint: row!.fingerprint
++    }
 +  )
-+  expect(stopped).toMatchObject({ ok: true, value: { cancelled: true } })
-+  expect(stopCommand).toHaveBeenCalledExactlyOnceWith({
-+    sessionId: SESSION,
-+    fence: 1,
-+    callId: 'call-2'
++  const fields = { messageId: forced, interruptTurnId: `turn-of-${working}` }
++  await current.host.queued.queuedMessageSend(QUEUED_RIG_CALLER, {
++    envelope: current.envelope(fields, 'agentSession.queuedMessageSend', hostTestOperationId()),
++    ...fields
 +  })
-+  expect(rig.cancelTurn).not.toHaveBeenCalled()
-+  expect(rig.interruptTurn).not.toHaveBeenCalled()
-+  // Naming a turn as well would be read as a Stop of that turn.
-+  expect(CancelParams.safeParse({ envelope, ...fields, turnId: 'turn-1' }).success).toBe(false)
++  await providerTurn(working, 'interrupted')
++  await eventually(() => expect(dispatched(current, 'forced through')).toHaveLength(1))
++  expect(dispatched(current, 'being edited')).toHaveLength(0)
 +})
 diff --git a/src/main/native-chat/agent-session-wire/operations/structured-agent-session-host-mutations.ts b/src/main/native-chat/agent-session-wire/operations/structured-agent-session-host-mutations.ts
 index 5d16f5d30b79d6f4aa1db6c0f745858356266d34..b604b8d9f6f1a8485573d2a7a420e90b9daeb56c 100644
@@ -1330,10 +1537,10 @@ index 1df7d381b9196d895c610b2985755b2dfae4db4f..94bade2386a335cdacd9fa0a7b473a11
    steerPreview?: NativeChatSteerChordPreview | null
    steerInterrupts?: boolean
 diff --git a/src/renderer/src/components/native-chat/pane/actions/use-structured-native-chat-submit-reveal.ts b/src/renderer/src/components/native-chat/pane/actions/use-structured-native-chat-submit-reveal.ts
-index 50cb45086c05cb5e94111c03fa5830382ed81f10..fe65d33e120315e2de4391668317901bea579af5 100644
+index 50cb45086c05cb5e94111c03fa5830382ed81f10..42a0edbeb76dab52a63bc2293990d02174ba47d9 100644
 --- a/src/renderer/src/components/native-chat/pane/actions/use-structured-native-chat-submit-reveal.ts
 +++ b/src/renderer/src/components/native-chat/pane/actions/use-structured-native-chat-submit-reveal.ts
-@@ -71,7 +71,8 @@ export function useStructuredNativeChatSubmitReveal(
+@@ -71,16 +71,23 @@ export function useStructuredNativeChatSubmitReveal(
          ...queuedMessages,
          steer: async () => undefined,
          resume: async () => false,
@@ -1342,7 +1549,23 @@ index 50cb45086c05cb5e94111c03fa5830382ed81f10..fe65d33e120315e2de4391668317901b
 +        interruptWith: undefined
        }
      }
-     const { steerHead } = queuedMessages
+-    const { steerHead } = queuedMessages
++    const { interruptWith, steerHead } = queuedMessages
+     return {
+       ...queuedMessages,
+       steer: (messageId) => {
+         revealLatest()
+         return queuedMessages.steer(messageId)
+       },
++      interruptWith:
++        interruptWith &&
++        ((messageId) => {
++          revealLatest()
++          return interruptWith(messageId)
++        }),
+       resume: revealing(queuedMessages.resume),
+       steerHead:
+         steerHead &&
 diff --git a/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx b/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx
 index a588787be70e4c06cd692a6b272f1cf6f0ab47ed..bc9c642cb83d79e492d963d633cb630e26caa627 100644
 --- a/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx
@@ -1520,7 +1743,7 @@ index b95d53a155788670d33450ecf8ae9b446e900911..5ec9c04ad00b1ae861bb117bffabfd10
          targetSelection: request?.targetSelection,
          currentAgent: activeAgent
 diff --git a/src/renderer/src/components/native-chat/session/structured/use-structured-agent-session.ts b/src/renderer/src/components/native-chat/session/structured/use-structured-agent-session.ts
-index fb19cc48f2552bdbed1ac97126d064cb1709a034..af1c16adf1dde30c1eec4f65d0d24a46f44f1b1e 100644
+index fb19cc48f2552bdbed1ac97126d064cb1709a034..7c80fba7c628a84c15d7454e8f482be8498b45bd 100644
 --- a/src/renderer/src/components/native-chat/session/structured/use-structured-agent-session.ts
 +++ b/src/renderer/src/components/native-chat/session/structured/use-structured-agent-session.ts
 @@ -1,3 +1,4 @@
@@ -1540,9 +1763,9 @@ index fb19cc48f2552bdbed1ac97126d064cb1709a034..af1c16adf1dde30c1eec4f65d0d24a46
  import { hostStatesTurnScopes } from '../../../../../../shared/native-chat/transcript/turns/native-chat-turn-membership'
  import { queuedMessagesBlockRewind } from '#shared/agent-session/lifecycle/rewind/agent-session-rewind-request'
  import { useStructuredAgentSessionRewind } from '../../messages/actions/use-structured-agent-session-rewind'
++import { useNativeChatCommandStop } from '../../tools/runs/native-chat-command-stop'
 +import { AGENT_SESSION_INTERRUPT_SEND_RUNTIME_CAPABILITY } from '#shared/agent-session/lifecycle/stopping/agent-session-stop-capabilities'
 +import { agentInterruptsForMessage } from '#shared/agent-session/view/structured-agent-session-queued-cards'
-+import { useNativeChatCommandStop } from '../../tools/runs/native-chat-command-stop'
  import { useStructuredAgentSessionTranscript } from './use-structured-agent-session-transcript'
  
  export function useStructuredAgentSession(args: StructuredAgentSessionViewArgs) {
@@ -1748,10 +1971,10 @@ index d2e4e0b602f88f029f9025d4f65aac022ff04443..d4b81a801156124059d561d08b8fb590
          </div>
 diff --git a/src/renderer/src/components/native-chat/tools/runs/native-chat-command-stop.ts b/src/renderer/src/components/native-chat/tools/runs/native-chat-command-stop.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..4241624a6aadb912c7316079fe7c4570224d3e32
+index 0000000000000000000000000000000000000000..f1b132424bb32c0ab80097fc6d7281bd22ba4605
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/tools/runs/native-chat-command-stop.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,103 @@
 +import { createContext, useCallback, useMemo, useState } from 'react'
 +import { toast } from 'sonner'
 +import type { AgentJournalRenderItem } from '#shared/agent-session/journal/agent-session-journal-types'
@@ -1760,6 +1983,7 @@ index 0000000000000000000000000000000000000000..4241624a6aadb912c7316079fe7c4570
 +import type { RuntimeClientTarget } from '#shared/remote-runtime/host-catalog/runtime-client-target'
 +import { useStructuredAgentSessionHostCapabilityState } from '@/runtime/native-chat/host-capabilities/structured-agent-session-host-capability'
 +import { useLatestHandler } from '@/lib/use-latest-handler'
++import { runWithFinally } from '@/lib/run-with-finally'
 +import { translate } from '@/i18n/i18n'
 +import type { StructuredAgentSessionMutate } from '../../session/structured/writes/use-structured-agent-session-mutate'
 +
@@ -1808,27 +2032,35 @@ index 0000000000000000000000000000000000000000..4241624a6aadb912c7316079fe7c4570
 +  const stopCommand = useCallback(
 +    async (callId: string): Promise<void> => {
 +      setStopping((current) => new Set(current).add(callId))
-+      try {
-+        let attempt = 0
-+        do {
-+          const result = await mutate('agentSession.cancel', 'agentSession.cancel', { callId })
-+          if (result === null) {
-+            return
-+          }
-+          attempt = result.cancelled ? ATTEMPTS : attempt + 1
-+          await wait(result.cancelled ? SETTLE_MS : ATTEMPT_GAP_MS)
-+        } while (attempt < ATTEMPTS && commandRuns(items(), callId))
-+        if (commandRuns(items(), callId)) {
-+          toast.error(
-+            translate(
-+              'components.native-chat.tool.stopCommandFailed',
-+              "Couldn't stop this command. Stop the agent to end it."
++      await runWithFinally(
++        async () => {
++          let attempt = 0
++          do {
++            const result = await mutate('agentSession.cancel', 'agentSession.cancel', { callId })
++            if (result === null) {
++              return
++            }
++            if (result.cancelled) {
++              // The host saw it end; only the row may lag, or stand still in a hidden chat.
++              await wait(SETTLE_MS)
++              return
++            }
++            attempt += 1
++            await wait(ATTEMPT_GAP_MS)
++          } while (attempt < ATTEMPTS && commandRuns(items(), callId))
++          if (commandRuns(items(), callId)) {
++            toast.error(
++              translate(
++                'components.native-chat.tool.stopCommandFailed',
++                "Couldn't stop this command. Stop the agent to end it."
++              )
 +            )
-+          )
++          }
++        },
++        () => {
++          setStopping((current) => new Set([...current].filter((id) => id !== callId)))
 +        }
-+      } finally {
-+        setStopping((current) => new Set([...current].filter((id) => id !== callId)))
-+      }
++      )
 +    },
 +    [items, mutate]
 +  )
@@ -1846,6 +2078,30 @@ index 0000000000000000000000000000000000000000..4241624a6aadb912c7316079fe7c4570
 +    [ends, endTurn, offered, stopCommand, stopping, turnStopping]
 +  )
 +}
+diff --git a/src/renderer/src/i18n/locales/de.json b/src/renderer/src/i18n/locales/de.json
+index 278b6ef191f2bdf6c8238583734e1a863f123a6d..c623aaee1f821daf33e4be3ef8463e61aa836fa6 100644
+--- a/src/renderer/src/i18n/locales/de.json
++++ b/src/renderer/src/i18n/locales/de.json
+@@ -24203,6 +24203,11 @@
+         "runLivePlanOne": "Plan wird aktualisiert",
+         "showBrowserPage": "Anzeigen",
+         "showBrowserPageLabel": "{{value0}} anzeigen",
++        "stopCommand": "Befehl stoppen",
++        "stopCommandHint": "Diesen Befehl beenden. Der Agent arbeitet weiter.",
++        "stopCommandFailed": "Dieser Befehl konnte nicht gestoppt werden. Stoppe den Agenten, um ihn zu beenden.",
++        "stopTurn": "Durchgang stoppen",
++        "stopTurnHint": "Den Durchgang des Agenten und damit diesen Befehl beenden.",
+         "callCount_one": "{{count}} Werkzeugaufruf",
+         "callCount_other": "{{count}} Werkzeugaufrufe",
+         "runRead_one": "{{count}} Datei gelesen",
+@@ -24768,6 +24773,7 @@
+         "steerHint": "Jetzt senden, während der Agent weiterarbeitet",
+         "interrupt": "Unterbrechen & senden",
+         "interruptHint": "Den aktuellen Durchgang des Agenten beenden und diese Nachricht jetzt senden",
++        "interruptFailed": "Der Agent hat noch nicht gestoppt. Deine Nachricht kommt als Nächstes.",
+         "sendHint": "Diese Nachricht jetzt senden",
+         "delete": "Löschen",
+         "moveChanged": "Die Warteschlange hat sich vor dem Verschieben geändert. Erneut versuchen, die Nachricht zu ziehen.",
 diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
 index 0287d9be02eb335a24ecfeaa5d8d195f4d9af2bb..8682fef404577903161f6778e3bac17f98af8b6e 100644
 --- a/src/renderer/src/i18n/locales/en.json
@@ -1870,6 +2126,222 @@ index 0287d9be02eb335a24ecfeaa5d8d195f4d9af2bb..8682fef404577903161f6778e3bac17f
          "sendHint": "Send this message now",
          "delete": "Delete",
          "moveChanged": "The queue changed before this move. Try dragging the message again.",
+diff --git a/src/renderer/src/i18n/locales/es.json b/src/renderer/src/i18n/locales/es.json
+index 16c81d07069ec48c8d4e8586aca91c7ae9d4df68..d3ca89b3b2dd4a53ca87bfb393b27aef905c7651 100644
+--- a/src/renderer/src/i18n/locales/es.json
++++ b/src/renderer/src/i18n/locales/es.json
+@@ -23005,6 +23005,11 @@
+         "runLivePlanOne": "Actualizando el plan",
+         "showBrowserPage": "Mostrar",
+         "showBrowserPageLabel": "Mostrar {{value0}}",
++        "stopCommand": "Detener comando",
++        "stopCommandHint": "Finaliza este comando. El agente sigue trabajando.",
++        "stopCommandFailed": "No se pudo detener este comando. Detén el agente para finalizarlo.",
++        "stopTurn": "Detener turno",
++        "stopTurnHint": "Finaliza el turno del agente y, con él, este comando.",
+         "runListSeparator": ", ",
+         "callCount_one": "{{count}} llamada a herramienta",
+         "callCount_other": "{{count}} llamadas a herramientas",
+@@ -23400,6 +23405,7 @@
+         "steerHint": "Enviar ahora, mientras el agente sigue trabajando",
+         "interrupt": "Interrumpir y enviar",
+         "interruptHint": "Detener el turno actual del agente y enviar este mensaje ahora",
++        "interruptFailed": "El agente aún no se ha detenido. Tu mensaje será el siguiente.",
+         "sendHint": "Enviar este mensaje ahora",
+         "delete": "Eliminar",
+         "editMessage": "Editar mensaje",
+diff --git a/src/renderer/src/i18n/locales/fr.json b/src/renderer/src/i18n/locales/fr.json
+index af7b0978f7703e5bb5bb366f4b2397e0d80ac85e..29428960dbc56baf79667ab740bfb26bf2b048da 100644
+--- a/src/renderer/src/i18n/locales/fr.json
++++ b/src/renderer/src/i18n/locales/fr.json
+@@ -23789,6 +23789,11 @@
+         "runLivePlanOne": "Mise à jour du plan",
+         "showBrowserPage": "Afficher",
+         "showBrowserPageLabel": "Afficher {{value0}}",
++        "stopCommand": "Arrêter la commande",
++        "stopCommandHint": "Met fin à cette commande. L’agent continue.",
++        "stopCommandFailed": "Impossible d’arrêter cette commande. Arrêtez l’agent pour y mettre fin.",
++        "stopTurn": "Arrêter le tour",
++        "stopTurnHint": "Met fin au tour de l’agent, et à cette commande avec lui.",
+         "runListSeparator": ", ",
+         "callCount_one": "{{count}} appel d'outil",
+         "callCount_other": "{{count}} appels d'outil",
+@@ -24449,6 +24454,7 @@
+         "steerHint": "Envoyer maintenant, pendant que l’agent continue de travailler",
+         "interrupt": "Interrompre et envoyer",
+         "interruptHint": "Arrêter le tour en cours de l’agent et envoyer ce message maintenant",
++        "interruptFailed": "L’agent ne s’est pas encore arrêté. Votre message sera le prochain.",
+         "sendHint": "Envoyer ce message maintenant",
+         "delete": "Supprimer",
+         "editMessage": "Modifier le message",
+diff --git a/src/renderer/src/i18n/locales/ja.json b/src/renderer/src/i18n/locales/ja.json
+index 3e925fe96dd3f93cee2096d0b7d919df09ae7fc0..f6e88952f6f698c8f78acb7101ef3ca53dc3c3da 100644
+--- a/src/renderer/src/i18n/locales/ja.json
++++ b/src/renderer/src/i18n/locales/ja.json
+@@ -22771,6 +22771,11 @@
+         "runLivePlanOne": "計画を更新中",
+         "showBrowserPage": "表示",
+         "showBrowserPageLabel": "{{value0}} を表示",
++        "stopCommand": "コマンドを停止",
++        "stopCommandHint": "このコマンドを終了します。Agent は作業を続けます。",
++        "stopCommandFailed": "このコマンドを停止できませんでした。終了するには Agent を停止してください。",
++        "stopTurn": "ターンを停止",
++        "stopTurnHint": "Agent のターンをこのコマンドごと終了します。",
+         "callCount_other": "ツール呼び出し {{count}} 回",
+         "runRead_other": "{{count}} 個のファイルを読み取りました",
+         "runSearch_other": "{{count}} 回検索しました",
+@@ -23394,6 +23399,7 @@
+         "steerHint": "Agent の作業中に今すぐ送信します",
+         "interrupt": "中断して送信",
+         "interruptHint": "Agent の現在のターンを停止し、このメッセージを今すぐ送信します",
++        "interruptFailed": "Agent はまだ停止していません。メッセージは次に送信されます。",
+         "sendHint": "このメッセージを今すぐ送信します",
+         "delete": "削除",
+         "editMessage": "メッセージを編集",
+diff --git a/src/renderer/src/i18n/locales/ko.json b/src/renderer/src/i18n/locales/ko.json
+index 1475e9af7d0c8a934d5745c0394489acdbdece4a..84c68dd7dcefdb7a8d9cebd5b55b1907f3d75b1e 100644
+--- a/src/renderer/src/i18n/locales/ko.json
++++ b/src/renderer/src/i18n/locales/ko.json
+@@ -22772,6 +22772,11 @@
+         "runLivePlanOne": "계획 업데이트 중",
+         "showBrowserPage": "보기",
+         "showBrowserPageLabel": "{{value0}} 보기",
++        "stopCommand": "명령 중지",
++        "stopCommandHint": "이 명령을 종료합니다. 에이전트는 계속 작업합니다.",
++        "stopCommandFailed": "이 명령을 중지하지 못했습니다. 종료하려면 에이전트를 중지하세요.",
++        "stopTurn": "턴 중지",
++        "stopTurnHint": "에이전트의 턴을 이 명령과 함께 종료합니다.",
+         "runListSeparator": ", ",
+         "callCount_other": "도구 호출 {{count}}회",
+         "runRead_other": "파일 {{count}}개 읽음",
+@@ -23380,6 +23385,7 @@
+         "steerHint": "에이전트가 작업하는 동안 지금 보냅니다",
+         "interrupt": "중단하고 보내기",
+         "interruptHint": "에이전트의 현재 턴을 중지하고 이 메시지를 지금 보냅니다",
++        "interruptFailed": "에이전트가 아직 중지되지 않았습니다. 메시지는 다음 차례에 전송됩니다.",
+         "sendHint": "이 메시지를 지금 보냅니다",
+         "delete": "삭제",
+         "editMessage": "메시지 편집",
+diff --git a/src/renderer/src/i18n/locales/pt.json b/src/renderer/src/i18n/locales/pt.json
+index d64deaf1601f121006660a5cee8561d65a6f47a3..44a444ff8509ededf2a2f30416d9b93a2d259ba5 100644
+--- a/src/renderer/src/i18n/locales/pt.json
++++ b/src/renderer/src/i18n/locales/pt.json
+@@ -25200,6 +25200,11 @@
+         "runLivePlanOne": "Atualizando o plano",
+         "showBrowserPage": "Mostrar",
+         "showBrowserPageLabel": "Mostrar {{value0}}",
++        "stopCommand": "Parar comando",
++        "stopCommandHint": "Encerra este comando. O agente continua.",
++        "stopCommandFailed": "Não foi possível parar este comando. Pare o agente para encerrá-lo.",
++        "stopTurn": "Parar turno",
++        "stopTurnHint": "Encerra o turno do agente e, com ele, este comando.",
+         "runListSeparator": ", ",
+         "callCount_one": "{{count}} chamada de ferramenta",
+         "callCount_other": "{{count}} chamadas de ferramenta",
+@@ -26070,6 +26075,7 @@
+         "steerHint": "Enviar agora, enquanto o agente continua trabalhando",
+         "interrupt": "Interromper e enviar",
+         "interruptHint": "Parar o turno atual do agente e enviar esta mensagem agora",
++        "interruptFailed": "O agente ainda não parou. Sua mensagem será a próxima.",
+         "sendHint": "Enviar esta mensagem agora",
+         "delete": "Excluir",
+         "editMessage": "Editar mensagem",
+diff --git a/src/renderer/src/i18n/locales/ru.json b/src/renderer/src/i18n/locales/ru.json
+index 64b183189e2152805370a5a0443bdabb6d2f2911..6a6efd801e21abcd1954587e88c37759c7e69ba0 100644
+--- a/src/renderer/src/i18n/locales/ru.json
++++ b/src/renderer/src/i18n/locales/ru.json
+@@ -25003,6 +25003,11 @@
+         "runLivePlanOne": "Обновляет план",
+         "showBrowserPage": "Показать",
+         "showBrowserPageLabel": "Показать {{value0}}",
++        "stopCommand": "Остановить команду",
++        "stopCommandHint": "Завершить эту команду. Агент продолжит работу.",
++        "stopCommandFailed": "Не удалось остановить эту команду. Остановите агента, чтобы завершить её.",
++        "stopTurn": "Остановить ход",
++        "stopTurnHint": "Завершить ход агента, а вместе с ним и эту команду.",
+         "callCount_one": "{{count}} вызов инструмента",
+         "callCount_other": "{{count}} вызова инструмента",
+         "callCount_few": "{{count}} вызова инструмента",
+@@ -25617,6 +25622,7 @@
+         "steerHint": "Отправить сейчас, пока агент продолжает работу",
+         "interrupt": "Прервать и отправить",
+         "interruptHint": "Остановить текущий ход агента и отправить это сообщение сейчас",
++        "interruptFailed": "Агент ещё не остановился. Ваше сообщение будет следующим.",
+         "sendHint": "Отправить это сообщение сейчас",
+         "delete": "Удалить",
+         "moveChanged": "Очередь изменилась до перемещения. Попробуйте перетащить сообщение ещё раз.",
+diff --git a/src/renderer/src/i18n/locales/tr.json b/src/renderer/src/i18n/locales/tr.json
+index e9b9cb02f9f168cd0da2532939b5383c551f87ad..a78ee90f9564399c2e095921f86e605aa440386b 100644
+--- a/src/renderer/src/i18n/locales/tr.json
++++ b/src/renderer/src/i18n/locales/tr.json
+@@ -24203,6 +24203,11 @@
+         "runLivePlanOne": "Plan güncelleniyor",
+         "showBrowserPage": "Göster",
+         "showBrowserPageLabel": "{{value0}} göster",
++        "stopCommand": "Komutu durdur",
++        "stopCommandHint": "Bu komutu sonlandırır. Ajan çalışmaya devam eder.",
++        "stopCommandFailed": "Bu komut durdurulamadı. Sonlandırmak için ajanı durdurun.",
++        "stopTurn": "Turu durdur",
++        "stopTurnHint": "Ajanın turunu ve onunla birlikte bu komutu sonlandırır.",
+         "callCount_other": "{{count}} araç çağrısı",
+         "callCount_one": "{{count}} araç çağrısı",
+         "runRead_other": "{{count}} dosya okundu",
+@@ -24764,6 +24769,7 @@
+         "steerHint": "Ajan çalışmaya devam ederken şimdi gönder",
+         "interrupt": "Kes ve gönder",
+         "interruptHint": "Ajanın mevcut turunu durdur ve bu mesajı şimdi gönder",
++        "interruptFailed": "Ajan henüz durmadı. Sıradaki mesaj sizinki.",
+         "sendHint": "Bu mesajı şimdi gönder",
+         "delete": "Sil",
+         "moveChanged": "Bu taşımadan önce kuyruk değişti. Mesajı yeniden sürüklemeyi deneyin.",
+diff --git a/src/renderer/src/i18n/locales/zh-Hant.json b/src/renderer/src/i18n/locales/zh-Hant.json
+index 9b5fb92aca0d8595ef4b12f06220809286d362b5..3d82895718f36b5950f7e7f286de23d8790d0b48 100644
+--- a/src/renderer/src/i18n/locales/zh-Hant.json
++++ b/src/renderer/src/i18n/locales/zh-Hant.json
+@@ -24202,6 +24202,11 @@
+         "runLivePlanOne": "更新計畫",
+         "showBrowserPage": "顯示",
+         "showBrowserPageLabel": "顯示 {{value0}}",
++        "stopCommand": "停止命令",
++        "stopCommandHint": "結束此命令。代理程式會繼續工作。",
++        "stopCommandFailed": "無法停止此命令。請停止代理程式以結束它。",
++        "stopTurn": "停止回合",
++        "stopTurnHint": "結束代理程式的回合，並一併結束此命令。",
+         "callCount_other": "{{count}} 次工具呼叫",
+         "runRead_other": "已讀取 {{count}} 個檔案",
+         "runSearch_other": "已搜尋 {{count}} 次",
+@@ -24767,6 +24772,7 @@
+         "steerHint": "在代理程式工作時立即傳送",
+         "interrupt": "中斷並傳送",
+         "interruptHint": "停止代理程式目前的回合，並立即傳送這則訊息",
++        "interruptFailed": "代理程式尚未停止。您的訊息將是下一則。",
+         "sendHint": "立即傳送此訊息",
+         "delete": "刪除",
+         "moveChanged": "佇列在移動前已變更。請重新拖曳訊息。",
+diff --git a/src/renderer/src/i18n/locales/zh.json b/src/renderer/src/i18n/locales/zh.json
+index 01edc2ec9c41c734f2162148609108d190b83cdc..7f189ce770da787b8c29ea6b5e466756e124d51a 100644
+--- a/src/renderer/src/i18n/locales/zh.json
++++ b/src/renderer/src/i18n/locales/zh.json
+@@ -22654,6 +22654,11 @@
+         "runLivePlanOne": "更新计划",
+         "showBrowserPage": "显示",
+         "showBrowserPageLabel": "显示 {{value0}}",
++        "stopCommand": "停止命令",
++        "stopCommandHint": "结束此命令。智能体会继续工作。",
++        "stopCommandFailed": "无法停止此命令。请停止智能体以结束它。",
++        "stopTurn": "停止本轮",
++        "stopTurnHint": "结束智能体的这一轮，同时结束此命令。",
+         "callCount_other": "{{count}} 次工具调用",
+         "runRead_other": "已读取 {{count}} 个文件",
+         "runSearch_other": "已搜索 {{count}} 次",
+@@ -23285,6 +23290,7 @@
+         "steerHint": "在智能体工作时立即发送",
+         "interrupt": "中断并发送",
+         "interruptHint": "停止智能体当前这一轮，并立即发送这条消息",
++        "interruptFailed": "智能体尚未停止。你的消息将是下一条。",
+         "sendHint": "立即发送此消息",
+         "delete": "删除",
+         "moveChanged": "队列在此移动前发生了变化。请重新拖动该消息",
 diff --git a/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts b/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts
 index 8d34530b97dc6de480cd4dc32efc88c73e158090..1ea207ca5cea9a3b5b0f4761d1fa88be8b04ff40 100644
 --- a/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts
@@ -1907,14 +2379,14 @@ index 22a8c280e5446090ded481bd02ced24f79dc172f..2332e311aa5eee03dd4b087c3f81a207
 +  AGENT_SESSION_INTERRUPT_SEND_RUNTIME_CAPABILITY
  ] as const
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-index 5296640405437110418b5eeae249b381ff4f58f8..bc65cea470d18a92fd95ae907b30291a44dd9d1b 100644
+index 5296640405437110418b5eeae249b381ff4f58f8..11bb9867a1a2b9c55688cf4da7b5a5639dfe3b21 100644
 --- a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 @@ -100,6 +100,10 @@ export function queuedMessageCardContent(
  /** Agents whose adapter can end just the running turn (`interruptTurn`). */
  const TURN_INTERRUPT_AGENTS: ReadonlySet<string> = new Set(['claude', 'codex'])
  
-+/** Whether a person can end the running turn for a message, or end one running command. */
++/** Whether a person can end the running turn for a message. */
 +export const agentInterruptsForMessage = (agent: string): boolean =>
 +  TURN_INTERRUPT_AGENTS.has(agent)
 +
@@ -1939,26 +2411,28 @@ index 0000000000000000000000000000000000000000..fff3f04b2be4e2a21c8a2293252a3b9d
 +  expect(commandStopEnds('supported', 'opencode')).toBe('turn')
 +})
 diff --git a/src/shared/agent-session/view/structured-agent-session-stop-control.ts b/src/shared/agent-session/view/structured-agent-session-stop-control.ts
-index 2489c157e19be83e898376de355b18edd88b2dee..340d20a6d570600df2f0720416fdc7697cd0dbaa 100644
+index 2489c157e19be83e898376de355b18edd88b2dee..4829c12446854eb5e6f879aa49ea16bf1ce82006 100644
 --- a/src/shared/agent-session/view/structured-agent-session-stop-control.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-stop-control.ts
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,4 @@
 +import type { StructuredAgentSessionHostCapabilityState } from '../capabilities/structured-agent-session-host-capability'
-+import { agentInterruptsForMessage } from './structured-agent-session-queued-cards'
  /** A published chat: its running turn, or the whole conversation where the host stops that while working or sending. */
  export function structuredAgentSessionCanStop(input: {
    turnId: string | null
-@@ -48,3 +50,11 @@ export function structuredAgentSessionStopControl(input: {
+@@ -48,3 +49,14 @@ export function structuredAgentSessionStopControl(input: {
      }
    }
  }
++
++/** Agents whose adapter can end one running command (`stopCommand`). */
++const COMMAND_STOP_AGENTS: ReadonlySet<string> = new Set(['claude', 'codex'])
 +
 +/** What Stop beside a running command ends. An older host refuses a stop that names a command. */
 +export function commandStopEnds(
 +  host: StructuredAgentSessionHostCapabilityState,
 +  agent: string
 +): 'command' | 'turn' {
-+  return host === 'supported' && agentInterruptsForMessage(agent) ? 'command' : 'turn'
++  return host === 'supported' && COMMAND_STOP_AGENTS.has(agent) ? 'command' : 'turn'
 +}
 diff --git a/src/shared/rpc-contract/structured-agent-session/structured-agent-session-core-params.ts b/src/shared/rpc-contract/structured-agent-session/structured-agent-session-core-params.ts
 index 6cce39fa3e0f416b1a97eb05f2ec7c6abd63d89c..8bf14bd1defc1a11356e803bcc77ddbba6c3ad43 100644
