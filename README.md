@@ -561,6 +561,8 @@ A plugin worker opens a chat with
 `shown` once the message is on screen, `not_found`, or `unknown` when Orca could not tell in time. It is
 also `unknown` when another Orca window holds the chat or room (for a bot's chat that window jumps to the
 message, but it does not report back), and for a removed group member's message that its room can't match.
+An item that is loaded but has no row there, such as a subagent's tool call, is `unknown` too.
+A tool call goes to the row that holds it, as Orca draws several together.
 A message inside a collapsed turn opens the turn. A group member's session opens the group's room, at that
 member's message. The message gets a short ring, except a step inside a turn in a room. The call can take
 45 seconds.
