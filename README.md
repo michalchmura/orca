@@ -545,12 +545,17 @@ command's own children with it. For Codex, Orca ends the command's terminal and 
 Codex itself would call the command failed. The turn goes on in both. A command that ends by itself at that moment is no
 error. If it cannot be stopped within a few seconds, the chat says so.
 
-**Interrupt & send** (the round stop button) saves the message as a waiting card first, puts that card first, and then
-interrupts the turn you were looking at. So it arrives once, with its attachments, and a failure leaves it waiting
-instead of losing it. Other cards keep their order behind it. If the turn has ended meanwhile, nothing is interrupted
-and the message goes as any other. Codex's interrupt leaves commands running, so Orca also ends the one the turn was
-waiting on; a server that Codex started earlier in the turn stays. It is not offered while Codex works on a goal, which
-would go on in a new turn. The normal Send and its shortcuts are unchanged.
+**Interrupt & send** saves the message as a waiting card first, puts that card first, and then interrupts the turn you
+were looking at. So it arrives once, with its attachments, and a failure leaves it waiting instead of losing it. Other
+cards keep their order behind it. If the turn has ended meanwhile, nothing is interrupted and the message goes as any
+other. It is not offered while Codex works on a goal, which would go on in a new turn. The normal Send and its shortcuts
+are unchanged, and while you have a draft the plain Stop stays beside it.
+
+Codex's interrupt leaves commands running, so Orca also ends the one the turn is waiting on. That is a command of the
+chat's own agent, started in that turn, with nothing started after it. A subagent's command, and a server that Codex
+left running and then wrote or did something after, keep running. Codex does not say when it goes back to waiting, so a
+command it has commented on since also keeps running; it is listed above the message box with a Stop of its own. In the
+first seconds after Codex starts a server, it still counts as waiting on it.
 
 | | Claude, Codex | Other agents |
 | --- | --- | --- |
