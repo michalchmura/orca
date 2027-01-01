@@ -1,4 +1,4 @@
-From 754c0c38766830843d04d9dc52f3c62f0e31bad0 Mon Sep 17 00:00:00 2001
+From 5b610908e48cb9a79cc83e21a320fea1e86c27d7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Fri, 1 Jan 2027 20:11:41 +0000
 Subject: [PATCH] feat(native-chat): stop one running command, and send a
@@ -51,15 +51,16 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  ...tructured-agent-session-queued-messages.ts |  32 +++++-
  .../use-structured-agent-session-sends.ts     |   4 +-
  .../use-structured-agent-session.ts           |  74 ++++++++++--
+ .../use-structured-agent-session-mutate.ts    |   7 +-
  .../runs/NativeChatStopCommandButton.tsx      |  63 +++++++++++
  .../tools/runs/NativeChatToolRun.tsx          |   2 +
  .../tools/runs/native-chat-command-stop.ts    | 106 ++++++++++++++++++
- src/renderer/src/i18n/locales/en.json         |   5 +
+ src/renderer/src/i18n/locales/en.json         |   6 +
  .../structured-agent-session-send-slot.ts     |   2 +
  .../agent-session-stop-capabilities.ts        |  10 +-
  .../structured-agent-session-queued-cards.ts  |   4 +
  .../structured-agent-session-core-params.ts   |  16 +++
- 43 files changed, 724 insertions(+), 38 deletions(-)
+ 44 files changed, 731 insertions(+), 39 deletions(-)
  create mode 100644 src/main/codex/structured/background-work/codex-command-stop.ts
  create mode 100644 src/renderer/src/components/native-chat/composer/controls/NativeChatInterruptSendButton.tsx
  create mode 100644 src/renderer/src/components/native-chat/tools/runs/NativeChatStopCommandButton.tsx
@@ -1293,6 +1294,24 @@ index fb19cc48f2552bdbed1ac97126d064cb1709a034..966933e71ab308f863d0a59d72d4d856
      stopPressed: stopControl.pressed,
      queuedMessages: queuedController,
      capturePresentation,
+diff --git a/src/renderer/src/components/native-chat/session/structured/writes/use-structured-agent-session-mutate.ts b/src/renderer/src/components/native-chat/session/structured/writes/use-structured-agent-session-mutate.ts
+index d9d99c592e0f601f1560787c18d11173d1ddfd6b..801e168dc343f058c31258748ab345771dc9162f 100644
+--- a/src/renderer/src/components/native-chat/session/structured/writes/use-structured-agent-session-mutate.ts
++++ b/src/renderer/src/components/native-chat/session/structured/writes/use-structured-agent-session-mutate.ts
+@@ -180,7 +180,12 @@ export function useStructuredAgentSessionMutate(args: {
+           result.refusal.code === 'agent_session_operation_invalid'
+             ? queueBatchBlockText(message, translate)
+             : undefined
+-        if (batchNotice) {
++        if (fields.interrupt && result.refusal.details?.reason === 'stopFailed') {
++          outcome.notice = translate(
++            'components.native-chat.queuedMessages.interruptFailed',
++            "The agent hasn't stopped yet. Your message goes next."
++          )
++        } else if (batchNotice) {
+           outcome.notice = batchNotice
+         } else if (
+           fingerprintMethod === 'agentSession.threadGoal' &&
 diff --git a/src/renderer/src/components/native-chat/tools/runs/NativeChatStopCommandButton.tsx b/src/renderer/src/components/native-chat/tools/runs/NativeChatStopCommandButton.tsx
 new file mode 100644
 index 0000000000000000000000000000000000000000..f21e56f7387a386b0184438e538aeb76b1451858
@@ -1495,7 +1514,7 @@ index 0000000000000000000000000000000000000000..074d71ed76b2db13c281c68d8484b197
 +  )
 +}
 diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
-index 0287d9be02eb335a24ecfeaa5d8d195f4d9af2bb..ef7b863eef11f1bbdf6a373ef6c7b7437e44ba00 100644
+index 0287d9be02eb335a24ecfeaa5d8d195f4d9af2bb..8682fef404577903161f6778e3bac17f98af8b6e 100644
 --- a/src/renderer/src/i18n/locales/en.json
 +++ b/src/renderer/src/i18n/locales/en.json
 @@ -24259,6 +24259,11 @@
@@ -1510,6 +1529,14 @@ index 0287d9be02eb335a24ecfeaa5d8d195f4d9af2bb..ef7b863eef11f1bbdf6a373ef6c7b743
          "callCount_other": "{{count}} tool calls",
          "runRead_other": "Read {{count}} files",
          "runSearch_other": "Searched {{count}} times",
+@@ -24824,6 +24829,7 @@
+         "steerHint": "Send now, while the agent keeps working",
+         "interrupt": "Interrupt & send",
+         "interruptHint": "Stop the agent's current turn and send this message now",
++        "interruptFailed": "The agent hasn't stopped yet. Your message goes next.",
+         "sendHint": "Send this message now",
+         "delete": "Delete",
+         "moveChanged": "The queue changed before this move. Try dragging the message again.",
 diff --git a/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts b/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts
 index 8d34530b97dc6de480cd4dc32efc88c73e158090..1ea207ca5cea9a3b5b0f4761d1fa88be8b04ff40 100644
 --- a/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts
