@@ -1,6 +1,7 @@
 #!/bin/bash
 # CI only, on a throwaway macOS runner: runs the owner's install, update and go-back commands from
-# the published release and prints the signing facts README.md#signing relies on.
+# the published release and prints the signing facts README.md#signing relies on. The background
+# updater is this checkout's, so a pull request that changes it is tested before Macs take it.
 #   nq-mac-lifecycle.sh <expected version, e.g. 1.4.315+nq.2>
 set -euo pipefail
 [ "${CI:-}" = true ] || { echo "CI only: this replaces /Applications/Orca.app" >&2; exit 2; }
@@ -22,6 +23,18 @@ keychain_owner() {
     END { if (item ~ /[Oo]rca Safe Storage/) print item }' |
     grep -E '"svce"|authorizations|description|requirement|: /' | sed -E 's/^ +//' | tr '\n' ';' | cut -c1-1800
 }
+# What a failed check leaves running holds this script's output open, and the job then runs into its
+# time limit instead of failing.
+running='' updater=''
+finish() {
+  local pid pids="$updater $running"
+  if [ -n "$updater" ]; then pids="$pids $(pgrep -P "$updater" | tr '\n' ' ')"; fi
+  for pid in $pids; do kill "$pid" 2>/dev/null || true; done
+  sleep 3
+  for pid in $pids; do kill -9 "$pid" 2>/dev/null || true; done
+}
+trap finish EXIT
+within() { /usr/bin/perl -e 'alarm shift; exec @ARGV' "$@"; } # <seconds> <program>...
 expect() { [ "$2" = "$3" ] || { echo "FAIL $1: got '$2', expected '$3'" >&2; exit 1; }; pass "$1: $2"; }
 
 echo "macOS $(sw_vers -productVersion)"
@@ -65,23 +78,32 @@ plutil -replace CFBundleShortVersionString -string "$older" "$app/Contents/Info.
 codesign --force --sign - "$app" 2>/dev/null
 older_requirement=$(requirement "$app")
 expect "an older nq build is installed" "$(installed)" "$older"
+cp "$here/orca-nq.sh" "$HOME/.orca-nq/orca-nq"
 "$app/Contents/MacOS/Orca" >/dev/null 2>&1 &
 running=$!
 sleep 10
+# To macOS this is a new program without a voucher, so it waits for a keychain prompt that nobody
+# answers here. The updater must not wait for it.
+answer=$(within 20 "$app/Contents/Resources/bin/orca" status --json 2>&1 | tr -d '\n' | cut -c1-300) || answer="none in 20 s ($?)"
+echo "FACT the answer of an Orca that macOS does not know yet: $answer"
+echo "FACT it waits in: $(sample "$running" 1 -mayDie 2>/dev/null | grep -oE '(SecKeychain|SecItem|SecACL|Security::)[A-Za-z:]*' | sort | uniq -c | sort -rn | head -5 | tr -s ' \n' ' ')"
+echo "FACT keychain prompt: $(pgrep -lf SecurityAgent | head -3 | tr '\n' ';')"
 orca_nq background &
 updater=$!
 for _ in $(seq 1 60); do
   if [ -e "$HOME/.orca-nq/notified" ]; then break; fi
   sleep 5
 done
-expect "the background updater has the new build ready" "$(cat "$HOME/.orca-nq/notified")" "$version"
+expect "the background updater has the new build ready" "$(cat "$HOME/.orca-nq/notified" 2>/dev/null)" "$version"
 sleep 10
 kill -0 "$running"
 expect "it does not touch the app while Orca is open" "$(installed)" "$older"
 kill "$running"
 sleep 5
 kill -9 "$running" 2>/dev/null || true
+running=''
 wait "$updater"
+updater=''
 expect "it updated the app after Orca closed" "$(installed)" "$version"
 if codesign --verify -R="$older_requirement" "$app" 2>/dev/null; then
   echo "FAIL two nq builds share a requirement; README.md#signing is out of date" >&2
@@ -89,6 +111,8 @@ if codesign --verify -R="$older_requirement" "$app" 2>/dev/null; then
 fi
 pass "the new build does not meet the old one's requirement, which is what Squirrel.Mac checks"
 
+# The update put the published script back.
+cp "$here/orca-nq.sh" "$HOME/.orca-nq/orca-nq"
 orca_nq official
 expect "back on the official app" "$(installed)" "$official"
 if [ -e "$HOME/Library/LaunchAgents/com.michalchmura.orca-nq.plist" ]; then echo "FAIL updater left behind" >&2; exit 1; fi
@@ -113,4 +137,4 @@ sleep 40
 echo "FACT keychain prompt while the nq build starts over it: $(pgrep -lf SecurityAgent | head -3 | tr '\n' ';')"
 screencapture -x "${RUNNER_TEMP:-/tmp}/keychain.png"
 kill -9 %1 2>/dev/null
-exit 0
+true

@@ -104,6 +104,7 @@ within() { # <seconds> <command>...
     sleep 0.2
   done
 }
+no_sleep() { ! pgrep -xf 'sleep 601' >/dev/null; }
 gone() { ! alive "$1"; }
 ready() { [ "$(cat "$home/.orca-nq/notified" 2>/dev/null)" = "1.4.315+nq.$1" ]; }
 expect() { # <what> <got> <expected>
@@ -202,6 +203,24 @@ expect "the build is installed" "$(installed)" 1.4.315+nq.2
 check "it cleared the restart request" test ! -e "$home/.orca-nq/relaunch"
 check "nothing is offered any more" test ! -e "$home/.orca-nq/ready.json"
 expect "notifications after the install" "$(grep -c 'Orca updated to' "$work/background.log" || true)" 0
+
+echo "== Orca does not answer its command line, as while it waits for a keychain prompt"
+new_mac silent
+cli="$apps/Orca.app/Contents/Resources/bin/orca"
+mkdir -p "$(dirname "$cli")"
+printf '#!/bin/bash\necho asked >>"%s"\nexec sleep 601\n' "$work/asked" >"$cli"
+chmod +x "$cli"
+(orca_nq background.log background) &
+background=$!
+pids+=("$background")
+check "the background run has nq.2 ready" within 60 ready 2
+check "it asked Orca to update the plugins" within 20 test -s "$work/asked"
+publish 3
+check "it has nq.3 ready" within 40 ready 3
+quit_app
+check "the background run ends" within 60 gone "$background"
+expect "the newest release is installed" "$(installed)" 1.4.315+nq.3
+check "it left no command of Orca behind" within 5 no_sleep
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"
