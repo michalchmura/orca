@@ -1,4 +1,4 @@
-From db1ad4f31dec0980b9bec14bdf00f0857b2fd505 Mon Sep 17 00:00:00 2001
+From cade290f48470da0a0f6c4007f01c84548a0d8cd Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:24:52 +0000
 Subject: [PATCH] feat(navigation): show or hide Orca from any app, and step
@@ -34,7 +34,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../storage/use-persisted-ui-writer.ts        |  11 +-
  .../routed-group-room-open.ts                 |  29 +-
  .../bots/items/use-bot-item-walk.ts           |  52 +++-
- .../plugins/pages/PluginPageHost.tsx          |  19 +-
+ .../src/components/plugins/PluginsPage.tsx    |   9 +-
+ .../plugins/pages/PluginPageHost.tsx          |  18 +-
+ .../pages/use-plugin-page-restoring.ts        |  30 ++
  .../shortcuts/keybinding-title-copy.ts        |   2 +
  .../shortcuts/shortcut-definition-catalog.ts  |  15 +-
  .../shortcuts/use-keybinding-action-editor.ts |   8 +-
@@ -52,12 +54,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../workspace-screen-recorder.ts              | 147 ++++++++++
  .../slices/ui/app-rail-preview-history.ts     |  25 +-
  .../slices/ui/plugin-page-navigation.test.ts  |  21 +-
- .../slices/ui/workspace-navigation-entry.ts   | 152 +++++++++++
- .../slices/ui/workspace-navigation-history.ts | 253 ++++++++----------
+ .../slices/ui/ui-slice-settings-actions.ts    |   3 +-
+ .../store/slices/ui/ui-slice-view-actions.ts  |  16 +-
+ .../slices/ui/workspace-navigation-entry.ts   | 152 ++++++++++
+ .../slices/ui/workspace-navigation-history.ts | 267 +++++++++---------
  .../ui/workspace-navigation-live-entry.ts     |  18 +-
  .../workspace-navigation-workspace-entry.ts   |  18 +-
  .../slices/ui/workspace-screen-entry.test.ts  | 223 +++++++++++++++
- .../store/slices/ui/workspace-screen-entry.ts | 140 ++++++++++
+ .../store/slices/ui/workspace-screen-entry.ts | 140 +++++++++
  .../src/store/view-behind-plugin-page.ts      |  20 --
  src/shared/keybindings/definitions-core-2.ts  |  25 +-
  src/shared/keybindings/definitions-core-3.ts  |   4 +-
@@ -66,10 +70,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/shared/keybindings/effective.ts           |   2 +
  .../history-shortcut-defaults.test.ts         |  57 ++++
  src/shared/keybindings/types.ts               |   1 +
- 48 files changed, 1738 insertions(+), 282 deletions(-)
+ 52 files changed, 1784 insertions(+), 307 deletions(-)
  create mode 100644 src/main/startup/main-window/app-visibility-toggle.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.test.ts
  create mode 100644 src/main/window/activation/app-visibility-shortcut.ts
+ create mode 100644 src/renderer/src/components/plugins/pages/use-plugin-page-restoring.ts
  create mode 100644 src/renderer/src/components/settings/shortcuts/use-unregistered-system-bindings.ts
  create mode 100644 src/renderer/src/lib/workspace/screen-history/WorkspaceScreenRecorderGate.tsx
  create mode 100644 src/renderer/src/lib/workspace/screen-history/saved-screen-history.test.ts
@@ -770,35 +775,51 @@ index 00ef6c244797a11c77902e8b2e8f08904bac6c3f..4534579fa0cb4ff7e7a152376b5d9a71
    const moved = (from: Open, walk: BotItemWalk, to: string): Open => ({
      uid: to,
      expected: select(botKey, to),
+diff --git a/src/renderer/src/components/plugins/PluginsPage.tsx b/src/renderer/src/components/plugins/PluginsPage.tsx
+index a309e79916d247ff9b61f18439063fb31934a60a..ec11185abee08da17b9bb1288a1ffc4d4f590a7d 100644
+--- a/src/renderer/src/components/plugins/PluginsPage.tsx
++++ b/src/renderer/src/components/plugins/PluginsPage.tsx
+@@ -1,6 +1,7 @@
+ import { useAppStoreKey } from '@/store/use-app-store-keys'
+ import { PluginsSettingsSection } from './list/PluginsSettingsSection'
+ import { useOpenPluginPage } from './pages/plugin-pages'
++import { usePluginPageRestoring } from './pages/use-plugin-page-restoring'
+ import { appStoreActions } from '@/store/actions'
+ 
+ /** An open plugin page, else the app rail's Plugins page: Settings > Plugins' content in the rail-page frame. */
+@@ -9,11 +10,9 @@ export default function PluginsPage(): React.JSX.Element | null {
+   const updateSettingsOrThrow = appStoreActions.updateSettingsOrThrow
+   const closePluginsPage = appStoreActions.closePluginsPage
+   const openPage = useOpenPluginPage()
+-  if (!settings) {
+-    return null
+-  }
+-  if (openPage && settings.pluginSystemEnabled) {
+-    // PluginPageHost draws a plugin's own page in this view.
++  const restoring = usePluginPageRestoring()
++  // PluginPageHost draws a plugin's own page in this view.
++  if (!settings || openPage || restoring) {
+     return null
+   }
+   return (
 diff --git a/src/renderer/src/components/plugins/pages/PluginPageHost.tsx b/src/renderer/src/components/plugins/pages/PluginPageHost.tsx
-index 62933d888ba5a15c7d7cb5e32b66b65436530b88..f272dd91f082451ef14346069f3a15161953231b 100644
+index 62933d888ba5a15c7d7cb5e32b66b65436530b88..7c6f14d03eadea054acb7e6f81ba4def6ec58e87 100644
 --- a/src/renderer/src/components/plugins/pages/PluginPageHost.tsx
 +++ b/src/renderer/src/components/plugins/pages/PluginPageHost.tsx
-@@ -6,7 +6,9 @@ import { cn } from '@/lib/class-names'
+@@ -6,9 +6,10 @@ import { cn } from '@/lib/class-names'
  import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
  import { appStoreActions } from '@/store/actions'
  import { usePluginPanelsStore } from '@/store/plugins/catalog/plugin-contribution-catalog'
 -import { useAppStoreKey } from '@/store/use-app-store-keys'
-+import { viewOfHistoryEntry } from '@/store/slices/ui/workspace-navigation-history'
-+import type { AppState } from '@/store/types'
-+import { useAppStoreFields, useAppStoreKey } from '@/store/use-app-store-keys'
++import { useAppStoreFields } from '@/store/use-app-store-keys'
  import { pluginPageKeepsWorkspaceList } from './plugin-page-presence'
  import { useOpenPluginPage } from './plugin-pages'
++import { selectPluginsViewRestored } from './use-plugin-page-restoring'
  
-@@ -14,9 +16,22 @@ const PluginPage = lazy(() =>
+ const PluginPage = lazy(() =>
    import('./PluginPage').then((module) => ({ default: module.PluginPage }))
- )
+@@ -16,7 +17,10 @@ const PluginPage = lazy(() =>
  
-+/** The Plugins view is open, and history already says whether it shows a page. */
-+function selectPluginsViewRestored(
-+  state: Pick<AppState, 'activeView' | 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
-+): boolean {
-+  const entry = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
-+  return (
-+    state.activeView === 'plugins' && entry !== undefined && viewOfHistoryEntry(entry) === 'plugins'
-+  )
-+}
-+
  /** Tells the layout whether the page in the Plugins view keeps the workspace list beside it. */
  function useWorkspaceListBesidePage(tabKey: string | null): void {
 -  const pluginsViewOpen = useAppStoreKey('activeView', (view) => view === 'plugins')
@@ -809,6 +830,59 @@ index 62933d888ba5a15c7d7cb5e32b66b65436530b88..f272dd91f082451ef14346069f3a1516
    // null while another view is open, and at startup: what was saved still holds.
    const keeps = usePluginPanelsStore((state) =>
      pluginsViewOpen ? pluginPageKeepsWorkspaceList(tabKey, state) : null
+@@ -35,13 +39,9 @@ function useWorkspaceListBesidePage(tabKey: string | null): void {
+  */
+ export function PluginPageHost(): React.JSX.Element | null {
+   const t = useTranslate()
+-  const openPage = useOpenPluginPage()
+-  const pluginsOff = useAppStoreKey(
+-    'settings',
+-    (settings) => settings?.pluginSystemEnabled === false
+-  )
+-  const shown = openPage && !pluginsOff ? openPage : null
+-  useWorkspaceListBesidePage(openPage?.tabKey ?? null)
++  // With plugins turned off it is still drawn once, to go back to the view before it.
++  const shown = useOpenPluginPage()
++  useWorkspaceListBesidePage(shown?.tabKey ?? null)
+   // `orca plugin shot --width` sizes the page for one capture.
+   const captureWidth = usePluginViewCaptureStore((state) => state.panelWidth)
+   // The last page, since its frame may stay loaded while another view is open.
+diff --git a/src/renderer/src/components/plugins/pages/use-plugin-page-restoring.ts b/src/renderer/src/components/plugins/pages/use-plugin-page-restoring.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a53823deda0572b8eb74c10980a62b03ce00551
+--- /dev/null
++++ b/src/renderer/src/components/plugins/pages/use-plugin-page-restoring.ts
+@@ -0,0 +1,30 @@
++import { useState } from 'react'
++import { readSavedScreenHistory } from '@/lib/workspace/screen-history/saved-screen-history'
++import { viewOfHistoryEntry } from '@/store/slices/ui/workspace-navigation-history'
++import type { AppState } from '@/store/types'
++import { useAppStoreFields } from '@/store/use-app-store-keys'
++
++/** The Plugins view is open, and history already says whether it shows a page. */
++export function selectPluginsViewRestored(
++  state: Pick<AppState, 'activeView' | 'worktreeNavHistory' | 'worktreeNavHistoryIndex'>
++): boolean {
++  const entry = state.worktreeNavHistory[state.worktreeNavHistoryIndex]
++  return (
++    state.activeView === 'plugins' && entry !== undefined && viewOfHistoryEntry(entry) === 'plugins'
++  )
++}
++
++/** After a restart the Plugins view opens before the history that names its page: true until then, so
++ *  the plugin list does not show in between. */
++export function usePluginPageRestoring(): boolean {
++  const restored = useAppStoreFields(
++    ['activeView', 'worktreeNavHistory', 'worktreeNavHistoryIndex'],
++    selectPluginsViewRestored
++  )
++  const [savedPage] = useState(() => {
++    const saved = readSavedScreenHistory()
++    const entry = saved?.worktreeNavHistory[saved.worktreeNavHistoryIndex]
++    return typeof entry === 'object' && entry.kind === 'plugin-page'
++  })
++  return savedPage && !restored
++}
 diff --git a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts b/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
 index 47556676521bdec283476488440a0a9f17b338ee..7d4acb20a3ee1182dbff14b92ab5bfde2e3f4ca3 100644
 --- a/src/renderer/src/components/settings/shortcuts/keybinding-title-copy.ts
@@ -1689,6 +1763,72 @@ index dbf4e5389c5754d420c6b557882191609edfb870..478bc618dc87f8bb7f7a6cbc3c6e93bc
    })
  
    it('keeps history on the active workspace when closing a plugin page after going Back', () => {
+diff --git a/src/renderer/src/store/slices/ui/ui-slice-settings-actions.ts b/src/renderer/src/store/slices/ui/ui-slice-settings-actions.ts
+index 73dd84c4732ec58a476ebb770daeb5d9651a2900..d34b06594f42f233219da73f274e3ea0353bf4f4 100644
+--- a/src/renderer/src/store/slices/ui/ui-slice-settings-actions.ts
++++ b/src/renderer/src/store/slices/ui/ui-slice-settings-actions.ts
+@@ -1,3 +1,4 @@
++import { returnToView } from './workspace-navigation-history'
+ import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
+ import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
+ import type { UISlice } from './ui-slice-contract'
+@@ -29,7 +30,7 @@ export function createUiSettingsActions(set: AppStoreSet, get: AppStoreGet): Par
+           state.activeView === 'settings' ? state.previousViewBeforeSettings : state.activeView
+       }))
+     },
+-    closeSettingsPage: () => set((state) => ({ activeView: state.previousViewBeforeSettings })),
++    closeSettingsPage: () => set((state) => returnToView(state, state.previousViewBeforeSettings)),
+     settingsNavigationTarget: null,
+     openSettingsTarget: (target) => {
+       if (!isSettingsNavigationTarget(target)) {
+diff --git a/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts b/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts
+index f598634fb9d9763a1cfb2046589e6e530004c2b2..1ee35fab6da70ae5c5474b1910cd6970ed2bac9f 100644
+--- a/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts
++++ b/src/renderer/src/store/slices/ui/ui-slice-view-actions.ts
+@@ -3,6 +3,7 @@ import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-vi
+ import type { UISlice } from './ui-slice-contract'
+ import {
+   findLiveTerminalHistoryIndex,
++  returnToView,
+   rewindHistoryIndexPastView,
+   viewOfHistoryEntry
+ } from './workspace-navigation-history'
+@@ -53,10 +54,7 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
+           state.activeView === 'activity' ? state.previousViewBeforeActivity : state.activeView
+       }))
+     },
+-    closeActivityPage: () =>
+-      set((state) => ({
+-        activeView: state.previousViewBeforeActivity
+-      })),
++    closeActivityPage: () => set((state) => returnToView(state, state.previousViewBeforeActivity)),
+     selectedAutomationId: null,
+     setSelectedAutomationId: (id) => set({ selectedAutomationId: id }),
+     pendingAutomationRunNavigation: null,
+@@ -129,10 +127,7 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
+       }))
+       void get().hydrateWorkspaceSpaceFromCache?.()
+     },
+-    closeSpacePage: () =>
+-      set((state) => ({
+-        activeView: state.previousViewBeforeSpace
+-      })),
++    closeSpacePage: () => set((state) => returnToView(state, state.previousViewBeforeSpace)),
+     openSkillsPage: () => {
+       if (!get().settings?.skillsPageAvailable) {
+         return
+@@ -209,10 +204,7 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
+           state.activeView === 'mobile' ? state.previousViewBeforeMobile : state.activeView
+       }))
+     },
+-    closeMobilePage: () =>
+-      set((state) => ({
+-        activeView: state.previousViewBeforeMobile
+-      })),
++    closeMobilePage: () => set((state) => returnToView(state, state.previousViewBeforeMobile)),
+     openPluginsPage: () => {
+       if (!isMainWindow()) {
+         routeAppViewToMainWindow({ view: 'plugins' })
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts b/src/renderer/src/store/slices/ui/workspace-navigation-entry.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..240b2b294ee7b81ef6dc6cd07100b194292a6f1b
@@ -1848,7 +1988,7 @@ index 0000000000000000000000000000000000000000..240b2b294ee7b81ef6dc6cd07100b194
 +  return `view:task-detail:linear:${sourceScope}:${entry.issue.workspaceId ?? 'selected'}:${entry.issue.id}`
 +}
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index 74de63464d81189579b174c0855fb4643a72ddea..1ff56ca95edd41e036937333acff471a8d3e449d 100644
+index 74de63464d81189579b174c0855fb4643a72ddea..c82ea157f57eee39a354ea4be54715aaf1069bae 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 @@ -2,96 +2,55 @@ import { isStartPageHandingOver, shownStartPage } from './start-page-state'
@@ -2192,7 +2332,28 @@ index 74de63464d81189579b174c0855fb4643a72ddea..1ff56ca95edd41e036937333acff471a
    }
    for (let distance = 1; distance < history.length; distance++) {
      if (cursor >= distance && matches(history[cursor - distance])) {
-@@ -497,10 +446,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
+@@ -475,6 +424,20 @@ export function rewindHistoryIndexPastView(
+   return state.worktreeNavHistoryIndex
+ }
+ 
++/** Closing Settings or another page that only the recorder adds to history: the plugin page it opened
++ *  over is the current entry, so the cursor goes back to it. */
++export function returnToView(
++  state: AppState,
++  view: AppState['activeView']
++): Pick<AppState, 'activeView' | 'worktreeNavHistoryIndex'> {
++  const { worktreeNavHistory: history, worktreeNavHistoryIndex: cursor } = state
++  const opener =
++    view === 'plugins'
++      ? history.slice(0, cursor + 1).findLastIndex((entry) => viewOfHistoryEntry(entry) === view)
++      : -1
++  return { activeView: view, worktreeNavHistoryIndex: opener === -1 ? cursor : opener }
++}
++
+ export function canGoBackWorktreeHistory(state: AppState, snap?: OwnershipSnap): boolean {
+   return findLiveHistoryIndex(state, -1, snap) !== null
+ }
+@@ -497,10 +460,27 @@ export const createWorktreeNavHistorySlice: StateCreator<
    recordWorktreeVisit: (id, executionHostId) =>
      set((s) => appendWorkspaceVisit(s, id, executionHostId) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
@@ -2222,7 +2383,7 @@ index 74de63464d81189579b174c0855fb4643a72ddea..1ff56ca95edd41e036937333acff471a
  function navigateToIndex(
    get: () => AppState,
    set: (partial: Partial<AppState>) => void,
-@@ -543,11 +509,16 @@ function navigateToIndex(
+@@ -543,11 +523,16 @@ function navigateToIndex(
          )
          return
        }

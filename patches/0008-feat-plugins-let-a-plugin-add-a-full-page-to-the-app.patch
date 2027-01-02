@@ -1,29 +1,27 @@
-From 1d82ee79b4cbc049d3e61148e41c7f8a17babb07 Mon Sep 17 00:00:00 2001
+From ebdf4585fde2c1ea453aa2cd46ba8a49fb8180e3 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 11:51:27 +0000
 Subject: [PATCH] feat(plugins): let a plugin add a full page to the app rail
 
-A plugin can declare pages in orca-pages.json, beside its manifest. Each gets its
-own icon in the app rail, below Orca's pages, and opens over the whole main area.
+Orca has full-page plugins since v1.4.330 (`placement: "page"` in the manifest, one per
+plugin, upstream PR 102224). This adds what the manifest cannot do:
 
-- Declaration: the same shape and rules as a panel, in a file of its own, because
-  an Orca without pages refuses a manifest with a key it does not know and loads a
-  plugin with an extra file. A page that breaks a rule is left out, never the plugin.
-- Pages need manifest format 2, whose approval covers the plugin's exact files.
-- A page is a panel to the main process: same frame, permissions and API. An update
-  that adds one asks for approval before it replaces the running version.
-- The Plugins view shows it, so there is no new view id: the workspace list, right
-  sidebar and workspace shortcuts stay out of the way, a restart comes back to the
-  page, and closing it returns to what was open.
-- Ways in without the rail: the command palette, `orca plugin open --panel <page>`
-  and Settings. From another window it opens in the main one.
-- A short rail folds plugin pages into More before any of Orca's own.
-- A page with "workspaceList": "keep" leaves the workspace list beside it, as the person has it.
-- Turning the plugin off or removing it closes its page.
+- Declaration: orca-pages.json beside the manifest. An Orca older than 1.4.330 refuses a manifest
+  with `placement`, but loads a plugin with an extra file. Up to eight pages. A page that breaks a
+  panel's rules is left out, never the plugin. Pages need manifest format 2, whose approval covers
+  the plugin's exact files.
+- Such a page becomes one of Orca's own: same frame, permissions, API, icon, menus and history.
+  An update that adds one, or turns a panel into one, asks for approval first.
+- "workspaceList": "keep" leaves the workspace list beside the page, as the person has it.
+- "whenHidden": "keep" keeps the page loaded while another view is open.
+- Turning its plugin off, removing it, or an update without the page closes it.
+- From another window, its palette included, the page opens in the main one.
+- `orca plugin shot` takes a page while Orca shows it.
+- A page named like one of Orca's own entries also shows its plugin's key.
 - plugin-page-entry.test.tsx drives the real shell and rail, so it fails when an
   Orca change breaks the entry while this patch still applies.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  docs/reference/plugin-authoring.md            |   5 +-
  examples/plugins/hello-page/orca-pages.json   |  11 +
@@ -38,7 +36,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/pages/plugin-pages-file.test.ts   | 215 ++++++++++++++++++
  src/main/plugins/pages/plugin-pages-file.ts   |  49 ++++
  .../app-shell/AppWorkspaceShellLazyHosts.tsx  |   8 +-
- .../src/app-shell/plugin-page-entry.test.tsx  | 137 +++++++++++
+ .../src/app-shell/plugin-page-entry.test.tsx  | 157 +++++++++++++
  .../open-app-view-in-main-window.ts           |   5 +
  .../announcements/AnnouncementHosts.tsx       |   3 +-
  .../app-rail/AppRail.plugin-pages.test.tsx    | 154 +++++++++++++
@@ -47,13 +45,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../bots/sidebar/sidebar-bots-card-pitch.ts   |   2 +-
  .../src/components/plugins/PluginsPage.tsx    |   4 +-
  .../plugins/pages/PluginPage.test.tsx         |  62 +++++
- .../components/plugins/pages/PluginPage.tsx   |  32 ++-
+ .../components/plugins/pages/PluginPage.tsx   |  34 ++-
  .../plugins/pages/PluginPageHost.tsx          |  80 +++++++
  .../plugins/pages/orca-rail-names.ts          |  22 ++
  .../plugins/pages/plugin-page-presence.ts     |  59 +++++
  .../pages/plugin-page-view-request.test.ts    |  57 +++++
  .../plugins/pages/plugin-page-view-request.ts |  41 ++++
- .../components/plugins/pages/plugin-pages.ts  |  13 +-
+ .../components/plugins/pages/plugin-pages.ts  |  23 +-
  .../pages/use-plugin-page-rail-focus-owner.ts |  38 ++++
  .../view/plugin-view-request-handler.ts       |  14 +-
  .../plugin-panels/RetainedPluginPanels.tsx    |  14 +-
@@ -65,6 +63,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../unified-intro/UnifiedSidebarIntroHost.tsx |   1 +
  .../use-worktree-cards-intro-notice.ts        |   2 +-
  .../controls/SidebarWorkspaceOptionsMenu.tsx  |   2 +-
+ ...e-worktree-jump-palette-project-targets.ts |   3 +-
  .../wsl-move/wsl-bridge-host-setup.ts         |   2 +-
  .../navigation/plugin-page-workspace-list.ts  |  22 ++
  .../store/slices/ui/ui-slice-contract-core.ts |   3 +
@@ -72,8 +71,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../approval/plugin-update-access-growth.ts   |   3 +-
  src/shared/plugins/pages/plugin-pages.ts      | 114 ++++++++++
  src/shared/plugins/plugin-list-entry.ts       |   2 +
+ .../plugins/view/plugin-view-protocol.ts      |   2 +-
  .../main-window-view-request.ts               |   8 +-
- 48 files changed, 1326 insertions(+), 54 deletions(-)
+ 50 files changed, 1356 insertions(+), 61 deletions(-)
  create mode 100644 examples/plugins/hello-page/orca-pages.json
  create mode 100644 examples/plugins/hello-page/orca-plugin.json
  create mode 100644 examples/plugins/hello-page/page.html
@@ -706,10 +706,10 @@ index e322d470ac1d0f37d2d587a70ebacd1ff0571b5e..5cbf90758b591cce8acb6e2388e7b189
  /**
 diff --git a/src/renderer/src/app-shell/plugin-page-entry.test.tsx b/src/renderer/src/app-shell/plugin-page-entry.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..680ec46be79a1cd99780a35432e026d2a0b88fe4
+index 0000000000000000000000000000000000000000..069cb909ce91293a7944cfb920a88be41b68ba74
 --- /dev/null
 +++ b/src/renderer/src/app-shell/plugin-page-entry.test.tsx
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,157 @@
 +// @vitest-environment happy-dom
 +import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 +import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -727,6 +727,7 @@ index 0000000000000000000000000000000000000000..680ec46be79a1cd99780a35432e026d2
 +  PluginsSettingsSection: () => <div data-testid="plugin-catalog" />
 +}))
 +
++import { openPluginPage } from '@/components/plugins/pages/plugin-pages'
 +import { AppWorkspaceShell } from './AppWorkspaceShell'
 +import { useAppChromeLayout } from './chrome/use-app-chrome-layout'
 +
@@ -846,6 +847,25 @@ index 0000000000000000000000000000000000000000..680ec46be79a1cd99780a35432e026d2
 +  expect(useAppStore.getState().activeView).toBe('plugins')
 +  act(() => usePluginPanelsStore.getState().setPlugins([{ ...fleet, status: 'disabled' }]))
 +  expect(useAppStore.getState().activeView).toBe('terminal')
++}, 60_000)
++
++it('returns to the workspace when plugins are turned off while a page is open', async () => {
++  render(<Shell />)
++  fireEvent.click(rail(PAGE))
++  await waitFor(() => expect(shownPage()).not.toBeNull(), { timeout: 20_000 })
++  act(() =>
++    useAppStore.setState(({ settings }) => ({
++      settings: settings && { ...settings, pluginSystemEnabled: false }
++    }))
++  )
++  expect(useAppStore.getState().activeView).toBe('terminal')
++}, 60_000)
++
++it('opens the page a window was made for once its plugin list has loaded', async () => {
++  act(() => usePluginPanelsStore.setState(usePluginPanelsStore.getInitialState(), true))
++  render(<Shell />)
++  await act(async () => expect(await openPluginPage(PAGE)).toBe(true))
++  await waitFor(() => expect(shownPage()).not.toBeNull(), { timeout: 20_000 })
 +}, 60_000)
 diff --git a/src/renderer/src/app-shell/window-ownership/open-app-view-in-main-window.ts b/src/renderer/src/app-shell/window-ownership/open-app-view-in-main-window.ts
 index f3c4960f47a0be30de992dfb2d312adf930fa3b6..039ffeffe9e7ae251ca23726e53241da2f5eab71 100644
@@ -1210,10 +1230,10 @@ index 0000000000000000000000000000000000000000..160996a0f346e7e0a0dd7d33284ad151
 +  expect(screen.getByRole('heading').textContent).toBe('Tasks (acme.fleet)')
 +})
 diff --git a/src/renderer/src/components/plugins/pages/PluginPage.tsx b/src/renderer/src/components/plugins/pages/PluginPage.tsx
-index 1c8c3f954f13a88d6bb4e907dbc8bee0bce968d2..f0597cfe0c7802496a37720549b51a7fd616818c 100644
+index 1c8c3f954f13a88d6bb4e907dbc8bee0bce968d2..b46bf7c48f84e73b3af334ac04bca35a54ff84ec 100644
 --- a/src/renderer/src/components/plugins/pages/PluginPage.tsx
 +++ b/src/renderer/src/components/plugins/pages/PluginPage.tsx
-@@ -1,40 +1,54 @@
+@@ -1,42 +1,56 @@
 -import { useEffect } from 'react'
 +import { useEffect, useLayoutEffect } from 'react'
  import { useMobilePageEscape } from '@/components/mobile/use-mobile-page-escape'
@@ -1274,8 +1294,11 @@ index 1c8c3f954f13a88d6bb4e907dbc8bee0bce968d2..f0597cfe0c7802496a37720549b51a7f
 -        title={title}
 +        title={heading}
          headingProps={{ tabIndex: -1, 'data-plugin-page-title': '' }}
-         meta={pluginName}
+-        meta={pluginName}
++        meta={pluginName === title ? undefined : pluginName}
          close={{
+           label: t('auto.components.plugins.PluginsPage.close', 'Close plugins'),
+           // No "Esc": a page with its own HTML keeps that key while it has focus.
 @@ -57,7 +71,7 @@ export function PluginPage({
          }
        />
@@ -1575,10 +1598,10 @@ index 0000000000000000000000000000000000000000..a54f8688fa3011dd94053bb6194b87b8
 +      }
 +}
 diff --git a/src/renderer/src/components/plugins/pages/plugin-pages.ts b/src/renderer/src/components/plugins/pages/plugin-pages.ts
-index 51e1032a7b2d4ca68f41a18d4bb6e75f83fdd0e1..4f5be8610ad76a861afd26f7067e3ebc85bc40a6 100644
+index 51e1032a7b2d4ca68f41a18d4bb6e75f83fdd0e1..3ee43f7b0ca88b34eb88a77c0fdfcb405a8dd48c 100644
 --- a/src/renderer/src/components/plugins/pages/plugin-pages.ts
 +++ b/src/renderer/src/components/plugins/pages/plugin-pages.ts
-@@ -6,6 +6,7 @@ import { pluginPanelAccessibleTitle } from '@/components/right-sidebar/plugin-pa
+@@ -6,11 +6,13 @@ import { pluginPanelAccessibleTitle } from '@/components/right-sidebar/plugin-pa
  import { leaveSettingsThen } from '@/components/settings/page/settings-leave-guard'
  import { routeAppViewToMainWindow } from '@/lib/workspace/ownership/route-app-view-to-main-window'
  import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-identity'
@@ -1586,7 +1609,13 @@ index 51e1032a7b2d4ca68f41a18d4bb6e75f83fdd0e1..4f5be8610ad76a861afd26f7067e3ebc
  import { appStoreActions } from '@/store/actions'
  import { useAppStore } from '@/store/index'
  import {
-@@ -22,6 +23,7 @@ import {
+   collectActivePluginPanels,
+   ensurePluginPanelsLoaded,
++  loadedPluginList,
+   usePluginPanelsStore,
+   type ActivePluginPanel
+ } from '@/store/plugins/catalog/plugin-contribution-catalog'
+@@ -22,6 +24,7 @@ import {
    type PluginPageLayout,
    type PluginPageMove
  } from './plugin-page-arrangement'
@@ -1594,7 +1623,7 @@ index 51e1032a7b2d4ca68f41a18d4bb6e75f83fdd0e1..4f5be8610ad76a861afd26f7067e3ebc
  
  export function collectPluginPages(plugins: readonly PluginHostListEntry[]): ActivePluginPanel[] {
    return collectActivePluginPanels(plugins).filter((panel) => panel.placement === 'page')
-@@ -53,8 +55,11 @@ export function usePluginPages(): { shown: ActivePluginPanel[]; hidden: ActivePl
+@@ -53,8 +56,11 @@ export function usePluginPages(): { shown: ActivePluginPanel[]; hidden: ActivePl
    }, [enabled, hiddenIds, order, plugins])
  }
  
@@ -1608,7 +1637,7 @@ index 51e1032a7b2d4ca68f41a18d4bb6e75f83fdd0e1..4f5be8610ad76a861afd26f7067e3ebc
  
  /** Names pages where only text tells them apart: a title another page or `taken` also has adds the plugin's name. */
  export function pluginPageLabeler(
-@@ -103,7 +108,7 @@ function watchLivePluginPages(): void {
+@@ -103,12 +109,15 @@ function watchLivePluginPages(): void {
  /** Opens a page in the main window, after Settings' own discard check. False when it did not open. */
  export async function openPluginPage(tabKey: string): Promise<boolean> {
    if (!isMainWindow()) {
@@ -1616,8 +1645,19 @@ index 51e1032a7b2d4ca68f41a18d4bb6e75f83fdd0e1..4f5be8610ad76a861afd26f7067e3ebc
 +    routeAppViewToMainWindow({ view: 'plugins', pluginPage: tabKey })
      return false
    }
-   const page = collectPluginPages(usePluginPanelsStore.getState().plugins).find(
-@@ -129,6 +134,8 @@ export async function openPluginPage(tabKey: string): Promise<boolean> {
+-  const page = collectPluginPages(usePluginPanelsStore.getState().plugins).find(
+-    (entry) => entry.tabKey === tabKey
+-  )
++  const pageIn = (plugins: readonly PluginHostListEntry[]) =>
++    collectPluginPages(plugins).find((entry) => entry.tabKey === tabKey)
++  const page =
++    pageIn(usePluginPanelsStore.getState().plugins) ??
++    // A main window made for this request has no list yet.
++    pageIn(await loadedPluginList().catch(() => []))
+   if (!page) {
+     return false
+   }
+@@ -129,6 +138,8 @@ export async function openPluginPage(tabKey: string): Promise<boolean> {
        previousViewBeforePlugins:
          state.activeView === 'plugins' ? state.previousViewBeforePlugins : state.activeView
      }))
@@ -1865,6 +1905,27 @@ index ef885117f37b7daff89bd22d6b574375786320ff..bb6aea0f4cee323bb9e9eb4b545193ec
      selectWorkspaceListShown
    )
    const hintsAllowed = unified && !keptHintOpen && !touring && !underDialog && listShown
+diff --git a/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts b/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
+index f6d9499038f815badab8326ef2688ca255e93a8a..9966e90d6dd2833300314ca3837925e4ede582fc 100644
+--- a/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
++++ b/src/renderer/src/components/worktree-jump/workspaces/use-worktree-jump-palette-project-targets.ts
+@@ -20,7 +20,6 @@ import {
+   buildPluginQuickActions
+ } from '@/components/cmd-j/plugin-quick-actions'
+ import { collectPluginPages } from '@/components/plugins/pages/plugin-pages'
+-import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-identity'
+ import { usePluginListDerived } from '@/store/plugins/catalog/plugin-contribution-catalog'
+ import type { ProjectTargetPaletteItem } from '../worktree-jump-palette-model'
+ import type { WorktreeJumpPaletteFilter } from '../results/use-worktree-jump-palette-filter'
+@@ -71,7 +70,7 @@ export function useWorktreeJumpPaletteProjectTargets({
+     () =>
+       buildCmdJActionResults([
+         ...getCmdJQuickActions(),
+-        ...buildPluginPageQuickActions(isMainWindow() ? pluginPages : []),
++        ...buildPluginPageQuickActions(pluginPages),
+         ...buildPluginNewFileQuickActions(pluginNewFiles),
+         ...buildPluginQuickActions(pluginCommands, floatingWorkspaceShortcutsActive)
+       ]),
 diff --git a/src/renderer/src/components/wsl-move/wsl-bridge-host-setup.ts b/src/renderer/src/components/wsl-move/wsl-bridge-host-setup.ts
 index 0c0511b89050060bfc847b00e046b4b36294d2d7..7446b564de075efa46aeb9200e51e0db4b706d99 100644
 --- a/src/renderer/src/components/wsl-move/wsl-bridge-host-setup.ts
@@ -2097,6 +2158,17 @@ index 922b2768f0cb88888141acc7106e88352ac25b9d..c75fea3c63fdf5277391cc22fe42ca19
  }
  
  /** pending awaits consent; idle defers worker startup; errored exhausted retries or failed startup. */
+diff --git a/src/shared/plugins/view/plugin-view-protocol.ts b/src/shared/plugins/view/plugin-view-protocol.ts
+index e75b659087c40f87fc7b34cb00096544d3058d4b..ff104555a824e985a47055ce0efb7269d2cc0a17 100644
+--- a/src/shared/plugins/view/plugin-view-protocol.ts
++++ b/src/shared/plugins/view/plugin-view-protocol.ts
+@@ -152,5 +152,5 @@ export const PLUGIN_EDITOR_SUBSCRIBE_TIMEOUT_MS = 5_000
+ /** An `ifShown` capture found another tab, a closed sidebar or another view on screen. */
+ export const PLUGIN_VIEW_NOT_SHOWN_CODE = 'not_shown'
+ 
+-/** A capture named a full page, which no shot can take. */
++/** A capture named a full page, which official Orca cannot take. */
+ export const PLUGIN_VIEW_PAGE_CAPTURE_CODE = 'page_capture_unsupported'
 diff --git a/src/shared/window-ownership/main-window-view-request.ts b/src/shared/window-ownership/main-window-view-request.ts
 index 18fb1135357ac3bc22adc0bce356204d09fb3d32..b1d3fdeb42d442a7092a5a74863226f828af776e 100644
 --- a/src/shared/window-ownership/main-window-view-request.ts

@@ -1,4 +1,4 @@
-From 297fb24aedc3a76d3cffe34289aea58e44d767a2 Mon Sep 17 00:00:00 2001
+From c55b6b00090a9b65c69eb0ea4c6e69efcc38a2de Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 15:52:01 +0000
 Subject: [PATCH] feat(plugins): let a plugin show a count on its rail icon and
@@ -48,7 +48,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../app-rail/PluginPageRailIcon.tsx           |   9 +-
  .../app-rail/app-rail-count-label.ts          |   8 +
  .../plugins/pages/use-plugin-page-badges.ts   |  21 +++
- .../sidebar/chrome/PluginPageIconRow.tsx      |  15 +-
+ .../sidebar/chrome/PluginPageIconRow.tsx      |  21 ++-
  .../plugins/badge/plugin-badge-counts.ts      |  31 ++++
  .../backend/backend-plugin-ipc-channels.ts    |   4 +-
  .../contributions/plugin-badge-counts.ts      |   9 +
@@ -56,7 +56,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/workers/plugin-host-api-badge.ts  |  24 +++
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../workers/plugin-host-api-worker-actions.ts |   2 +
- 38 files changed, 573 insertions(+), 26 deletions(-)
+ 38 files changed, 579 insertions(+), 26 deletions(-)
  create mode 100644 src/main/dock/plugin-dock-badge.ts
  create mode 100644 src/main/ipc/plugins/plugin-badge-ipc.test.ts
  create mode 100644 src/main/ipc/plugins/plugin-badge-ipc.ts
@@ -1102,18 +1102,19 @@ index 0000000000000000000000000000000000000000..7d50362d904cd6876391e703a579fd3e
 +  }, [counts, pages])
 +}
 diff --git a/src/renderer/src/components/sidebar/chrome/PluginPageIconRow.tsx b/src/renderer/src/components/sidebar/chrome/PluginPageIconRow.tsx
-index 76e208eac9b3e71185321e3ad68652275406e486..3b257dc172038149dc1a5c327c6302c9cefc9660 100644
+index 76e208eac9b3e71185321e3ad68652275406e486..ef66401dbac1cf89aa6f937d232ae3a926ceb900 100644
 --- a/src/renderer/src/components/sidebar/chrome/PluginPageIconRow.tsx
 +++ b/src/renderer/src/components/sidebar/chrome/PluginPageIconRow.tsx
-@@ -1,4 +1,7 @@
+@@ -1,4 +1,8 @@
  import React, { useState } from 'react'
 +import { AppRailCountBadge } from '@/components/app-rail/AppRailCountBadge'
++import { pluginBadgeText } from '#shared/plugins/contributions/plugin-badge-counts'
 +import { railCountLabel } from '@/components/app-rail/app-rail-count-label'
 +import { usePluginPageBadges } from '@/components/plugins/pages/use-plugin-page-badges'
  import { Ellipsis } from 'lucide-react'
  import {
    APP_RAIL_DESTINATION_IDS,
-@@ -58,6 +61,7 @@ const ROVING_KEYS: Record<string, string> = {
+@@ -58,6 +62,7 @@ const ROVING_KEYS: Record<string, string> = {
  export function PluginPageIconRow(): React.JSX.Element | null {
    const t = useTranslate()
    const { shown, hidden } = usePluginPages()
@@ -1121,7 +1122,7 @@ index 76e208eac9b3e71185321e3ad68652275406e486..3b257dc172038149dc1a5c327c6302c9
    const sidebarWidth = useAppStoreKey('sidebarWidth')
    const openTabKey = useOpenPluginPage()?.tabKey ?? null
    const highlighted = useHighlightedNavPage() === 'plugins'
-@@ -84,6 +88,9 @@ export function PluginPageIconRow(): React.JSX.Element | null {
+@@ -84,6 +89,9 @@ export function PluginPageIconRow(): React.JSX.Element | null {
      new Set<string>(fitted.visibleItems.map((item) => item.id)),
      open
    )
@@ -1131,7 +1132,7 @@ index 76e208eac9b3e71185321e3ad68652275406e486..3b257dc172038149dc1a5c327c6302c9
    const hasMore = layout.more.length > 0 || hidden.length > 0
    const tabStop =
      focused !== null && (layout.visible.includes(focused) || (focused === 'more' && hasMore))
-@@ -135,7 +142,7 @@ export function PluginPageIconRow(): React.JSX.Element | null {
+@@ -135,7 +143,7 @@ export function PluginPageIconRow(): React.JSX.Element | null {
                        data-plugin-page={page.tabKey}
                        data-workspace-board-dismiss=""
                        tabIndex={tabStop === page.tabKey ? 0 : -1}
@@ -1140,7 +1141,7 @@ index 76e208eac9b3e71185321e3ad68652275406e486..3b257dc172038149dc1a5c327c6302c9
                        aria-current={current ? 'page' : undefined}
                        aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
                        onClick={() => void openPluginPage(page.tabKey)}
-@@ -152,6 +159,7 @@ export function PluginPageIconRow(): React.JSX.Element | null {
+@@ -152,6 +160,7 @@ export function PluginPageIconRow(): React.JSX.Element | null {
                        <PluginPageIcon page={page} size={16} />
                        {named ? <span className="min-w-0 truncate">{label(page)}</span> : null}
                        <PluginPageFailedDot tabKey={page.tabKey} />
@@ -1148,7 +1149,7 @@ index 76e208eac9b3e71185321e3ad68652275406e486..3b257dc172038149dc1a5c327c6302c9
                      </button>
                    </ContextMenuTrigger>
                  </TooltipTrigger>
-@@ -167,13 +175,14 @@ export function PluginPageIconRow(): React.JSX.Element | null {
+@@ -167,13 +176,14 @@ export function PluginPageIconRow(): React.JSX.Element | null {
                type="button"
                data-plugin-pages-more=""
                tabIndex={tabStop === 'more' ? 0 : -1}
@@ -1165,6 +1166,18 @@ index 76e208eac9b3e71185321e3ad68652275406e486..3b257dc172038149dc1a5c327c6302c9
              </button>
            </DropdownMenuTrigger>
            <DropdownMenuContent
+@@ -202,6 +212,11 @@ export function PluginPageIconRow(): React.JSX.Element | null {
+                   <DropdownMenuItem onSelect={() => void openPluginPage(page.tabKey)}>
+                     <PluginPageIcon page={page} size={14} />
+                     {label(page)}
++                    {badge(page) > 0 ? (
++                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
++                        {pluginBadgeText(badge(page))}
++                      </span>
++                    ) : null}
+                   </DropdownMenuItem>
+                 </PluginPageMoreRow>
+               ))}
 diff --git a/src/renderer/src/store/plugins/badge/plugin-badge-counts.ts b/src/renderer/src/store/plugins/badge/plugin-badge-counts.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..3f58a03d8d3661af3b153a39ca8bb89f7d23af83

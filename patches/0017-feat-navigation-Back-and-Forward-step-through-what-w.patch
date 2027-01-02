@@ -1,4 +1,4 @@
-From 81448149c5a2d8f6cd54894401bc07a682c6b8f3 Mon Sep 17 00:00:00 2001
+From 4e02bfdb6c5bbed6f0383545390e2e41244b9601 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 17:20:54 +0000
 Subject: [PATCH] feat(navigation): Back and Forward step through what was
@@ -59,7 +59,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../store/slices/ui/ui-slice-task-actions.ts  |  10 +-
  .../slices/ui/workspace-navigation-entry.ts   |  31 +++-
  .../slices/ui/workspace-navigation-history.ts |  69 +++++++--
- .../slices/ui/workspace-screen-entry.test.ts  | 102 ++++++++++++-
+ .../slices/ui/workspace-screen-entry.test.ts  | 120 ++++++++++++++-
  .../store/slices/ui/workspace-screen-entry.ts | 116 ++++++++++++--
  .../plugins/frames/plugin-frame-bridge.ts     |   4 +-
  .../plugins/frames/plugin-panel-shell.ts      |   4 +-
@@ -68,7 +68,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../workers/plugin-host-api-panel-methods.ts  |   2 +
  .../workers/plugin-host-api-releases.ts       |   4 +-
  .../workers/plugin-host-method-spec.ts        |   1 +
- 53 files changed, 1264 insertions(+), 109 deletions(-)
+ 53 files changed, 1282 insertions(+), 109 deletions(-)
  create mode 100644 src/main/plugins/workers/host-api/plugin-host-history-method-bindings.ts
  create mode 100644 src/renderer/src/components/bots/settings-view/use-bot-settings-history.ts
  create mode 100644 src/renderer/src/components/plugins/frames/use-plugin-frame-history.test.tsx
@@ -1974,7 +1974,7 @@ index 240b2b294ee7b81ef6dc6cd07100b194292a6f1b..3a4e2139deb6a76357c1fa3dbfac7ba3
    if (entry.kind === 'automations-page') {
      return `view:automations-page:${automationsPageLocationKey(entry.location)}`
 diff --git a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
-index 1ff56ca95edd41e036937333acff471a8d3e449d..fbb3d8303d1ab9c524e8392485c13f6536da2320 100644
+index c82ea157f57eee39a354ea4be54715aaf1069bae..58e89102d7d08162cbb33bb341655f942cb8d286 100644
 --- a/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-navigation-history.ts
 @@ -12,7 +12,9 @@ import {
@@ -2123,7 +2123,7 @@ index 1ff56ca95edd41e036937333acff471a8d3e449d..fbb3d8303d1ab9c524e8392485c13f65
    if (!isView(state.worktreeNavHistory[state.worktreeNavHistoryIndex])) {
      return state.worktreeNavHistoryIndex
    }
-@@ -447,7 +482,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
+@@ -461,7 +496,11 @@ export const createWorktreeNavHistorySlice: StateCreator<
      set((s) => appendWorkspaceVisit(s, id, executionHostId) ?? s),
    recordViewVisit: (entry) => set((s) => appendHistoryEntry(s, entry)),
    recordScreenVisit: (screen, landed) =>
@@ -2136,7 +2136,7 @@ index 1ff56ca95edd41e036937333acff471a8d3e449d..fbb3d8303d1ab9c524e8392485c13f65
    hydrateNavHistory: (saved) => set((s) => (s.worktreeNavHistory.length <= 1 ? saved : s)),
    goBackWorktree: () => navigateAfterSettings(get, set, 'back'),
    goForwardWorktree: () => navigateAfterSettings(get, set, 'forward')
-@@ -501,6 +540,7 @@ function navigateToIndex(
+@@ -515,6 +554,7 @@ function navigateToIndex(
        // Why: use setActiveView (not open*Page) so replay doesn't mutate previousViewBefore* or fire page-open side effects.
        viewActivator(targetEntry)
        set({ worktreeNavHistoryIndex: targetIndex })
@@ -2144,7 +2144,7 @@ index 1ff56ca95edd41e036937333acff471a8d3e449d..fbb3d8303d1ab9c524e8392485c13f65
      } else {
        if (!activator) {
          // Why: warn (not a silent no-op) so a missing activator is diagnosable.
-@@ -516,6 +556,7 @@ function navigateToIndex(
+@@ -530,6 +570,7 @@ function navigateToIndex(
          const visit = workspaceHistoryEntry(get(), worktreeId, executionHostId)
          const preview = previewWorkspaceHistory(get(), visit, direction, targetIndex)
          set({ worktreeNavHistoryIndex: targetIndex, ...preview })
@@ -2153,7 +2153,7 @@ index 1ff56ca95edd41e036937333acff471a8d3e449d..fbb3d8303d1ab9c524e8392485c13f65
            screenHooks?.restore(screen)
          }
 diff --git a/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
-index ff1e80f0426fb701576577a193022058608d96a6..468ea6d9a38e6608bc69dadbef7ddb5ebe40d324 100644
+index ff1e80f0426fb701576577a193022058608d96a6..22bb42e133ed20a6bc33f20744547dd7ac65f7ce 100644
 --- a/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
 +++ b/src/renderer/src/store/slices/ui/workspace-screen-entry.test.ts
 @@ -3,6 +3,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
@@ -2226,7 +2226,7 @@ index ff1e80f0426fb701576577a193022058608d96a6..468ea6d9a38e6608bc69dadbef7ddb5e
      show(screen('A', '1'))
      expect(steps()).toEqual(['A/1', 'page'])
      expect(store.getState().worktreeNavHistoryIndex).toBe(0)
-@@ -214,6 +227,87 @@ describe('workspace screens in Back/Forward history', () => {
+@@ -214,6 +227,105 @@ describe('workspace screens in Back/Forward history', () => {
      expect(steps()).toEqual(['A/1', 'B'])
    })
  
@@ -2309,6 +2309,24 @@ index ff1e80f0426fb701576577a193022058608d96a6..468ea6d9a38e6608bc69dadbef7ddb5e
 +    expect(selectOpenPluginPage(store.getState())).toBeNull()
 +    store.getState().closePluginsPage()
 +    expect(store.getState().worktreeNavHistoryIndex).toBe(0)
++  })
++
++  it.each([
++    ['settings', 'previousViewBeforeSettings', 'closeSettingsPage'],
++    ['mobile', 'previousViewBeforeMobile', 'closeMobilePage'],
++    ['activity', 'previousViewBeforeActivity', 'closeActivityPage'],
++    ['space', 'previousViewBeforeSpace', 'closeSpacePage']
++  ] as const)('shows the plugin page again after %s closes over it', (view, before, close) => {
++    show(screen('A', '1'))
++    visit({ ...fleet, places: {} })
++    visit(page(view))
++    store.setState({ activeView: view, [before]: 'plugins' })
++    store.getState()[close]()
++    expect(selectOpenPluginPage(store.getState())?.tabKey).toBe(fleet.tabKey)
++    // Over anything else, closing leaves the step to the recorder.
++    store.setState({ activeView: view, [before]: 'tasks', worktreeNavHistoryIndex: 2 })
++    store.getState()[close]()
++    expect(store.getState()).toMatchObject({ activeView: 'tasks', worktreeNavHistoryIndex: 2 })
 +  })
 +
    it('stays limited to 50 steps', () => {
