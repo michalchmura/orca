@@ -1,4 +1,4 @@
-From a7938272440118cdd468895698330b9f8d55699e Mon Sep 17 00:00:00 2001
+From 71b75cae455f5ffa08e1d300932fafc212f35b6e Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sat, 19 Dec 2026 13:37:18 +0000
 Subject: [PATCH] feat(orcad): open a server plugin's panel in a paired
@@ -33,8 +33,8 @@ Custom editors and the desktop sidebar still need the desktop app.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/cli/plugins/view/plugin-open-reply.ts     |  14 +
- src/cli/plugins/view/plugin-view.ts           |   9 +-
+ src/cli/plugins/view/plugin-open-reply.ts     |  15 +
+ src/cli/plugins/view/plugin-view.ts           |  16 +-
  .../orcad/host-runtime/orcad-plugin-host.ts   |  30 +-
  .../plugin-panel-gateway-grants.test.ts       |  65 +++++
  .../plugin-panel-gateway-grants.ts            | 167 +++++++++++
@@ -45,7 +45,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugin-panel-gateway-pages.ts             | 169 +++++++++++
  .../plugin-panel-gateway.ts                   | 174 ++++++++++++
  .../plugins/view/plugin-view-replies.ts       |  12 +
- 12 files changed, 1256 insertions(+), 9 deletions(-)
+ 12 files changed, 1258 insertions(+), 15 deletions(-)
  create mode 100644 src/cli/plugins/view/plugin-open-reply.ts
  create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.test.ts
  create mode 100644 src/main/orcad/host-runtime/plugin-panel-gateway/plugin-panel-gateway-grants.ts
@@ -58,15 +58,16 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/src/cli/plugins/view/plugin-open-reply.ts b/src/cli/plugins/view/plugin-open-reply.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c4dad4dcb771fd831bfae1ecfc72ed79884fbe0b
+index 0000000000000000000000000000000000000000..881cf14ed92c16a20a666671deea30f41e116333
 --- /dev/null
 +++ b/src/cli/plugins/view/plugin-open-reply.ts
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +import type { PluginViewOpenResult } from '#shared/plugins/view/plugin-view-replies'
 +
 +export function formatPluginOpenReply(result: PluginViewOpenResult): string {
 +  if (result.kind === 'panel') {
-+    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
++    const where = result.placement === 'page' ? 'as a full page in Orca' : "in Orca's right sidebar"
++    return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) ${where}.`
 +  }
 +  if (result.kind === 'editor') {
 +    return `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`
@@ -77,25 +78,41 @@ index 0000000000000000000000000000000000000000..c4dad4dcb771fd831bfae1ecfc72ed79
 +  )
 +}
 diff --git a/src/cli/plugins/view/plugin-view.ts b/src/cli/plugins/view/plugin-view.ts
-index 88e2818798a842840ceab3befbdc7e3808d8c875..1fd080f57b9ee173cbe3063e05b714193152f585 100644
+index f440a1909fac3bf074aa946be875e45ee5d3cc40..1fd080f57b9ee173cbe3063e05b714193152f585 100644
 --- a/src/cli/plugins/view/plugin-view.ts
 +++ b/src/cli/plugins/view/plugin-view.ts
-@@ -1,3 +1,4 @@
+@@ -1,9 +1,7 @@
 +import { formatPluginOpenReply } from './plugin-open-reply'
  import { mkdir, writeFile } from 'node:fs/promises'
  import { dirname, isAbsolute, join, resolve } from 'node:path'
- import type { PluginShotNotShown } from '#shared/plugins/view/plugin-view-replies'
-@@ -226,13 +227,7 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
+-import type {
+-  PluginShotNotShown,
+-  PluginViewOpenResult
+-} from '#shared/plugins/view/plugin-view-replies'
++import type { PluginShotNotShown } from '#shared/plugins/view/plugin-view-replies'
+ import type { CommandHandler, HandlerContext } from '../../dispatch/dispatch'
+ import { getOptionalPositiveIntegerFlag } from '../../arguments/flags'
+ import { printPluginResult } from '../plugin-cli-output'
+@@ -216,14 +214,6 @@ async function scenarioShot(ctx: HandlerContext, scenario: string): Promise<void
+   printPluginResult(ctx, shot, formatPluginShot(shot, colorScheme))
+ }
+ 
+-function formatPluginOpenResult(result: PluginViewOpenResult): string {
+-  if (result.kind === 'editor') {
+-    return `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`
+-  }
+-  const where = result.placement === 'page' ? 'as a full page in Orca' : "in Orca's right sidebar"
+-  return `Showing ${result.title} (${result.pluginKey}/${result.panelId}) ${where}.`
+-}
+-
+ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
+   'plugin open': async (ctx) => {
+     const pluginKey = requirePluginKey(ctx)
+@@ -237,7 +227,7 @@ export const PLUGIN_VIEW_HANDLERS: Record<string, CommandHandler> = {
        ...(panelId === undefined ? {} : { panelId }),
        ...(editor === undefined ? {} : { filePath: resolveHostPluginPath(ctx, editor) })
      })
--    printPluginResult(
--      ctx,
--      result,
--      result.kind === 'panel'
--        ? `Showing ${result.title} (${result.pluginKey}/${result.panelId}) in Orca's right sidebar.`
--        : `Opened ${result.filePath} in ${result.title} (${result.pluginKey}/${result.editorId}).`
--    )
+-    printPluginResult(ctx, result, formatPluginOpenResult(result))
 +    printPluginResult(ctx, result, formatPluginOpenReply(result))
    },
    'plugin shot': async (ctx) => {
@@ -1405,12 +1422,12 @@ index 0000000000000000000000000000000000000000..d98bd2463bc58810f6ae4a909c24e842
 +  }
 +}
 diff --git a/src/shared/plugins/view/plugin-view-replies.ts b/src/shared/plugins/view/plugin-view-replies.ts
-index f8068606ea25d86e8f939d2a1d622d8485789169..2cf79452de5d818f123ce6276125071d0c0367ad 100644
+index e1a5e0bc965e644f991bae79e197ca52529333ef..ddcadaaf7a92b9955b99b4eedd3132e7152cfb0d 100644
 --- a/src/shared/plugins/view/plugin-view-replies.ts
 +++ b/src/shared/plugins/view/plugin-view-replies.ts
-@@ -8,6 +8,18 @@ import type {
- export type PluginViewOpenResult =
-   | { pluginKey: string; kind: 'panel'; panelId: string; title: string }
+@@ -15,6 +15,18 @@ export type PluginViewOpenResult =
+       placement?: 'page'
+     }
    | { pluginKey: string; kind: 'editor'; editorId: string; title: string; filePath: string }
 +  /** Headless server: a single-use link to the panel's loopback gateway (orcad only). */
 +  | PluginViewOpenLink

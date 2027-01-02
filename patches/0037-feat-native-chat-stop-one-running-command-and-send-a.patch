@@ -1,4 +1,4 @@
-From 56fc2670a4e3f4b4d9b7421dc7f419956760f9a1 Mon Sep 17 00:00:00 2001
+From f2092663445d456eb655a0f662773d7a9e457575 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Fri, 1 Jan 2027 22:53:41 +0000
 Subject: [PATCH] feat(native-chat): stop one running command, and send a
@@ -43,7 +43,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../NativeChatInterruptSendButton.tsx         |  60 ++++++++
  .../editor/NativeChatComposerField.tsx        |   4 +
  .../native-chat-composer-send-intent.ts       |   8 +-
- .../submit/native-chat-composer-send-state.ts |  11 ++
+ .../submit/native-chat-composer-send-state.ts |  19 +++
  ...ative-chat-structured-composer-dispatch.ts |   7 +-
  ...tive-chat-structured-composer-transport.ts |   2 +
  ...tive-chat-structured-composer-transport.ts |   1 +
@@ -54,8 +54,9 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../queue/NativeChatQueuedMessageList.tsx     |   7 +
  ...ured-agent-session-sending-queued-cards.ts |   5 +-
  ...tructured-agent-session-queued-messages.ts |  33 +++-
+ ...structured-agent-session-interrupt-send.ts |  54 +++++++
  .../use-structured-agent-session-sends.ts     |   4 +-
- .../use-structured-agent-session.ts           |  63 +++++++-
+ .../use-structured-agent-session.ts           |  39 ++++-
  .../use-structured-agent-session-mutate.ts    |   7 +-
  .../runs/NativeChatStopCommandButton.tsx      |  63 ++++++++
  .../tools/runs/NativeChatToolRun.tsx          |   2 +
@@ -77,7 +78,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  ...uctured-agent-session-stop-control.test.ts |  11 ++
  .../structured-agent-session-stop-control.ts  |  12 ++
  .../structured-agent-session-core-params.ts   |  10 ++
- 61 files changed, 1290 insertions(+), 39 deletions(-)
+ 62 files changed, 1328 insertions(+), 39 deletions(-)
  create mode 100644 src/main/claude/structured/turns/claude-command-stop.test.ts
  create mode 100644 src/main/codex/structured/background-work/codex-command-stop.test.ts
  create mode 100644 src/main/codex/structured/background-work/codex-command-stop.ts
@@ -85,15 +86,16 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 src/main/codex/structured/background-work/codex-interrupt-with-command.ts
  create mode 100644 src/renderer/src/components/native-chat/composer/controls/NativeChatDraftStopButton.tsx
  create mode 100644 src/renderer/src/components/native-chat/composer/controls/NativeChatInterruptSendButton.tsx
+ create mode 100644 src/renderer/src/components/native-chat/session/structured/delivery/use-structured-agent-session-interrupt-send.ts
  create mode 100644 src/renderer/src/components/native-chat/tools/runs/NativeChatStopCommandButton.tsx
  create mode 100644 src/renderer/src/components/native-chat/tools/runs/native-chat-command-stop.ts
  create mode 100644 src/shared/agent-session/view/structured-agent-session-stop-control.test.ts
 
 diff --git a/src/main/claude/structured/claude-structured-session-adapter.ts b/src/main/claude/structured/claude-structured-session-adapter.ts
-index 64d546743f59dcad850e3d50b856ca52b5fdff5b..a46a33609ce866e73be0e83e68fbcb30b03c798d 100644
+index 601c0450bf02aa8473d84c324bbcbffd86665dcf..bc6ae56efe001886c1ba8791c4f66f1cdf7ab2a2 100644
 --- a/src/main/claude/structured/claude-structured-session-adapter.ts
 +++ b/src/main/claude/structured/claude-structured-session-adapter.ts
-@@ -209,6 +209,8 @@ export class ClaudeStructuredSessionAdapter implements StructuredAgentSessionAda
+@@ -211,6 +211,8 @@ export class ClaudeStructuredSessionAdapter implements StructuredAgentSessionAda
        session: this.session(input.sessionId),
        timeoutMs: this.deps.requestTimeoutMs
      })
@@ -148,10 +150,10 @@ index 0000000000000000000000000000000000000000..e96fd7749f847e51c1a3f3c568fc01c8
 +  expect(stopped).toEqual([])
 +})
 diff --git a/src/main/claude/structured/turns/claude-structured-control-actions.ts b/src/main/claude/structured/turns/claude-structured-control-actions.ts
-index 57fda88bd98c7981c988ff8a12adb37995b77777..404d1cf3c5d67b2cca846a395a3a180608055f54 100644
+index cc9c3a1dbc10794b46a579f7b846e838a2f26bd9..2d9333190e4f06046a91639f2d996e44155d05f9 100644
 --- a/src/main/claude/structured/turns/claude-structured-control-actions.ts
 +++ b/src/main/claude/structured/turns/claude-structured-control-actions.ts
-@@ -215,6 +215,21 @@ export async function answerClaudePrompt(
+@@ -217,6 +217,21 @@ export async function answerClaudePrompt(
    )
  }
  
@@ -174,7 +176,7 @@ index 57fda88bd98c7981c988ff8a12adb37995b77777..404d1cf3c5d67b2cca846a395a3a1806
  export function claudeBackgroundTaskStops(sessions: ReadonlyMap<string, ClaudeSession>) {
    return (sessionId: string) => {
 diff --git a/src/main/codex/structured/background-work/codex-background-command-tracker.ts b/src/main/codex/structured/background-work/codex-background-command-tracker.ts
-index ed9a25a8c581ea1f08a72d269b038d2334ee3379..43c0029b887255ec513b0fa74f44a8e5051e3a14 100644
+index bdd0a94d819f99a224e95a7160f328b89e7ca85a..ad135e86f9f520bc583c5cca2e1b073db02bb66c 100644
 --- a/src/main/codex/structured/background-work/codex-background-command-tracker.ts
 +++ b/src/main/codex/structured/background-work/codex-background-command-tracker.ts
 @@ -35,6 +35,8 @@ type Command = {
@@ -200,7 +202,7 @@ index ed9a25a8c581ea1f08a72d269b038d2334ee3379..43c0029b887255ec513b0fa74f44a8e5
      const parsed = this.parse(event)
      if (!parsed || this.settled.has(parsed.key)) {
        return null
-@@ -250,6 +256,38 @@ export class CodexBackgroundCommandTracker {
+@@ -255,6 +261,38 @@ export class CodexBackgroundCommandTracker {
      )
    }
  
@@ -240,10 +242,10 @@ index ed9a25a8c581ea1f08a72d269b038d2334ee3379..43c0029b887255ec513b0fa74f44a8e5
    threadCommands(threadId: string): CodexBackgroundCommandChange[] {
      return [...(this.byThread.get(threadId) ?? [])].flatMap((key) => {
 diff --git a/src/main/codex/structured/background-work/codex-background-task-tracker.ts b/src/main/codex/structured/background-work/codex-background-task-tracker.ts
-index 5da1cff53eedbb9186f2a26ebba423851481bc6b..5305fdbe3be7bb0ada180811b5c30224e59d88bc 100644
+index 569ebc9e3ba02ce99c641cb7a3ce8e2510c5670c..25a6cd88e53be8aad71fa3dfd1752f21ac5607ee 100644
 --- a/src/main/codex/structured/background-work/codex-background-task-tracker.ts
 +++ b/src/main/codex/structured/background-work/codex-background-task-tracker.ts
-@@ -102,6 +102,14 @@ export class CodexBackgroundTaskTracker {
+@@ -106,6 +106,14 @@ export class CodexBackgroundTaskTracker {
      return this.stopsTerminals ? this.commands.backgroundProcesses(taskIds) : []
    }
  
@@ -657,11 +659,11 @@ index 0000000000000000000000000000000000000000..51997cd00bb6c981c4f9bebe539a85ae
 +  }
 +}
 diff --git a/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter.ts b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter.ts
-index ec3ba78ebebac99e02ebe23a45df1da0dd9f99a8..29ad7cc5d98085bada4e000cee038a024b3c7a86 100644
+index c4838c3c7be7630715768b1cbbb4b92c45096d92..3aefee751cbeeb4d681a01875585e27e0f912623 100644
 --- a/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter.ts
 +++ b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter.ts
-@@ -35,6 +35,8 @@ import {
-   listCodexThreadBackgroundTerminals,
+@@ -37,6 +37,8 @@ import {
+   recheckIdleCodexBackgroundCommands,
    runCodexBackgroundWorkProbes
  } from '../background-work/codex-background-terminals'
 +import { stopCodexCommand } from '../background-work/codex-command-stop'
@@ -669,7 +671,7 @@ index ec3ba78ebebac99e02ebe23a45df1da0dd9f99a8..29ad7cc5d98085bada4e000cee038a02
  import * as backgroundStops from '../background-work/codex-background-task-stops'
  import * as prompts from '../prompts/codex-structured-prompt-ownership'
  import { renameCodexProviderSession } from './codex-provider-session-rename'
-@@ -277,7 +279,10 @@ export class CodexStructuredSessionAdapter implements SessionAdapter {
+@@ -286,7 +288,10 @@ export class CodexStructuredSessionAdapter implements SessionAdapter {
      })
  
    interruptTurn: NonNullable<SessionAdapter['interruptTurn']> = (request) =>
@@ -682,7 +684,7 @@ index ec3ba78ebebac99e02ebe23a45df1da0dd9f99a8..29ad7cc5d98085bada4e000cee038a02
    awaitStoppedRequestEnd = requestEndWait.codexStoppedRequestEndWait(this.sessions)
  
 diff --git a/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-mutations.ts b/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-mutations.ts
-index 1a529fac7fa4c983b7732992c84546000c9692d6..955958ca4ff0a05aaf6a9ac0beff01a11b7a6b23 100644
+index f67ad0eb74fe3233648ea5fffc68bd15b9dc2229..cb483ced909cbe8a3e711a752cba1ad6c4687631 100644
 --- a/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-mutations.ts
 +++ b/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-mutations.ts
 @@ -26,6 +26,7 @@ import {
@@ -742,7 +744,7 @@ index 1a529fac7fa4c983b7732992c84546000c9692d6..955958ca4ff0a05aaf6a9ac0beff01a1
  
  /** Discard with no text in the reply; published removal is the client’s outcome. */
 diff --git a/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-send-pick.ts b/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-send-pick.ts
-index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..2bf9158e02e27ac2f8f58015fa51ef275a0bcfed 100644
+index e98ffa2a5c5f40b4fa30e52eaf74b10c47f8226d..73a41c2447e94e8ab91b004ed42494d38be41822 100644
 --- a/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-send-pick.ts
 +++ b/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-queued-send-pick.ts
 @@ -28,6 +28,7 @@ import {
@@ -782,7 +784,7 @@ index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..2bf9158e02e27ac2f8f58015fa51ef27
    const { kind, options, targetSelection } = await queuedCardFit(
      context,
      sessionId,
-@@ -283,6 +299,21 @@ export async function prepareQueuedSendDispatch(args: {
+@@ -285,6 +301,21 @@ export async function prepareQueuedSendDispatch(args: {
    return { kind: 'send', options, targetSelection, switchesAgent: picksOtherAgent }
  }
  
@@ -804,7 +806,7 @@ index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..2bf9158e02e27ac2f8f58015fa51ef27
  /** The running turn a pick may end: only when the drain would hand this card over next. */
  async function turnToInterrupt(
    journal: Pick<SqlAgentSessionJournal, 'queuedMessages'>,
-@@ -297,27 +328,31 @@ async function turnToInterrupt(
+@@ -299,27 +330,31 @@ async function turnToInterrupt(
    return next?.messageId === row.messageId ? work.activeTurnId() : null
  }
  
@@ -844,7 +846,7 @@ index 785c0cb82975c70a5d4ddcf4525e5f968977ba6b..2bf9158e02e27ac2f8f58015fa51ef27
          logger.warn('the agent refused to interrupt its turn for a picked card', {
            scope: 'queued-send',
            sessionId,
-@@ -325,13 +360,16 @@ export function interruptTurnForPick(
+@@ -327,13 +362,16 @@ export function interruptTurnForPick(
            turnMayOpen: outcome.refusal?.turnMayOpen === true
          })
        }
@@ -999,10 +1001,10 @@ index 6c8334868856836e0e38872ef85a22e22a2b04e4..ed7fe6d0c533261e742563aff2dadcf0
 +  expect(dispatched(current, 'being edited')).toHaveLength(0)
 +})
 diff --git a/src/main/native-chat/agent-session-wire/operations/structured-agent-session-host-mutations.ts b/src/main/native-chat/agent-session-wire/operations/structured-agent-session-host-mutations.ts
-index 5d16f5d30b79d6f4aa1db6c0f745858356266d34..b604b8d9f6f1a8485573d2a7a420e90b9daeb56c 100644
+index 096444d358592f41403a5e04fbfc70f77ecb661e..e14a9e2bc509cd5585b19ad443338f0a7ac2d594 100644
 --- a/src/main/native-chat/agent-session-wire/operations/structured-agent-session-host-mutations.ts
 +++ b/src/main/native-chat/agent-session-wire/operations/structured-agent-session-host-mutations.ts
-@@ -157,6 +157,15 @@ export function cancelStructuredAgentSessionTurn(
+@@ -159,6 +159,15 @@ export function cancelStructuredAgentSessionTurn(
        openForProviderWrite(context, params.envelope)
      )
    }
@@ -1048,7 +1050,7 @@ index 173df1c8bbf52f2001a10011e67e408bf91f3040..c67529563c0daf662e951c9f593daccc
      },
      // Chat Stop uses mutateWithChatStop; this path handles targeted and prompt interrupts.
 diff --git a/src/main/native-chat/agent-session-wire/operations/structured-agent-session-stop-acceptance.ts b/src/main/native-chat/agent-session-wire/operations/structured-agent-session-stop-acceptance.ts
-index d8e595f227a550cb1a24351f0f98c9b8067b7d1b..7a7f34950884693b835e99af4ebf73a8009457f2 100644
+index c771c569b9a314d92ea52c65ab49aec35ab95622..9dce0ec58215fd15e3aafb764d6735552183f3a4 100644
 --- a/src/main/native-chat/agent-session-wire/operations/structured-agent-session-stop-acceptance.ts
 +++ b/src/main/native-chat/agent-session-wire/operations/structured-agent-session-stop-acceptance.ts
 @@ -47,9 +47,9 @@ export const STOP_COMMAND_RECEIPT: MutationCommandReceipt<AgentSessionCancelResu
@@ -1115,7 +1117,7 @@ index 7b61015a2e8895647043c076646cb01c70775ee1..7909266e74c24ba5c8bd5f7c4e1b6410
 +  })
  }
 diff --git a/src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter-router.ts b/src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter-router.ts
-index e6209d3e981af476fa39937b06e5db8c72557f4c..a104894990c81d081fde74cd5f124a52a9f282ab 100644
+index e322ed29fc287b105380682389e27ccd22fe4b96..a73bda752c8d96fc497949961071244d15821e7f 100644
 --- a/src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter-router.ts
 +++ b/src/main/native-chat/agent-session-wire/providers/structured-agent-session-adapter-router.ts
 @@ -160,6 +160,9 @@ export class StructuredAgentSessionAdapterRouter implements Adapter {
@@ -1155,10 +1157,10 @@ index 256fb73b448c89cbac2949e09abd7ff6a08410e9..839ee93879d1457e37bf5e0ef52b361e
    /** Wait for in-flight work or grace expiry measured from interrupt issuance. */
    awaitStoppedRequestEnd?(sessionId: string, stoppedAt: number): Promise<void>
 diff --git a/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx b/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
-index 64fb0fa32b7eb488a533681ed912ecebcb619610..69afa7cb72fefb9469f9e718d64a10cb38f71cdb 100644
+index c64dd59e2e7188f195245c9717ff1f653f546031..3ad77339c2ea8260470f2c0113187c759ff83403 100644
 --- a/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
 +++ b/src/renderer/src/components/native-chat/NativeChatStructuredSession.tsx
-@@ -334,6 +334,7 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
+@@ -362,6 +362,7 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
                          pane={activeProps}
                          chat={submits.rows}
                          forks={forks}
@@ -1167,10 +1169,10 @@ index 64fb0fa32b7eb488a533681ed912ecebcb619610..69afa7cb72fefb9469f9e718d64a10cb
                          <NativeChatOrcaStopContext.Provider value={continuation.view}>
                            <NativeChatHostSetupContext.Provider value={setup}>
 diff --git a/src/renderer/src/components/native-chat/composer/NativeChatComposerPane.tsx b/src/renderer/src/components/native-chat/composer/NativeChatComposerPane.tsx
-index 2b173f96cb441613256a7d02e2bb86e22c808236..5669999746b099169dc06f820d1dc0286dfc8da2 100644
+index 821ecf0709bd7c82bd28b9f7634afdc73497a969..c36f90a0690dec540b22b2162868b378b5ed7e41 100644
 --- a/src/renderer/src/components/native-chat/composer/NativeChatComposerPane.tsx
 +++ b/src/renderer/src/components/native-chat/composer/NativeChatComposerPane.tsx
-@@ -462,6 +462,7 @@ export const NativeChatComposerPane = forwardRef<ComposerHandle, C.NativeChatCom
+@@ -476,6 +476,7 @@ export const NativeChatComposerPane = forwardRef<ComposerHandle, C.NativeChatCom
              onAttach={fileDrops.pickAttachments}
              {...{ onSend: sendDraft, steerPreview: steerChord.preview }}
              onSteerPreview={steerChord.runPreview}
@@ -1179,7 +1181,7 @@ index 2b173f96cb441613256a7d02e2bb86e22c808236..5669999746b099169dc06f820d1dc028
              sessionOptionsSurface={sessionOptions.surface}
              sessionOptionsSnapshot={sessionOptions.snapshot}
 diff --git a/src/renderer/src/components/native-chat/composer/controls/NativeChatComposerActions.tsx b/src/renderer/src/components/native-chat/composer/controls/NativeChatComposerActions.tsx
-index a2283fdd15bd74a1dd32b76b4485370117531093..1ed26ec883553f59336ee41b5dc79da4fd1fb58d 100644
+index 6c12959b2ad8abf6035c4a28cf70d5af11681cc4..e781efbddee5c8f53107e393d8b096976d1dc4ab 100644
 --- a/src/renderer/src/components/native-chat/composer/controls/NativeChatComposerActions.tsx
 +++ b/src/renderer/src/components/native-chat/composer/controls/NativeChatComposerActions.tsx
 @@ -28,6 +28,8 @@ import type { NativeChatHarnessSwitchControl } from '../../session/options/struc
@@ -1200,7 +1202,7 @@ index a2283fdd15bd74a1dd32b76b4485370117531093..1ed26ec883553f59336ee41b5dc79da4
    /** Cmd/Ctrl is held: Send names, and a click runs, what Cmd/Ctrl+Enter would do. */
    steerPreview?: NativeChatSteerChordPreview | null
    /** Sending into the running turn cancels it first: mid-turn steer previews read Interrupt & send. */
-@@ -105,6 +109,7 @@ export const NativeChatComposerActions = memo(function NativeChatComposerActions
+@@ -107,6 +111,7 @@ export const NativeChatComposerActions = memo(function NativeChatComposerActions
    onDictationHoldStart,
    onDictationHoldEnd,
    onSend,
@@ -1208,7 +1210,7 @@ index a2283fdd15bd74a1dd32b76b4485370117531093..1ed26ec883553f59336ee41b5dc79da4
    steerPreview = null,
    steerInterrupts = false,
    onSteerPreview,
-@@ -359,6 +364,22 @@ export const NativeChatComposerActions = memo(function NativeChatComposerActions
+@@ -363,6 +368,22 @@ export const NativeChatComposerActions = memo(function NativeChatComposerActions
      ...(draftNotSaved
        ? [{ id: 'draft', priority: 1, content: <NativeChatComposerDraftNotSavedIcon shown /> }]
        : []),
@@ -1343,7 +1345,7 @@ index 0000000000000000000000000000000000000000..5e39bf0efc5527e249e8fd9d5d3d95fb
 +  )
 +}
 diff --git a/src/renderer/src/components/native-chat/composer/editor/NativeChatComposerField.tsx b/src/renderer/src/components/native-chat/composer/editor/NativeChatComposerField.tsx
-index 251a35321395038a6181bd6f59351e62ba8edb5b..f586573437c2f5347cdf2fa0f04d4fdf8f4cb503 100644
+index 335b514fbe7a4109a9a62fda9ad5c7c7163c4f2f..8b108500773eb72ed2a894f47c6838d61a14a6bd 100644
 --- a/src/renderer/src/components/native-chat/composer/editor/NativeChatComposerField.tsx
 +++ b/src/renderer/src/components/native-chat/composer/editor/NativeChatComposerField.tsx
 @@ -102,6 +102,7 @@ export function NativeChatComposerField({
@@ -1362,7 +1364,7 @@ index 251a35321395038a6181bd6f59351e62ba8edb5b..f586573437c2f5347cdf2fa0f04d4fdf
    steerPreview = null,
    steerInterrupts,
    onSteerPreview,
-@@ -242,6 +244,7 @@ export function NativeChatComposerField({
+@@ -243,6 +245,7 @@ export function NativeChatComposerField({
    const dictationHoldStart = useLatestHandler(onDictationHoldStart)
    const dictationHoldEnd = useLatestHandler(onDictationHoldEnd)
    const send = useLatestHandler(onSend)
@@ -1370,7 +1372,7 @@ index 251a35321395038a6181bd6f59351e62ba8edb5b..f586573437c2f5347cdf2fa0f04d4fdf
    const runSteerPreview = useLatestHandler(onSteerPreview ?? noop)
    const stop = useLatestHandler(onStop ?? noop)
    const exitGoalMode = useLatestHandler(goalMode?.exit ?? noop)
-@@ -449,6 +452,7 @@ export function NativeChatComposerField({
+@@ -455,6 +458,7 @@ export function NativeChatComposerField({
                    onDictationHoldStart={dictationHoldStart}
                    onDictationHoldEnd={dictationHoldEnd}
                    onSend={send}
@@ -1394,7 +1396,7 @@ index 48fa4510c1cc16c443d8a5703004f41dc26c7d16..69bcbaec950a0682cb5fab6b35c23c3f
 +  'alternate' | 'interrupt'
 +>
 diff --git a/src/renderer/src/components/native-chat/composer/submit/native-chat-composer-send-state.ts b/src/renderer/src/components/native-chat/composer/submit/native-chat-composer-send-state.ts
-index 7aacc5ce9e0c1015259fc3bf5a1cc67a9eb8bd3c..616e32c7a337dc1596bb0822fc1b492d7d1a1340 100644
+index 7aacc5ce9e0c1015259fc3bf5a1cc67a9eb8bd3c..448d50f2ffa0f9995b9b4e3fbf66945288435888 100644
 --- a/src/renderer/src/components/native-chat/composer/submit/native-chat-composer-send-state.ts
 +++ b/src/renderer/src/components/native-chat/composer/submit/native-chat-composer-send-state.ts
 @@ -26,6 +26,8 @@ type NativeChatComposerSendState = {
@@ -1414,21 +1416,33 @@ index 7aacc5ce9e0c1015259fc3bf5a1cc67a9eb8bd3c..616e32c7a337dc1596bb0822fc1b492d
            | 'optionSnapshot'
            | 'mcpPanel'
            | 'promptSuggestion'
-@@ -156,6 +159,14 @@ export function nativeChatComposerSendState(
+@@ -156,6 +159,7 @@ export function nativeChatComposerSendState(
        !input.editSession &&
        (alternateSend !== undefined || !input.isWorking),
      steerInterrupts: transport?.steerInterrupts === true,
-+    interruptsForMessage:
-+      transport?.interruptsForMessage === true &&
-+      input.messageDelivery &&
-+      !input.editSession &&
-+      !switchesAgent &&
-+      input.goalMode !== true &&
-+      hasDraft &&
-+      !draftHeld,
++    interruptsForMessage: hasDraft && !draftHeld && !switchesAgent && offersInterruptSend(input),
      promptSuggestion:
        input.draft === '' &&
        input.imageAttachments.length === 0 &&
+@@ -168,3 +172,18 @@ export function nativeChatComposerSendState(
+         : undefined
+   }
+ }
++
++/** Only an ordinary message of this chat can end the turn: no edit, goal or command. */
++function offersInterruptSend(input: {
++  messageDelivery: boolean
++  editSession: unknown
++  goalMode?: boolean
++  structuredTransport: { interruptsForMessage?: boolean } | undefined
++}): boolean {
++  return (
++    input.structuredTransport?.interruptsForMessage === true &&
++    input.messageDelivery &&
++    !input.editSession &&
++    input.goalMode !== true
++  )
++}
 diff --git a/src/renderer/src/components/native-chat/composer/submit/native-chat-structured-composer-dispatch.ts b/src/renderer/src/components/native-chat/composer/submit/native-chat-structured-composer-dispatch.ts
 index 7db65310120793e5cca6354db5a4378bcde5695c..ec2a087c38fd5830c28d6148716ba96515966333 100644
 --- a/src/renderer/src/components/native-chat/composer/submit/native-chat-structured-composer-dispatch.ts
@@ -1461,10 +1475,10 @@ index 793205d6890c64f7de3b6ea5b330387ea201bdf7..a28e6a6b75c8935db3e2645d7e098fb4
    dispatchCommand: (
      text: string,
 diff --git a/src/renderer/src/components/native-chat/composer/submit/use-native-chat-structured-composer-transport.ts b/src/renderer/src/components/native-chat/composer/submit/use-native-chat-structured-composer-transport.ts
-index d7b846debe5100ad87857358a6fc4ac4833c69a8..092866d119bb3e118ccd82ab34d08f75c99733d7 100644
+index fe8e17ea48eed939fbc94e5658995e14e3d3bbcc..395adafa61e5400f1ccca95f4157012f8ba61ff5 100644
 --- a/src/renderer/src/components/native-chat/composer/submit/use-native-chat-structured-composer-transport.ts
 +++ b/src/renderer/src/components/native-chat/composer/submit/use-native-chat-structured-composer-transport.ts
-@@ -253,6 +253,7 @@ export function useNativeChatStructuredComposerTransport(args: {
+@@ -279,6 +279,7 @@ export function useNativeChatStructuredComposerTransport(args: {
        sendOut: controller.sendOut,
        sendFollowUp: controller.sendFollowUp,
        steerInterrupts: controller.queuedMessages.steerInterrupts === true,
@@ -1516,7 +1530,7 @@ index bfbaa57ce452a189c5f3431b646bcc876c62e84b..8c0958e4b8b3ce83b89f4295d018b4aa
              </NativeChatWaitingAgentMailContext.Provider>
            </NativeChatForkedFromContext.Provider>
 diff --git a/src/renderer/src/components/native-chat/native-chat-composer-field-props.ts b/src/renderer/src/components/native-chat/native-chat-composer-field-props.ts
-index 1df7d381b9196d895c610b2985755b2dfae4db4f..94bade2386a335cdacd9fa0a7b473a11996d82f7 100644
+index 81e2e1756b33a899602d60a807133013b2d31391..97f2d862801f7f28384919fd94a0f440e919160e 100644
 --- a/src/renderer/src/components/native-chat/native-chat-composer-field-props.ts
 +++ b/src/renderer/src/components/native-chat/native-chat-composer-field-props.ts
 @@ -57,6 +57,8 @@ export type NativeChatComposerFieldProps = {
@@ -1567,7 +1581,7 @@ index 50cb45086c05cb5e94111c03fa5830382ed81f10..42a0edbeb76dab52a63bc2293990d021
        steerHead:
          steerHead &&
 diff --git a/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx b/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx
-index a588787be70e4c06cd692a6b272f1cf6f0ab47ed..bc9c642cb83d79e492d963d633cb630e26caa627 100644
+index 8f33bf08ab704bae970a54a5dac94bf3c4cff727..7e14bd6b011fa6bda1237bfe9694f530eba8ef20 100644
 --- a/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx
 +++ b/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx
 @@ -1,3 +1,4 @@
@@ -1575,7 +1589,7 @@ index a588787be70e4c06cd692a6b272f1cf6f0ab47ed..bc9c642cb83d79e492d963d633cb630e
  import { QueuedMessageImageCount } from '@/components/native-chat/queue/NativeChatQueuedMessageImageCount'
  import {
    NativeChatReplyQuoteChip,
-@@ -110,6 +111,7 @@ export function NativeChatQueuedMessageCard({
+@@ -114,6 +115,7 @@ export function NativeChatQueuedMessageCard({
    pending = null,
    stopCommands,
    onSteer,
@@ -1583,7 +1597,7 @@ index a588787be70e4c06cd692a6b272f1cf6f0ab47ed..bc9c642cb83d79e492d963d633cb630e
    onDelete,
    onEdit,
    editor,
-@@ -137,6 +139,8 @@ export function NativeChatQueuedMessageCard({
+@@ -142,6 +144,8 @@ export function NativeChatQueuedMessageCard({
    /** Set on the switch that only this chat's background commands hold. */
    stopCommands?: React.ComponentProps<typeof QueuedMessageStopCommands>
    onSteer: () => void
@@ -1592,7 +1606,7 @@ index a588787be70e4c06cd692a6b272f1cf6f0ab47ed..bc9c642cb83d79e492d963d633cb630e
    onDelete: () => void
    /** Absent when the host cannot edit in place: the card then offers no Edit at all. */
    onEdit?: () => void
-@@ -330,6 +334,14 @@ export function NativeChatQueuedMessageCard({
+@@ -339,6 +343,14 @@ export function NativeChatQueuedMessageCard({
                onToggle={() => setExpanded(!expanded)}
              />
            ) : null}
@@ -1608,10 +1622,10 @@ index a588787be70e4c06cd692a6b272f1cf6f0ab47ed..bc9c642cb83d79e492d963d633cb630e
                never steers: its Send shows only while the agent is idle. */}
            {queuedMessageCardOffersSend(card, agentWorking) ? (
 diff --git a/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageList.tsx b/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageList.tsx
-index bcc6358ab1ebab6fb8a720d7c08f60008c236b9d..f64a9fbb959bb433bced3b54d074bb043cf521f7 100644
+index 35bdcdb94f5bce970fa88415f7cd3d4c9cbd0f6b..e883e6fb7b18ca205c95b701f9c6ffcf0033e780 100644
 --- a/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageList.tsx
 +++ b/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageList.tsx
-@@ -306,6 +306,13 @@ export function NativeChatQueuedMessageList({
+@@ -321,6 +321,13 @@ export function NativeChatQueuedMessageList({
                            : undefined
                        }
                        onSteer={() => refocusAfter(controller.steer(card.messageId))}
@@ -1626,10 +1640,10 @@ index bcc6358ab1ebab6fb8a720d7c08f60008c236b9d..f64a9fbb959bb433bced3b54d074bb04
                        onEdit={
                          controller.editCapable
 diff --git a/src/renderer/src/components/native-chat/queue/structured-agent-session-sending-queued-cards.ts b/src/renderer/src/components/native-chat/queue/structured-agent-session-sending-queued-cards.ts
-index b6f50456c25bb470bc3154f372bd50448e8e89a8..e3b3c8637b3c754d32a27c253cd8053d34a239ba 100644
+index c77eeff06b78e7a1256e5f756f24216524572bcb..c473538ac8cae8224263d50d48350907306a2822 100644
 --- a/src/renderer/src/components/native-chat/queue/structured-agent-session-sending-queued-cards.ts
 +++ b/src/renderer/src/components/native-chat/queue/structured-agent-session-sending-queued-cards.ts
-@@ -192,6 +192,8 @@ export async function sendQueuedMessageCard(args: {
+@@ -194,6 +194,8 @@ export async function sendQueuedMessageCard(args: {
    queuedMessages: readonly AgentSessionQueuedMessage[] | null
    isCurrent: () => boolean
    mutate: StructuredAgentSessionMutate | null
@@ -1638,7 +1652,7 @@ index b6f50456c25bb470bc3154f372bd50448e8e89a8..e3b3c8637b3c754d32a27c253cd8053d
  }): Promise<void> {
    const { messageId } = args
    // Bind Send to the visible draft before waiting for a pending send to settle.
-@@ -205,7 +207,8 @@ export async function sendQueuedMessageCard(args: {
+@@ -207,7 +209,8 @@ export async function sendQueuedMessageCard(args: {
    if ((await awaitSendingQueuedCardRecorded({ ...args, unconfirmedKind: 'send' })) === 'queued') {
      await args.mutate?.('agentSession.queuedMessageSend', 'agentSession.queuedMessageSend', {
        messageId,
@@ -1649,18 +1663,18 @@ index b6f50456c25bb470bc3154f372bd50448e8e89a8..e3b3c8637b3c754d32a27c253cd8053d
    }
  }
 diff --git a/src/renderer/src/components/native-chat/queue/use-structured-agent-session-queued-messages.ts b/src/renderer/src/components/native-chat/queue/use-structured-agent-session-queued-messages.ts
-index 0b4affbc0df55439a21eeac44fc59dfbec344ac9..b3bde3fef3cc01cfd12bee58b2e06e0ecc4845c9 100644
+index faee4ae0aefdc10cae66b7fd405aa08508b7b21d..bb92d5339e9016e87952e03385e1876422fe80fb 100644
 --- a/src/renderer/src/components/native-chat/queue/use-structured-agent-session-queued-messages.ts
 +++ b/src/renderer/src/components/native-chat/queue/use-structured-agent-session-queued-messages.ts
-@@ -44,6 +44,7 @@ type OptionalQueueControls =
+@@ -45,6 +45,7 @@ type OptionalQueueControls =
    | 'mailSteerInterrupts'
    | 'idleQueue'
    | 'sendAll'
 +  | 'interruptWith'
+   | 'executionHostId'
  export type StructuredAgentSessionQueuedMessagesController = Omit<
    QueueController,
-   OptionalQueueControls | 'held' | 'pause'
-@@ -52,7 +53,13 @@ export type StructuredAgentSessionQueuedMessagesController = Omit<
+@@ -54,7 +55,13 @@ export type StructuredAgentSessionQueuedMessagesController = Omit<
      pause: { reason: string } | null
    }
  
@@ -1675,7 +1689,7 @@ index 0b4affbc0df55439a21eeac44fc59dfbec344ac9..b3bde3fef3cc01cfd12bee58b2e06e0e
  
  const NO_SENDS: readonly StructuredAgentSessionPendingSend[] = []
  const CLEAR_DELETE_CONCURRENCY = 8
-@@ -81,6 +88,8 @@ export function useStructuredAgentSessionQueuedMessages(args: {
+@@ -83,6 +90,8 @@ export function useStructuredAgentSessionQueuedMessages(args: {
    chatAgent?: string
    nextWhileMonitoring?: string | null
    steerInterrupts: boolean
@@ -1684,7 +1698,7 @@ index 0b4affbc0df55439a21eeac44fc59dfbec344ac9..b3bde3fef3cc01cfd12bee58b2e06e0e
    stopping: boolean
    /** The pane draws a transcript, where other agents' waiting mail is drawn. */
    transcriptShown: boolean
-@@ -93,7 +102,15 @@ export function useStructuredAgentSessionQueuedMessages(args: {
+@@ -95,7 +104,15 @@ export function useStructuredAgentSessionQueuedMessages(args: {
    editTransport: QueuedEditTransport
  }) {
    const { admit, capturePresentation, isWorking, queuePause, steerInterrupts } = args
@@ -1698,10 +1712,10 @@ index 0b4affbc0df55439a21eeac44fc59dfbec344ac9..b3bde3fef3cc01cfd12bee58b2e06e0e
 +    sending = NO_SENDS,
 +    submissions
 +  } = args
-   const { sessionId, sendFingerprintCapable = false } = args.editTransport
-   const queueSource = useMemo(() => createQueueBatchCardSource(), [])
-   const queuedMessages = queueSource(args.queuedMessages)
-@@ -175,6 +192,17 @@ export function useStructuredAgentSessionQueuedMessages(args: {
+   const {
+     sessionId,
+     sendFingerprintCapable = false,
+@@ -181,6 +198,17 @@ export function useStructuredAgentSessionQueuedMessages(args: {
      },
      [capturePresentation, cardAction, run]
    )
@@ -1719,7 +1733,7 @@ index 0b4affbc0df55439a21eeac44fc59dfbec344ac9..b3bde3fef3cc01cfd12bee58b2e06e0e
    const remove = useCallback(
      async (messageId: string): Promise<void> => {
        const isCurrent = capturePresentation()
-@@ -342,6 +370,7 @@ export function useStructuredAgentSessionQueuedMessages(args: {
+@@ -363,6 +391,7 @@ export function useStructuredAgentSessionQueuedMessages(args: {
      queuePending,
      pending,
      steer,
@@ -1727,11 +1741,71 @@ index 0b4affbc0df55439a21eeac44fc59dfbec344ac9..b3bde3fef3cc01cfd12bee58b2e06e0e
      remove,
      edit,
      editNewest,
+diff --git a/src/renderer/src/components/native-chat/session/structured/delivery/use-structured-agent-session-interrupt-send.ts b/src/renderer/src/components/native-chat/session/structured/delivery/use-structured-agent-session-interrupt-send.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..301fdd30d1e0c54b817074dd0248f4241276ce74
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/session/structured/delivery/use-structured-agent-session-interrupt-send.ts
+@@ -0,0 +1,54 @@
++import { AGENT_SESSION_INTERRUPT_SEND_RUNTIME_CAPABILITY } from '#shared/agent-session/lifecycle/stopping/agent-session-stop-capabilities'
++import { agentInterruptsForMessage } from '#shared/agent-session/view/structured-agent-session-queued-cards'
++import type { RuntimeClientTarget } from '#shared/remote-runtime/host-catalog/runtime-client-target'
++import { useStructuredAgentSessionHostCapability } from '@/runtime/native-chat/host-capabilities/structured-agent-session-host-capability'
++import type { useStructuredAgentSessionSends } from './use-structured-agent-session-sends'
++
++type Send = ReturnType<typeof useStructuredAgentSessionSends>['send']
++
++/** The running turn a person can end for a message, or null where Interrupt & send is not offered. */
++export function useInterruptableTurnId(
++  target: RuntimeClientTarget,
++  agent: string,
++  chat: {
++    queues: boolean
++    isWorking: boolean
++    hasPendingPrompt: boolean
++    /** Codex would go on with its goal in a turn of its own. */
++    pursuesGoal: boolean
++    stopping: boolean
++    turnId: string | null
++  }
++): string | null {
++  const hostInterrupts = useStructuredAgentSessionHostCapability(
++    target,
++    AGENT_SESSION_INTERRUPT_SEND_RUNTIME_CAPABILITY
++  )
++  const ready = chat.queues && chat.isWorking
++  const held = chat.hasPendingPrompt || chat.pursuesGoal || chat.stopping
++  return hostInterrupts && agentInterruptsForMessage(agent) && ready && !held ? chat.turnId : null
++}
++
++/** An interrupting send is held as a card first, so a failure leaves it waiting, never lost. */
++export function interruptingSend(
++  send: Send,
++  interruptWith: ((messageId: string) => Promise<void>) | undefined
++): Send {
++  return (text, attachments, request) => {
++    if (!request?.interrupt || !interruptWith) {
++      return send(text, attachments, request && { ...request, interrupt: undefined })
++    }
++    let messageId: string | undefined
++    const sent = send(text, attachments, {
++      ...request,
++      onCreated: (id) => {
++        messageId = id
++        request.onCreated?.(id)
++      }
++    })
++    if (sent !== false && messageId !== undefined) {
++      void interruptWith(messageId)
++    }
++    return sent
++  }
++}
 diff --git a/src/renderer/src/components/native-chat/session/structured/delivery/use-structured-agent-session-sends.ts b/src/renderer/src/components/native-chat/session/structured/delivery/use-structured-agent-session-sends.ts
-index b95d53a155788670d33450ecf8ae9b446e900911..5ec9c04ad00b1ae861bb117bffabfd107c1f83a5 100644
+index 95f1e90a71d6a3894fa1729fe992ab80ad47da81..b6f473fe8fc295cf97e7dd9437ec09b1e785abf0 100644
 --- a/src/renderer/src/components/native-chat/session/structured/delivery/use-structured-agent-session-sends.ts
 +++ b/src/renderer/src/components/native-chat/session/structured/delivery/use-structured-agent-session-sends.ts
-@@ -133,7 +133,9 @@ export function useStructuredAgentSessionSends(args: {
+@@ -143,7 +143,9 @@ export function useStructuredAgentSessionSends(args: {
          return false
        }
        const wire = structuredAgentSessionSendWire({
@@ -1740,64 +1814,40 @@ index b95d53a155788670d33450ecf8ae9b446e900911..5ec9c04ad00b1ae861bb117bffabfd10
 +          ? 'queue-if-active'
 +          : structuredAgentSessionQueueRequest(queue, request?.alternate),
          queueSupported: queue.capability === 'supported',
-         targetSelection: request?.targetSelection,
-         currentAgent: activeAgent
+         isWorking,
+         behindTurnSupported,
 diff --git a/src/renderer/src/components/native-chat/session/structured/use-structured-agent-session.ts b/src/renderer/src/components/native-chat/session/structured/use-structured-agent-session.ts
-index fb19cc48f2552bdbed1ac97126d064cb1709a034..7c80fba7c628a84c15d7454e8f482be8498b45bd 100644
+index a7bae7d4d17a25f16ca81ef39691a58e0a4724a5..32a111edc0d9b0f88ce8a08d471636329f29f157 100644
 --- a/src/renderer/src/components/native-chat/session/structured/use-structured-agent-session.ts
 +++ b/src/renderer/src/components/native-chat/session/structured/use-structured-agent-session.ts
-@@ -1,3 +1,4 @@
-+import { useCallback } from 'react'
- import { useQueuedMessageEditTransport } from '../../queue/editing/use-queued-message-edit-transport'
- import { useNativeChatViewGuardRef } from '../../pane/ownership/native-chat-view-memory'
- import type { StructuredAgentSessionViewArgs } from './structured-agent-session-view-contract'
-@@ -14,6 +15,7 @@ import {
- import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
- import { useStructuredLegacyLaunchStop } from '@/lib/agent-session/launch/structured-agent-session-legacy-launch-stop'
- import {
-+  useStructuredAgentSessionHostCapability,
-   useStructuredAgentSessionHostQueuesCommands,
-   useStructuredAgentSessionHostQueuesMessagesState
- } from '@/runtime/native-chat/host-capabilities/structured-agent-session-host-capability'
-@@ -44,6 +46,9 @@ import { useSharedBotHeldMessages } from './delivery/shared-bot-held-messages'
+@@ -48,6 +48,11 @@ import { useSharedBotHeldMessages } from './delivery/shared-bot-held-messages'
  import { hostStatesTurnScopes } from '../../../../../../shared/native-chat/transcript/turns/native-chat-turn-membership'
  import { queuedMessagesBlockRewind } from '#shared/agent-session/lifecycle/rewind/agent-session-rewind-request'
  import { useStructuredAgentSessionRewind } from '../../messages/actions/use-structured-agent-session-rewind'
 +import { useNativeChatCommandStop } from '../../tools/runs/native-chat-command-stop'
-+import { AGENT_SESSION_INTERRUPT_SEND_RUNTIME_CAPABILITY } from '#shared/agent-session/lifecycle/stopping/agent-session-stop-capabilities'
-+import { agentInterruptsForMessage } from '#shared/agent-session/view/structured-agent-session-queued-cards'
++import {
++  interruptingSend,
++  useInterruptableTurnId
++} from './delivery/use-structured-agent-session-interrupt-send'
  import { useStructuredAgentSessionTranscript } from './use-structured-agent-session-transcript'
+ import { readStreamedTranscript } from './read/streamed-reply-hold'
  
- export function useStructuredAgentSession(args: StructuredAgentSessionViewArgs) {
-@@ -217,6 +222,19 @@ export function useStructuredAgentSession(args: StructuredAgentSessionViewArgs)
-   })
-   const monitoring = transportState.backgroundTasks.isMonitoring
-   const liveQueue = transportEnabled && readCurrent && state.status === 'ready'
-+  const interruptsForMessage =
-+    useStructuredAgentSessionHostCapability(
-+      target,
-+      AGENT_SESSION_INTERRUPT_SEND_RUNTIME_CAPABILITY
-+    ) &&
-+    queueCapability === 'supported' &&
-+    agentInterruptsForMessage(agent) &&
-+    isWorking &&
-+    prompts.length === 0 &&
-+    // Codex would go on with its goal in a turn of its own.
-+    threadGoal?.goal?.status !== 'active' &&
-+    !stopControl.stopping
-+  const interruptableTurnId = interruptsForMessage ? transportState.turnId : null
-   const queuedController = useStructuredAgentSessionQueuedMessages({
-     ...transportState,
-     enabled: queueCapability === 'supported' && transportState.fence !== null,
-@@ -227,6 +245,7 @@ export function useStructuredAgentSession(args: StructuredAgentSessionViewArgs)
+@@ -255,6 +260,14 @@ export function useStructuredAgentSession(
      isWorking,
      chatAgent: agent,
      steerInterrupts: options.sessionSupport.steerInterrupts,
-+    interruptableTurnId,
++    interruptableTurnId: useInterruptableTurnId(target, agent, {
++      queues: queueCapability === 'supported',
++      isWorking,
++      hasPendingPrompt: prompts.length > 0,
++      pursuesGoal: threadGoal?.goal?.status === 'active',
++      stopping: stopControl.stopping,
++      turnId: transportState.turnId
++    }),
      stopping: stopControl.stopping,
      transcriptShown: messages.length > 0,
      // Hidden from the transcript, a queue send on its way reads as sending among the cards.
-@@ -237,6 +256,39 @@ export function useStructuredAgentSession(args: StructuredAgentSessionViewArgs)
+@@ -265,6 +278,21 @@ export function useStructuredAgentSession(
      admit,
      capturePresentation
    })
@@ -1816,37 +1866,19 @@ index fb19cc48f2552bdbed1ac97126d064cb1709a034..7c80fba7c628a84c15d7454e8f482be8
 +    turnStopping: stopControl.stopping,
 +    stopTurn: transportState.isWorking && turnStop.canStop ? turnStop.stop : undefined
 +  })
-+  /** An interrupting send is held as a card first, so a failure leaves it waiting, never lost. */
-+  const sendOrInterrupt: typeof send = (text, attachments, request) => {
-+    if (!request?.interrupt || interruptableTurnId === null) {
-+      return send(text, attachments, request && { ...request, interrupt: undefined })
-+    }
-+    let messageId: string | undefined
-+    const sent = send(text, attachments, {
-+      ...request,
-+      onCreated: (id) => {
-+        messageId = id
-+        request.onCreated?.(id)
-+      }
-+    })
-+    if (sent !== false && messageId !== undefined) {
-+      void queuedController.interruptWith?.(messageId)
-+    }
-+    return sent
-+  }
    return {
      epoch: state.epoch,
      /** Whether a live `/clear` is fading the old transcript out, and how many this view drew. */
-@@ -304,7 +356,7 @@ export function useStructuredAgentSession(args: StructuredAgentSessionViewArgs)
+@@ -339,7 +367,7 @@ export function useStructuredAgentSession(
      sendsHeld: sends.held,
      /** The journal's rows for sent messages, which carry a rejected message's whole fact. */
      submissions: transcript.submissions,
 -    send,
-+    send: sendOrInterrupt,
++    send: interruptingSend(send, queuedController.interruptWith),
      isWorking,
      sendsWait: transportState.sendsWait,
      queueSendsNext: transportState.queueSendsNext,
-@@ -315,13 +367,8 @@ export function useStructuredAgentSession(args: StructuredAgentSessionViewArgs)
+@@ -350,13 +378,8 @@ export function useStructuredAgentSession(
      backgroundTasks: transportState.backgroundTasks,
      turnId: transportState.turnId,
      fence: transportState.fence,
@@ -2079,10 +2111,10 @@ index 0000000000000000000000000000000000000000..f1b132424bb32c0ab80097fc6d7281bd
 +  )
 +}
 diff --git a/src/renderer/src/i18n/locales/de.json b/src/renderer/src/i18n/locales/de.json
-index 278b6ef191f2bdf6c8238583734e1a863f123a6d..c623aaee1f821daf33e4be3ef8463e61aa836fa6 100644
+index 86f9c0c0f01f91b83c3bfb86dccce1d294b6164e..89336faac6111432c67321bfcaff4b71f5dea339 100644
 --- a/src/renderer/src/i18n/locales/de.json
 +++ b/src/renderer/src/i18n/locales/de.json
-@@ -24203,6 +24203,11 @@
+@@ -24263,6 +24263,11 @@
          "runLivePlanOne": "Plan wird aktualisiert",
          "showBrowserPage": "Anzeigen",
          "showBrowserPageLabel": "{{value0}} anzeigen",
@@ -2094,7 +2126,7 @@ index 278b6ef191f2bdf6c8238583734e1a863f123a6d..c623aaee1f821daf33e4be3ef8463e61
          "callCount_one": "{{count}} Werkzeugaufruf",
          "callCount_other": "{{count}} Werkzeugaufrufe",
          "runRead_one": "{{count}} Datei gelesen",
-@@ -24768,6 +24773,7 @@
+@@ -24827,6 +24832,7 @@
          "steerHint": "Jetzt senden, während der Agent weiterarbeitet",
          "interrupt": "Unterbrechen & senden",
          "interruptHint": "Den aktuellen Durchgang des Agenten beenden und diese Nachricht jetzt senden",
@@ -2103,10 +2135,10 @@ index 278b6ef191f2bdf6c8238583734e1a863f123a6d..c623aaee1f821daf33e4be3ef8463e61
          "delete": "Löschen",
          "moveChanged": "Die Warteschlange hat sich vor dem Verschieben geändert. Erneut versuchen, die Nachricht zu ziehen.",
 diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
-index 0287d9be02eb335a24ecfeaa5d8d195f4d9af2bb..8682fef404577903161f6778e3bac17f98af8b6e 100644
+index 714e568707bde05a08068f4aab84b02ceb8c3375..de02fa85d1bc9e0b07fba2409da01e7f2d2fce0e 100644
 --- a/src/renderer/src/i18n/locales/en.json
 +++ b/src/renderer/src/i18n/locales/en.json
-@@ -24259,6 +24259,11 @@
+@@ -24326,6 +24326,11 @@
          "runLivePlanOne": "Updating the plan",
          "showBrowserPage": "Show",
          "showBrowserPageLabel": "Show {{value0}}",
@@ -2118,7 +2150,7 @@ index 0287d9be02eb335a24ecfeaa5d8d195f4d9af2bb..8682fef404577903161f6778e3bac17f
          "callCount_other": "{{count}} tool calls",
          "runRead_other": "Read {{count}} files",
          "runSearch_other": "Searched {{count}} times",
-@@ -24824,6 +24829,7 @@
+@@ -24890,6 +24895,7 @@
          "steerHint": "Send now, while the agent keeps working",
          "interrupt": "Interrupt & send",
          "interruptHint": "Stop the agent's current turn and send this message now",
@@ -2127,10 +2159,10 @@ index 0287d9be02eb335a24ecfeaa5d8d195f4d9af2bb..8682fef404577903161f6778e3bac17f
          "delete": "Delete",
          "moveChanged": "The queue changed before this move. Try dragging the message again.",
 diff --git a/src/renderer/src/i18n/locales/es.json b/src/renderer/src/i18n/locales/es.json
-index 16c81d07069ec48c8d4e8586aca91c7ae9d4df68..d3ca89b3b2dd4a53ca87bfb393b27aef905c7651 100644
+index 4b0c2495fa59b356b837f36edbe648d1188a316d..3914666579b874d07c68335a99462bd72c84b3b2 100644
 --- a/src/renderer/src/i18n/locales/es.json
 +++ b/src/renderer/src/i18n/locales/es.json
-@@ -23005,6 +23005,11 @@
+@@ -23048,6 +23048,11 @@
          "runLivePlanOne": "Actualizando el plan",
          "showBrowserPage": "Mostrar",
          "showBrowserPageLabel": "Mostrar {{value0}}",
@@ -2142,7 +2174,7 @@ index 16c81d07069ec48c8d4e8586aca91c7ae9d4df68..d3ca89b3b2dd4a53ca87bfb393b27aef
          "runListSeparator": ", ",
          "callCount_one": "{{count}} llamada a herramienta",
          "callCount_other": "{{count}} llamadas a herramientas",
-@@ -23400,6 +23405,7 @@
+@@ -23443,6 +23448,7 @@
          "steerHint": "Enviar ahora, mientras el agente sigue trabajando",
          "interrupt": "Interrumpir y enviar",
          "interruptHint": "Detener el turno actual del agente y enviar este mensaje ahora",
@@ -2151,10 +2183,10 @@ index 16c81d07069ec48c8d4e8586aca91c7ae9d4df68..d3ca89b3b2dd4a53ca87bfb393b27aef
          "delete": "Eliminar",
          "editMessage": "Editar mensaje",
 diff --git a/src/renderer/src/i18n/locales/fr.json b/src/renderer/src/i18n/locales/fr.json
-index af7b0978f7703e5bb5bb366f4b2397e0d80ac85e..29428960dbc56baf79667ab740bfb26bf2b048da 100644
+index 06f966a487a6dc227a396100167657e6bb5512df..bbff5d6978514412576b081a513b9d9b3e3288d3 100644
 --- a/src/renderer/src/i18n/locales/fr.json
 +++ b/src/renderer/src/i18n/locales/fr.json
-@@ -23789,6 +23789,11 @@
+@@ -23832,6 +23832,11 @@
          "runLivePlanOne": "Mise à jour du plan",
          "showBrowserPage": "Afficher",
          "showBrowserPageLabel": "Afficher {{value0}}",
@@ -2166,7 +2198,7 @@ index af7b0978f7703e5bb5bb366f4b2397e0d80ac85e..29428960dbc56baf79667ab740bfb26b
          "runListSeparator": ", ",
          "callCount_one": "{{count}} appel d'outil",
          "callCount_other": "{{count}} appels d'outil",
-@@ -24449,6 +24454,7 @@
+@@ -24491,6 +24496,7 @@
          "steerHint": "Envoyer maintenant, pendant que l’agent continue de travailler",
          "interrupt": "Interrompre et envoyer",
          "interruptHint": "Arrêter le tour en cours de l’agent et envoyer ce message maintenant",
@@ -2175,10 +2207,10 @@ index af7b0978f7703e5bb5bb366f4b2397e0d80ac85e..29428960dbc56baf79667ab740bfb26b
          "delete": "Supprimer",
          "editMessage": "Modifier le message",
 diff --git a/src/renderer/src/i18n/locales/ja.json b/src/renderer/src/i18n/locales/ja.json
-index 3e925fe96dd3f93cee2096d0b7d919df09ae7fc0..f6e88952f6f698c8f78acb7101ef3ca53dc3c3da 100644
+index 85431e9faef8187268b0ec9727d68acd78c7a2c2..e4d63458c1ac120d97a1b1a0ab0e068656695671 100644
 --- a/src/renderer/src/i18n/locales/ja.json
 +++ b/src/renderer/src/i18n/locales/ja.json
-@@ -22771,6 +22771,11 @@
+@@ -22813,6 +22813,11 @@
          "runLivePlanOne": "計画を更新中",
          "showBrowserPage": "表示",
          "showBrowserPageLabel": "{{value0}} を表示",
@@ -2190,7 +2222,7 @@ index 3e925fe96dd3f93cee2096d0b7d919df09ae7fc0..f6e88952f6f698c8f78acb7101ef3ca5
          "callCount_other": "ツール呼び出し {{count}} 回",
          "runRead_other": "{{count}} 個のファイルを読み取りました",
          "runSearch_other": "{{count}} 回検索しました",
-@@ -23394,6 +23399,7 @@
+@@ -23435,6 +23440,7 @@
          "steerHint": "Agent の作業中に今すぐ送信します",
          "interrupt": "中断して送信",
          "interruptHint": "Agent の現在のターンを停止し、このメッセージを今すぐ送信します",
@@ -2199,10 +2231,10 @@ index 3e925fe96dd3f93cee2096d0b7d919df09ae7fc0..f6e88952f6f698c8f78acb7101ef3ca5
          "delete": "削除",
          "editMessage": "メッセージを編集",
 diff --git a/src/renderer/src/i18n/locales/ko.json b/src/renderer/src/i18n/locales/ko.json
-index 1475e9af7d0c8a934d5745c0394489acdbdece4a..84c68dd7dcefdb7a8d9cebd5b55b1907f3d75b1e 100644
+index 724093661ab42ed619794280eb08a61182938fe5..3f1ad075d2c847cc8cf6905941759848d56d0ac2 100644
 --- a/src/renderer/src/i18n/locales/ko.json
 +++ b/src/renderer/src/i18n/locales/ko.json
-@@ -22772,6 +22772,11 @@
+@@ -22814,6 +22814,11 @@
          "runLivePlanOne": "계획 업데이트 중",
          "showBrowserPage": "보기",
          "showBrowserPageLabel": "{{value0}} 보기",
@@ -2214,7 +2246,7 @@ index 1475e9af7d0c8a934d5745c0394489acdbdece4a..84c68dd7dcefdb7a8d9cebd5b55b1907
          "runListSeparator": ", ",
          "callCount_other": "도구 호출 {{count}}회",
          "runRead_other": "파일 {{count}}개 읽음",
-@@ -23380,6 +23385,7 @@
+@@ -23421,6 +23426,7 @@
          "steerHint": "에이전트가 작업하는 동안 지금 보냅니다",
          "interrupt": "중단하고 보내기",
          "interruptHint": "에이전트의 현재 턴을 중지하고 이 메시지를 지금 보냅니다",
@@ -2223,10 +2255,10 @@ index 1475e9af7d0c8a934d5745c0394489acdbdece4a..84c68dd7dcefdb7a8d9cebd5b55b1907
          "delete": "삭제",
          "editMessage": "메시지 편집",
 diff --git a/src/renderer/src/i18n/locales/pt.json b/src/renderer/src/i18n/locales/pt.json
-index d64deaf1601f121006660a5cee8561d65a6f47a3..44a444ff8509ededf2a2f30416d9b93a2d259ba5 100644
+index e1f0f597c6f4e1f032434276e6b866a5749c43db..7f4cde06cae2fc14bcc9b8a95c011f8937d63a1b 100644
 --- a/src/renderer/src/i18n/locales/pt.json
 +++ b/src/renderer/src/i18n/locales/pt.json
-@@ -25200,6 +25200,11 @@
+@@ -25278,6 +25278,11 @@
          "runLivePlanOne": "Atualizando o plano",
          "showBrowserPage": "Mostrar",
          "showBrowserPageLabel": "Mostrar {{value0}}",
@@ -2238,7 +2270,7 @@ index d64deaf1601f121006660a5cee8561d65a6f47a3..44a444ff8509ededf2a2f30416d9b93a
          "runListSeparator": ", ",
          "callCount_one": "{{count}} chamada de ferramenta",
          "callCount_other": "{{count}} chamadas de ferramenta",
-@@ -26070,6 +26075,7 @@
+@@ -26148,6 +26153,7 @@
          "steerHint": "Enviar agora, enquanto o agente continua trabalhando",
          "interrupt": "Interromper e enviar",
          "interruptHint": "Parar o turno atual do agente e enviar esta mensagem agora",
@@ -2247,10 +2279,10 @@ index d64deaf1601f121006660a5cee8561d65a6f47a3..44a444ff8509ededf2a2f30416d9b93a
          "delete": "Excluir",
          "editMessage": "Editar mensagem",
 diff --git a/src/renderer/src/i18n/locales/ru.json b/src/renderer/src/i18n/locales/ru.json
-index 64b183189e2152805370a5a0443bdabb6d2f2911..6a6efd801e21abcd1954587e88c37759c7e69ba0 100644
+index 5f728082b38ace653aa4f0acf85858b2c2e3d549..95586b44d8cceb0787d0b7a658ea82de6b1ccfce 100644
 --- a/src/renderer/src/i18n/locales/ru.json
 +++ b/src/renderer/src/i18n/locales/ru.json
-@@ -25003,6 +25003,11 @@
+@@ -25073,6 +25073,11 @@
          "runLivePlanOne": "Обновляет план",
          "showBrowserPage": "Показать",
          "showBrowserPageLabel": "Показать {{value0}}",
@@ -2262,7 +2294,7 @@ index 64b183189e2152805370a5a0443bdabb6d2f2911..6a6efd801e21abcd1954587e88c37759
          "callCount_one": "{{count}} вызов инструмента",
          "callCount_other": "{{count}} вызова инструмента",
          "callCount_few": "{{count}} вызова инструмента",
-@@ -25617,6 +25622,7 @@
+@@ -25686,6 +25691,7 @@
          "steerHint": "Отправить сейчас, пока агент продолжает работу",
          "interrupt": "Прервать и отправить",
          "interruptHint": "Остановить текущий ход агента и отправить это сообщение сейчас",
@@ -2271,10 +2303,10 @@ index 64b183189e2152805370a5a0443bdabb6d2f2911..6a6efd801e21abcd1954587e88c37759
          "delete": "Удалить",
          "moveChanged": "Очередь изменилась до перемещения. Попробуйте перетащить сообщение ещё раз.",
 diff --git a/src/renderer/src/i18n/locales/tr.json b/src/renderer/src/i18n/locales/tr.json
-index e9b9cb02f9f168cd0da2532939b5383c551f87ad..a78ee90f9564399c2e095921f86e605aa440386b 100644
+index abd8784096e82ca5a98cb03c3ec282e5ddba0ae1..35f828097a59461e4cbb3ce14654578c984c76b1 100644
 --- a/src/renderer/src/i18n/locales/tr.json
 +++ b/src/renderer/src/i18n/locales/tr.json
-@@ -24203,6 +24203,11 @@
+@@ -24263,6 +24263,11 @@
          "runLivePlanOne": "Plan güncelleniyor",
          "showBrowserPage": "Göster",
          "showBrowserPageLabel": "{{value0}} göster",
@@ -2286,7 +2318,7 @@ index e9b9cb02f9f168cd0da2532939b5383c551f87ad..a78ee90f9564399c2e095921f86e605a
          "callCount_other": "{{count}} araç çağrısı",
          "callCount_one": "{{count}} araç çağrısı",
          "runRead_other": "{{count}} dosya okundu",
-@@ -24764,6 +24769,7 @@
+@@ -24823,6 +24828,7 @@
          "steerHint": "Ajan çalışmaya devam ederken şimdi gönder",
          "interrupt": "Kes ve gönder",
          "interruptHint": "Ajanın mevcut turunu durdur ve bu mesajı şimdi gönder",
@@ -2295,10 +2327,10 @@ index e9b9cb02f9f168cd0da2532939b5383c551f87ad..a78ee90f9564399c2e095921f86e605a
          "delete": "Sil",
          "moveChanged": "Bu taşımadan önce kuyruk değişti. Mesajı yeniden sürüklemeyi deneyin.",
 diff --git a/src/renderer/src/i18n/locales/zh-Hant.json b/src/renderer/src/i18n/locales/zh-Hant.json
-index 9b5fb92aca0d8595ef4b12f06220809286d362b5..3d82895718f36b5950f7e7f286de23d8790d0b48 100644
+index cb0e5636dc3c93c8e0a9727dad2e977e45caef87..2829609d817427c0e6232adb5c9ba1a317a61d11 100644
 --- a/src/renderer/src/i18n/locales/zh-Hant.json
 +++ b/src/renderer/src/i18n/locales/zh-Hant.json
-@@ -24202,6 +24202,11 @@
+@@ -24260,6 +24260,11 @@
          "runLivePlanOne": "更新計畫",
          "showBrowserPage": "顯示",
          "showBrowserPageLabel": "顯示 {{value0}}",
@@ -2310,7 +2342,7 @@ index 9b5fb92aca0d8595ef4b12f06220809286d362b5..3d82895718f36b5950f7e7f286de23d8
          "callCount_other": "{{count}} 次工具呼叫",
          "runRead_other": "已讀取 {{count}} 個檔案",
          "runSearch_other": "已搜尋 {{count}} 次",
-@@ -24767,6 +24772,7 @@
+@@ -24824,6 +24829,7 @@
          "steerHint": "在代理程式工作時立即傳送",
          "interrupt": "中斷並傳送",
          "interruptHint": "停止代理程式目前的回合，並立即傳送這則訊息",
@@ -2319,10 +2351,10 @@ index 9b5fb92aca0d8595ef4b12f06220809286d362b5..3d82895718f36b5950f7e7f286de23d8
          "delete": "刪除",
          "moveChanged": "佇列在移動前已變更。請重新拖曳訊息。",
 diff --git a/src/renderer/src/i18n/locales/zh.json b/src/renderer/src/i18n/locales/zh.json
-index 01edc2ec9c41c734f2162148609108d190b83cdc..7f189ce770da787b8c29ea6b5e466756e124d51a 100644
+index 0efaacd0e423a7a21ac32abfb41149c709b172f3..8c0d2ec60a2115d04b6c8e7b6f8beaad14b82a15 100644
 --- a/src/renderer/src/i18n/locales/zh.json
 +++ b/src/renderer/src/i18n/locales/zh.json
-@@ -22654,6 +22654,11 @@
+@@ -22696,6 +22696,11 @@
          "runLivePlanOne": "更新计划",
          "showBrowserPage": "显示",
          "showBrowserPageLabel": "显示 {{value0}}",
@@ -2334,7 +2366,7 @@ index 01edc2ec9c41c734f2162148609108d190b83cdc..7f189ce770da787b8c29ea6b5e466756
          "callCount_other": "{{count}} 次工具调用",
          "runRead_other": "已读取 {{count}} 个文件",
          "runSearch_other": "已搜索 {{count}} 次",
-@@ -23285,6 +23290,7 @@
+@@ -23326,6 +23331,7 @@
          "steerHint": "在智能体工作时立即发送",
          "interrupt": "中断并发送",
          "interruptHint": "停止智能体当前这一轮，并立即发送这条消息",
@@ -2343,10 +2375,10 @@ index 01edc2ec9c41c734f2162148609108d190b83cdc..7f189ce770da787b8c29ea6b5e466756
          "delete": "删除",
          "moveChanged": "队列在此移动前发生了变化。请重新拖动该消息",
 diff --git a/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts b/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts
-index 8d34530b97dc6de480cd4dc32efc88c73e158090..1ea207ca5cea9a3b5b0f4761d1fa88be8b04ff40 100644
+index 464c7885abe019d1326f907001a247bb532ad2bd..6cafa158996f8cd068259b6cc07a6ca5632eb549 100644
 --- a/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts
 +++ b/src/renderer/src/lib/agent-session/messaging/structured-delivery/structured-agent-session-send-slot.ts
-@@ -82,6 +82,8 @@ export type StructuredAgentSessionSendRequest = Pick<
+@@ -83,6 +83,8 @@ export type StructuredAgentSessionSendRequest = Pick<
    onSettled?: (outcome: StructuredAgentSessionSendOutcome) => void
    /** Do the other thing than the follow-up setting: Cmd/Ctrl+Enter, or the phone's hold menu. */
    alternate?: true
@@ -2379,7 +2411,7 @@ index 22a8c280e5446090ded481bd02ced24f79dc172f..2332e311aa5eee03dd4b087c3f81a207
 +  AGENT_SESSION_INTERRUPT_SEND_RUNTIME_CAPABILITY
  ] as const
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-index 5296640405437110418b5eeae249b381ff4f58f8..11bb9867a1a2b9c55688cf4da7b5a5639dfe3b21 100644
+index f5a9513d61e3eaebf7ee37b0d8c52843266f9cb1..f4e02097cce8999760042458bd67db61a5949048 100644
 --- a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 @@ -100,6 +100,10 @@ export function queuedMessageCardContent(
@@ -2435,10 +2467,10 @@ index 2489c157e19be83e898376de355b18edd88b2dee..4829c12446854eb5e6f879aa49ea16bf
 +  return host === 'supported' && COMMAND_STOP_AGENTS.has(agent) ? 'command' : 'turn'
 +}
 diff --git a/src/shared/rpc-contract/structured-agent-session/structured-agent-session-core-params.ts b/src/shared/rpc-contract/structured-agent-session/structured-agent-session-core-params.ts
-index 6cce39fa3e0f416b1a97eb05f2ec7c6abd63d89c..8bf14bd1defc1a11356e803bcc77ddbba6c3ad43 100644
+index c23baff09940ce34819951e3aef4af3271edd9af..aad4c4434bd36905bd755bb9e8db0aafdcd80cd3 100644
 --- a/src/shared/rpc-contract/structured-agent-session/structured-agent-session-core-params.ts
 +++ b/src/shared/rpc-contract/structured-agent-session/structured-agent-session-core-params.ts
-@@ -170,6 +170,8 @@ export const CancelParams = lazyZodSchema(() =>
+@@ -172,6 +172,8 @@ export const CancelParams = lazyZodSchema(() =>
        scope: z.literal('background-tasks').optional(),
        commandsOnly: z.literal(true).optional(),
        taskId: Identifier('Invalid task id').optional(),
@@ -2447,7 +2479,7 @@ index 6cce39fa3e0f416b1a97eb05f2ec7c6abd63d89c..8bf14bd1defc1a11356e803bcc77ddbb
        prompt: z
          .object({
            itemId: Identifier('Invalid item id'),
-@@ -193,6 +195,12 @@ export const CancelParams = lazyZodSchema(() =>
+@@ -195,6 +197,12 @@ export const CancelParams = lazyZodSchema(() =>
            message: 'Command Stop requires fenced background-task scope without a task or prompt'
          })
        }
@@ -2460,7 +2492,7 @@ index 6cce39fa3e0f416b1a97eb05f2ec7c6abd63d89c..8bf14bd1defc1a11356e803bcc77ddbb
        if (value.taskId !== undefined && value.scope !== 'background-tasks') {
          ctx.addIssue({ code: 'custom', message: 'A task id requires background-task scope' })
        }
-@@ -219,6 +227,8 @@ export const QueuedMessageActionParams = lazyZodSchema(() =>
+@@ -221,6 +229,8 @@ export const QueuedMessageActionParams = lazyZodSchema(() =>
  /** Older clients and host-initiated sends only identify the card. */
  export const QueuedMessageSendParams = lazyZodSchema(() =>
    QueuedMessageActionParams.extend({
