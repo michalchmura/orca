@@ -18,7 +18,7 @@ Upstream states are as of 2026-12-20.
 | `orca bot avatar --bot <id> --environment <server> --json` prints a bot's avatar: its kind, reference, revision and uploaded image. It only reads, and works with paired servers that run official Orca. It checks the image against its reference, and fails with `bot_avatar_unavailable` when the server cannot read an uploaded picture. | Both | [0005](patches/0005-feat-cli-read-a-bot-s-avatar-with-orca-bot-avatar.patch) | [#20](https://github.com/michalchmura/orca/pull/20) | Issue [#53278](https://github.com/stablyai/orca/issues/53278), open; PR [#75000](https://github.com/stablyai/orca/pull/75000), open |
 | While a workspace or bot of a paired server has the focus, a plugin's sidebar panel shows that server's own copy of the plugin, in Orca's window. Its file editors open in the main area. Plugins opt in; `michalchmura.ensemble` does ([details](#server-plugin-panels-in-the-window)). | Both | [0006](patches/0006-feat-plugins-show-a-paired-server-s-plugin-panel-in-.patch) | [#23](https://github.com/michalchmura/orca/pull/23) | Issue [#52269](https://github.com/stablyai/orca/issues/52269), open |
 | The Needs you row takes your own answer next to the options: typed text, plus images by paste, drop or the file picker. They go to the bot's server as files it can open. Questions without options get the same field. The draft stays with its question, also after a failed send or a restart. | Mac app | [0007](patches/0007-feat-bots-take-typed-text-and-images-as-a-Needs-you-.patch) | [#25](https://github.com/michalchmura/orca/pull/25) | Issue [#70416](https://github.com/stablyai/orca/issues/70416), open |
-| A plugin can add a full page to Orca: its own icon in the left app rail, opening over the whole main area, or beside the workspace list when the page asks for it. Nothing there today is replaced. The command palette and `orca plugin open` open it too, also with the rail off. Official Orca loads the same plugin without the page ([details](#plugin-pages)). | Both | [0008](patches/0008-feat-plugins-let-a-plugin-add-a-full-page-to-the-app.patch) | [#26](https://github.com/michalchmura/orca/pull/26) | Issues [#66337](https://github.com/stablyai/orca/issues/66337), [#42080](https://github.com/stablyai/orca/issues/42080) and [#12531](https://github.com/stablyai/orca/issues/12531), open; PR [#75151](https://github.com/stablyai/orca/pull/75151), open; PRs [#36360](https://github.com/stablyai/orca/pull/36360) and [#42085](https://github.com/stablyai/orca/pull/42085) by others, open |
+| A plugin can declare full pages in `orca-pages.json`, so that one release works in every Orca: up to eight pages, each over the whole main area or beside the workspace list, and kept loaded while you work elsewhere if it asks for that. The page itself, its icon, its menus and its place in Back and Forward are official Orca's own since v1.4.330. An older official Orca loads the same plugin without the pages ([details](#plugin-pages)). | Both | [0008](patches/0008-feat-plugins-let-a-plugin-add-a-full-page-to-the-app.patch) | [#26](https://github.com/michalchmura/orca/pull/26) | Issues [#66337](https://github.com/stablyai/orca/issues/66337), [#42080](https://github.com/stablyai/orca/issues/42080) and [#12531](https://github.com/stablyai/orca/issues/12531), open; PR [#75151](https://github.com/stablyai/orca/pull/75151), open; PR [#102224](https://github.com/stablyai/orca/pull/102224), merged, has full pages of its own since v1.4.330; PRs [#36360](https://github.com/stablyai/orca/pull/36360) and [#42085](https://github.com/stablyai/orca/pull/42085) by others, open |
 | `orca agent read --json` gives every entry an id, a time and who wrote it: a human, the bot, another agent, or Orca itself ([details](#reading-and-opening-messages)). | Both | [0009](patches/0009-feat-cli-expose-per-message-id-timestamp-and-authorT.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | PR [#70590](https://github.com/stablyai/orca/pull/70590), open (this is a port of it) |
 | The plugin call `workspace.open` can open one chat at one message, also a closed chat and a chat on a paired server. It says when the message is gone ([details](#reading-and-opening-messages)). | Mac app | [0010](patches/0010-feat-plugins-open-a-chat-at-a-message-with-workspace.patch) | [#28](https://github.com/michalchmura/orca/pull/28) | Issue [#72818](https://github.com/stablyai/orca/issues/72818), open; PR [#75139](https://github.com/stablyai/orca/pull/75139), open |
 | `orca agent read --messages` leaves out tool calls, and `--before` reads older pages, back to the chat's latest `/clear`. `typedInOrca` marks the messages Orca recorded its user typing. A server without this patch refuses both flags ([details](#reading-and-opening-messages)). | Both | [0011](patches/0011-feat-agent-page-agent-read-back-leave-out-tool-calls.patch) | [#30](https://github.com/michalchmura/orca/pull/30) | Issue [#58577](https://github.com/stablyai/orca/issues/58577), open; PR [#47953](https://github.com/stablyai/orca/pull/47953), open, pages with `--cursor` |
@@ -436,6 +436,12 @@ So `engines.orca` stays as it is. A page that breaks a rule, or whose file is mi
 another case, is left out and the plugin still loads; `orca plugin validate` says why. The patch
 brings a sample, `examples/plugins/hello-page`.
 
+Official Orca has full pages since v1.4.330: one per plugin, as a panel with `"placement": "page"` in the
+manifest (stablyai/orca#102224). Such a page works here as well. A page from `orca-pages.json` becomes the same kind
+of page, so both look and behave alike. The file stays useful for what the manifest cannot do: it does not raise
+`engines.orca`, it takes up to eight pages, and only there can a page keep the workspace list. Do not declare one
+page in both places with the same id: then the one in the file is left out.
+
 With `"workspaceList": "keep"` a page leaves the workspace list beside it, as you have it: collapsed,
 resized, and a click on a workspace or a session opens it. Without the field, or with `"hide"`, the
 list is hidden while the page is open. The list was always beside pages when the rail is off.
@@ -446,12 +452,13 @@ older build takes the second entry, a newer one the first.
 
 | | |
 | --- | --- |
-| Where it opens | In the main window, over everything right of the rail and above the status bar. Orca draws the title above it. Workspaces brings back what was open. |
-| Ways in | Its icon in the rail, its name in the command palette, and `orca plugin open <plugin-key> --panel <page id>`. On a short rail, plugin pages fold into More before any of Orca's own. A page named like one of Orca's own entries also shows its plugin's key. `orca plugin shot` takes a page only while Orca shows it. |
+| Where it opens | In the main window, over everything right of the rail and above the status bar. Orca draws the title above it. Workspaces brings back what was open, and so does a restart with the page open. |
+| Ways in | Its icon in the rail, or below Search when the rail is off; its name in the command palette; `orca plugin open <plugin-key> --panel <page id>`; Back and Forward. From Settings with unsaved changes Orca asks first. On a short rail, plugin pages fold into More before any of Orca's own, but the open page keeps its icon. A page named like one of Orca's own entries also shows its plugin's key. `orca plugin shot` takes a page only while Orca shows it. |
+| Arrange | Drag an icon, press Alt with an arrow key, or right-click it. **Customize** and the page's own menu hide it and bring it back. |
 | What it may do | What a panel of that plugin may do: same frame, permissions and API. |
 | Updates | An update that adds a page, or turns a panel into one, asks for approval once, as for a new panel. The installed version keeps running until then. A plugin approved on an Orca without pages keeps running when that Orca gains them, and its page appears: the approval covered these exact files. |
 | The plugin goes away | Turned off or removed: Orca goes back to the view before the page. Crashed: the page reloads by itself, and after three crashes in a minute it shows an error until you open it again. |
-| While you work elsewhere | With `"whenHidden": "keep"` the page stays loaded. It gets no event when it is hidden or shown again. |
+| While you work elsewhere | With `"whenHidden": "keep"` the page stays loaded. It gets no event when it is hidden or shown again. Official Orca closes every page you leave. |
 
 A new Orca version can break the page while the patch still applies. `plugin-page-entry.test.tsx`
 clicks through the real rail and shell before each release is built, and the Mac build opens the
@@ -470,7 +477,7 @@ It needs no capability and no manifest field, so the same plugin still loads in 
 
 | | |
 | --- | --- |
-| On the rail | On the icon of the plugin's first [page](#plugin-pages), as `3`, or `99+` above 99. When that page is folded into More, its row and More show it. Screen readers get the exact number. A plugin without a page counts on the Dock only. |
+| On the rail | On the icon of the plugin's first [page](#plugin-pages) that is not hidden, as `3`, or `99+` above 99. With the rail off, on its icon below Search. When that page is folded into More, its row and More show it. Screen readers get the exact number. A plugin without a page counts on the Dock only. |
 | On the Dock | Orca's unread workspaces plus the number of every plugin, `99+` above 99. Orca's part still needs **Unread count on Dock icon**, which is off by default. The plugins' part does not. |
 | Cleared | When the plugin is turned off, removed or updated, when its worker crashes, and when Orca quits. The worker sends its number again each time it starts. |
 | Kept | When the window reloads or closes, and when Orca stops an idle worker. |
@@ -535,8 +542,10 @@ Bots learn the form from the `fleet-reporting` skill of Bot Fleet. A Mac without
 
 Patch 0037. What happens to a message you send while a command runs, without this patch:
 
-- In a bot's chat (**Steer**, the default there) Claude and Codex get it within seconds, but the command keeps running
-  in the background.
+- In a bot's chat (**Steer**, the default there) Claude and Codex get it while the command keeps running in the
+  background: Codex within seconds, Claude about 3 seconds after the command started at the earliest. Since v1.4.330
+  Claude first finishes the text it is writing, and a tool that cannot go to the background, such as a connected one
+  (stablyai/orca#100453).
 - In other chats (**Queue follow-ups**, on by default) it waits as a card until the turn ends.
 - The chat's Stop ends the whole turn and holds waiting cards back.
 
