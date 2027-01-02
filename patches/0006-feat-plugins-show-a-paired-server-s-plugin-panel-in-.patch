@@ -1,4 +1,4 @@
-From 5fd9db835e13d85d31f689d31496f700109b543a Mon Sep 17 00:00:00 2001
+From 28bb5b9e676084c12c8f52d8c08c83a55067d2d0 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Chmura?= <michal.chmura@gmail.com>
 Date: Sun, 20 Dec 2026 09:56:04 +0000
 Subject: [PATCH] feat(plugins): show a paired server's plugin panel in the
@@ -24,6 +24,7 @@ use. Its messages ride the paired connection; nothing listens on loopback.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ .../backend-document-port-broker.test.ts      |   1 +
  src/main/ipc/plugins/lazy-plugins-ipc.ts      |   6 +-
  .../ipc/plugins/plugin-frame-entry-ipc.ts     |  59 +++-
  src/main/ipc/plugins/plugin-panel-push-ipc.ts |  17 +-
@@ -57,7 +58,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../plugins/frames/plugin-frame-bridge.ts     |   3 +
  .../plugins/frames/plugin-paired-frame.ts     | 114 +++++++
  .../workers/plugin-panel-bridge-protocol.ts   |   4 +-
- 33 files changed, 1747 insertions(+), 72 deletions(-)
+ 34 files changed, 1748 insertions(+), 72 deletions(-)
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-documents.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-entry.ts
  create mode 100644 src/main/plugins/panels/paired-frames/plugin-paired-frame-registry.ts
@@ -70,6 +71,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/renderer/src/components/plugins/frames/use-paired-frame.ts
  create mode 100644 src/shared/plugins/frames/plugin-paired-frame.ts
 
+diff --git a/src/main/backend-desktop/backend-document-port-broker.test.ts b/src/main/backend-desktop/backend-document-port-broker.test.ts
+index f54563b5859c50527d2fec9204d57dfaa9b81844..5b5d1e28c80ca11b4462b70ab8afa63cef60bbce 100644
+--- a/src/main/backend-desktop/backend-document-port-broker.test.ts
++++ b/src/main/backend-desktop/backend-document-port-broker.test.ts
+@@ -721,6 +721,7 @@ const NOT_FOLLOWED_BY_WINDOW = new Set([
+   'network.portForward',
+   'notifications.subscribe',
+   'orcaAccount.subscribe',
++  'plugins.pairedFrame.open',
+   'runtime.clientEvents.subscribe',
+   'terminal.multiplex',
+   'terminal.subscribe',
 diff --git a/src/main/ipc/plugins/lazy-plugins-ipc.ts b/src/main/ipc/plugins/lazy-plugins-ipc.ts
 index a74dcb5c47504a58cc97ba0c41f5ce5fab1b8b85..02327aa8a39c42baf4b32e1f8e41f2a7d3bc355a 100644
 --- a/src/main/ipc/plugins/lazy-plugins-ipc.ts
@@ -307,10 +320,10 @@ index d19f2ba12c0d854859ef8bd7e92454d064040043..5b692bac04a385e8e2733c30908b0ba0
        return pluginService.panels.execute(rendererPanelOwner(event.sender.id), args, {
          desktop: true,
 diff --git a/src/main/ipc/register-core-handlers/register-core-handlers.ts b/src/main/ipc/register-core-handlers/register-core-handlers.ts
-index 94faf4a015483d76835db67fb7495c78d628e235..9c664607327d5b72e337295955d692aabc62a171 100644
+index ae30cee5b23dc73b5889506565b4a6385aab35d4..2afc3f66e50c27112927863c9fd064eb248bf64b 100644
 --- a/src/main/ipc/register-core-handlers/register-core-handlers.ts
 +++ b/src/main/ipc/register-core-handlers/register-core-handlers.ts
-@@ -208,8 +208,13 @@ export async function registerCoreHandlers({
+@@ -210,8 +210,13 @@ export async function registerCoreHandlers({
          ipc: ipcMain,
          getUserDataPath: () => app.getPath('userData'),
          getAppVersion: () => app.getVersion(),
@@ -1337,10 +1350,10 @@ index 6d8ef06015c185894e88e2c98575232abc5c25d2..88f16bee2d8d23e4bf065bf59c82e34f
              desktop: input.desktop,
              panels: input.panels,
 diff --git a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-index 18683399ef2360f82e13ba043f87ef0410354de2..328899344f7eed1921eeabfe495909ffcc4bd5dc 100644
+index 93239166ccc8ee53c4099ae7a194655b403dfd3b..46abb2d470c19c473989811f82e6f14c6e360914 100644
 --- a/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
 +++ b/src/main/runtime/rpc/callers/declared-rpc-callers.generated.ts
-@@ -1275,6 +1275,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
+@@ -1304,6 +1304,9 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> =
    'plugins.invokeCommand': CALLERS_0,
    'plugins.list': CALLERS_0,
    'plugins.open': CALLERS_0,
@@ -1350,7 +1363,7 @@ index 18683399ef2360f82e13ba043f87ef0410354de2..328899344f7eed1921eeabfe495909ff
    'plugins.panelAction': CALLERS_0,
    'plugins.readPanelEntry': CALLERS_0,
    'plugins.refresh': CALLERS_0,
-@@ -1629,6 +1632,7 @@ export const STREAMING_RPC_METHODS: readonly string[] = [
+@@ -1659,6 +1662,7 @@ export const STREAMING_RPC_METHODS: readonly string[] = [
    'orcaAccount.subscribe',
    'orchestration.workerApprovalsSubscribe',
    'orchestration.workerDockSubscribe',
@@ -1379,10 +1392,10 @@ index cc828f9f274c93c54668db3f3c8cd496d39f21d9..b23081e8386e96bf1141f78f722c0f81
  type IsAny<T> = 0 extends 1 & T ? true : false
  
 diff --git a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-index aff3467413406a1ec7c4afab5247801088e99955..e793d6a0645c4d5289e185f45a59357bb5de787d 100644
+index 78d3538c2b5d3467436cda1dc097f271cc440743..310ac9105f04bcc8d1c88c312eda4992d4b35e9e 100644
 --- a/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
 +++ b/src/main/runtime/rpc/methods/lazy-rpc-method-groups.ts
-@@ -18,6 +18,10 @@ const SERVICE_GROUPS = [
+@@ -22,6 +22,10 @@ const SERVICE_GROUPS = [
    group([], async () => (await import('./plugins/plugin-list-rpc')).PLUGIN_LIST_METHODS, {
      exactNames: ['plugins.list']
    }),
@@ -1887,10 +1900,10 @@ index 7f03d9069f6280c47e9dfc325214f0e253d5aec1..95bd7a158c314589602229d6007b7247
    readNewFileTemplate: (args: { pluginKey: string; newFileId: string }): Promise<string | null> =>
      ipcRenderer.invoke('plugins:readNewFileTemplate', args),
 diff --git a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-index 77b4588b4578746b218f411fa65fea51a442d676..d6a3519b99b2ef0ba988d42b0ed92a8770ad5c29 100644
+index 41ecd2bc0cd7fb7102d30307e92f25ffd71d3114..80681acc5c0dd32f33d736cd65ca96896f5bf7ca 100644
 --- a/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
 +++ b/src/renderer/src/components/editor/panel/EditorEditFileSurface.tsx
-@@ -330,6 +330,7 @@ export function EditorEditFileSurface({
+@@ -332,6 +332,7 @@ export function EditorEditFileSurface({
        fileId={activeFile.id}
        viewStateKey={`${editorViewStateKey}:plugin-editor:${customEditor.key}`}
        viewStateOwner={viewStateOwner}
@@ -2313,7 +2326,7 @@ index 4925e714bd06cd281d5380901118d7e798146311..b4c0eea74b043233146bacc734e514be
 +  return { entry, paired, markUnresponsive, remountGone }
  }
 diff --git a/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx b/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
-index d94768fa2e1f96148576de9cb7b02ca458319b92..bb7570f3f42c2e7771dff9cefa7f8df41d893d4d 100644
+index 5744f6ee7fcf0fe31698136bb5543ef1d253d1ee..5be5fa83712d754e69087950457224a64041955b 100644
 --- a/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
 +++ b/src/renderer/src/components/right-sidebar/plugin-panels/PluginPanel.tsx
 @@ -9,6 +9,8 @@ import {
@@ -2325,7 +2338,7 @@ index d94768fa2e1f96148576de9cb7b02ca458319b92..bb7570f3f42c2e7771dff9cefa7f8df4
  import { usePluginFrameEntry } from '../../plugins/frames/use-plugin-frame-entry'
  import {
    reportPluginPanelFailure,
-@@ -49,10 +51,11 @@ function PluginPanel({
+@@ -52,10 +54,11 @@ function PluginPanel({
      ? (panels.find((entry) => entry.tabKey === tabKey) ?? null)
      : null
    const frameRef = useRef<PluginFrameElement | null>(null)
@@ -2339,7 +2352,7 @@ index d94768fa2e1f96148576de9cb7b02ca458319b92..bb7570f3f42c2e7771dff9cefa7f8df4
    )
    const guest = usablePluginFrameGuest(entry.status === 'ready' ? entry.guest : undefined)
    const declarative = entry.status === 'ready' && entry.ui === 'components'
-@@ -131,7 +134,9 @@ function PluginPanel({
+@@ -134,7 +137,9 @@ function PluginPanel({
    }
  
    if (entry.status === 'loading') {
@@ -2350,7 +2363,7 @@ index d94768fa2e1f96148576de9cb7b02ca458319b92..bb7570f3f42c2e7771dff9cefa7f8df4
        <PluginPanelMessage>
          {t('auto.components.right.sidebar.PluginPanel.loading', 'Loading plugin panel...')}
        </PluginPanelMessage>
-@@ -191,15 +196,18 @@ function PluginPanel({
+@@ -195,15 +200,18 @@ function PluginPanel({
    }
  
    return (

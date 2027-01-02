@@ -1,4 +1,4 @@
-From 0d0a225041b3071540f6381cbb988fc7aee0354b Mon Sep 17 00:00:00 2001
+From f23dadd9bef4c2d3f2db641709a3e8dc52cb2a85 Mon Sep 17 00:00:00 2001
 From: rimusz <rimusz@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 11:15:16 +0000
 Subject: [PATCH] feat(orchestration): ordered fallback agents for unattended
@@ -29,9 +29,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../worker-start-background-readiness.ts      |   4 +-
  .../start/worker-agent-fallback-move.test.ts  | 633 ++++++++++++++++++
  .../start/worker-agent-fallback-move.ts       | 298 +++++++++
- .../start/worker-retry-launch-defaults.ts     |  20 +-
+ .../start/worker-retry-launch-defaults.ts     |  13 +-
  .../worker/start/worker-start-input.ts        |   3 +
- .../agents/behavior/fallback-agents-copy.ts   |  16 +-
  .../orchestration-runtime-capabilities.ts     |   8 +
  .../workers/worker-agent-fallback.test.ts     | 152 +++++
  .../workers/worker-agent-fallback.ts          | 173 +++++
@@ -39,7 +38,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../orchestration-worker-start-params.ts      |  15 +
  src/shared/settings/fallback-agent-entries.ts |  38 +-
  .../settings/fallback-agent-entry-spec.ts     |   5 +-
- 30 files changed, 1886 insertions(+), 36 deletions(-)
+ 29 files changed, 1872 insertions(+), 27 deletions(-)
  create mode 100644 src/cli/orchestration/workers/worker-fallback-agent-flag.test.ts
  create mode 100644 src/main/runtime/orchestration/workers/turn-stops/worker-agent-fallback-handoff.ts
  create mode 100644 src/main/runtime/rpc/methods/orchestration/worker/start/worker-agent-fallback-move.test.ts
@@ -139,7 +138,7 @@ index 0000000000000000000000000000000000000000..9e46a91414120bfdeae72fdba1f02b24
 +  })
 +})
 diff --git a/src/cli/orchestration/workers/worker-launch-handler.ts b/src/cli/orchestration/workers/worker-launch-handler.ts
-index 0af63e6f108af01dc25dd79ae34c843d30d85c6a..3e0f3f58e31fe4f25fafa0d22a053417de250b7a 100644
+index bad493eb375abab7dc5674830ae724f548bc372b..2676fbe14eb9c8d720ffa4621b24dea1c77c72b8 100644
 --- a/src/cli/orchestration/workers/worker-launch-handler.ts
 +++ b/src/cli/orchestration/workers/worker-launch-handler.ts
 @@ -3,12 +3,21 @@ import { printResult } from '../../output/command-result-output'
@@ -165,7 +164,7 @@ index 0af63e6f108af01dc25dd79ae34c843d30d85c6a..3e0f3f58e31fe4f25fafa0d22a053417
  import type { RpcResultByMethod } from '#shared/rpc-contract/rpc-result-by-method'
  import { callOrchestrationMutation } from '../recovery/mutation-request'
  import { getOptionalPositiveIntegerValueFlag } from '../numeric-flags'
-@@ -52,6 +61,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+@@ -54,6 +63,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
          )
        }
      }
@@ -173,15 +172,15 @@ index 0af63e6f108af01dc25dd79ae34c843d30d85c6a..3e0f3f58e31fe4f25fafa0d22a053417
      const task = getPresentNonBlankStringFlag(flags, 'task')
      const spec = await readTextOrFileFlag(flags, cwd, 'spec', false)
      const taskTitle = getOptionalStringFlag(flags, 'task-title')
-@@ -89,6 +99,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
-       agent: getOptionalStringFlag(flags, 'agent'),
+@@ -92,6 +102,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+       agent: getPresentNonBlankStringFlag(flags, 'agent'),
        model,
        effort,
 +      ...fallbackAgents,
        terminal,
        retryOf: getPresentNonBlankStringFlag(flags, 'retry-of'),
        timeoutMs: getOptionalPositiveIntegerValueFlag(flags, 'timeout-ms'),
-@@ -161,6 +172,50 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+@@ -164,6 +175,50 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
    }
  }
  
@@ -233,10 +232,10 @@ index 0af63e6f108af01dc25dd79ae34c843d30d85c6a..3e0f3f58e31fe4f25fafa0d22a053417
  function startsInNewWorkspace(flags: Map<string, string | boolean>): boolean {
    const worktree = getOptionalStringFlag(flags, 'worktree')
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 773fff8f6805401d05e699aefeff3b22dbf59677..f26081a2318d4808ab975b7064cb035b5abe3d0c 100644
+index 7b376def452d2f8815e87ab3ff2f0e7d0619e741..00dd5a53ddb557e796da8f3cd559d6543f989113 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -5521,6 +5521,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
+@@ -5530,6 +5530,18 @@ const ORCHESTRATION_RECOVERY_AND_CLEANUP_REFERENCE_MARKDOWN = [
    "Never retry, replace or restart work the user cancelled, such as a Task with",
    "result `cancelled`, unless the user asks for it again; Orca does not refuse it.",
    "",
@@ -279,7 +278,7 @@ index 799e75fb16e0cc48506ac5d49ce2ee07ffa04a6d..f20832f2bcc0020dd55d3d121d0db3c6
  stopped; check `worker-show` before acting again.
  
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 6a7e511e256d36d38d98433b7eedc7233f915de3..b65a390ebb7da70da48a1f5d1ea4cffcc54611cf 100644
+index 1ff1c00d5d6402be9416c7f3f564ab3f50cb4bd9..c7e649d6efcbfb1e34bcabca07323e5b2d39b569 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -10,7 +10,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -307,9 +306,9 @@ index 6a7e511e256d36d38d98433b7eedc7233f915de3..b65a390ebb7da70da48a1f5d1ea4cffc
      identityFlagRoles: { from: 'caller', terminal: 'target' },
      notes: [
        "--item <n> (from a bot's own chat) links the worker to that item and moves your own item to In progress, unless it still asks your owner a question (it stays Needs you); another bot's item keeps its status. It can't be combined with --on. Link every worker you start for an item, reviewers included.",
-@@ -51,6 +53,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
-       'A terminal the user kept open takes --terminal work and stays kept open.',
+@@ -52,6 +54,7 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
        '--agent takes an Orca agent id enabled on the worker server, such as claude, codex, copilot, cursor, antigravity, dsh, muse, kiro, zcode, opencode, or opencode2.',
+       'Without --on, an existing workspace also accepts a custom ACP agent ID from Settings → Agents. It always starts a chat using the configured settings. Omit --model and --effort.',
        '--model supports Claude, Codex, Copilot, Cursor, Antigravity, Grok, and Muse opaque provider model ids; --effort requires --model. OMP also takes its model roles and selectors (such as @worker or provider/model:level), with --effort as its thinking level. Neither can combine with --terminal. OpenCode model selection requires an existing worktree, a verified execution-host CLI, and an available model, with optional --effort (none, minimal, low, medium, high, xhigh, max, default; terminal non-default effort requires OpenCode 2.x). OpenCode 2 (opencode2) takes a provider/model id and optional --effort in Chat mode. Pi takes a provider/id --model and maps --effort to its --thinking level (off, minimal, low, medium, high, xhigh, max). DeepSeek Harness (dsh) takes a provider/model or bare model id and optional --effort in Chat mode. Other agents, including zcode, launch with the model from their own config.',
 +      "--fallback-agent <agent[:model[@effort]][,…]> (repeat it or comma-separate) gives the worker an ordered list of other agents, each optionally on a model and effort, for example claude:opus@high,claude:sonnet,codex; no model is the agent's default. The model id is the one --model takes; only a last @ followed by an effort word splits off the effort, so ids holding : or @ still work. The same agent may appear again on another model. The worker starts and stays on --agent. When that agent hits a confirmed usage, quota or rate limit, or cannot start because it waits on an interactive sign-in, Orca stops it and starts the same Task on the next agent in the list, in the same workspace, and tells the coordinator; worker-show names the agent that actually ran. An ordinary error, a failed build, a review comment or a worker started with --model (a model belongs to one agent) never moves it. Without the flag the worker uses the host's shared Fallback agents list from Settings; --fallback-agent a,b replaces it for this worker, and --fallback-agent none (or an empty shared list) keeps the worker on --agent. The agent and model it starts on, and an entry with no model for that agent, are dropped from the list. A move to an entry with a model is Orca's, so that worker may move on again. An explicit list can't be combined with --terminal or --on; those starts and --model starts ignore the shared list.",
        'Finished workers close on their own unless started with --keep-open; a worker started in a new worktree (new-child or new-top-level) is kept open when the receipt says keepOpenByDefault, so release it when no one will use its chat.',
@@ -360,7 +359,7 @@ index 9ce966d83aa4b04f8db1f93efb02187aacfc1a26..3562e051aeb156247f9d8c08e46dc0f0
          if (params.takesMailOf) {
            takeFollowUpMail(this.orchestration, params.takesMailOf, id)
 diff --git a/src/main/runtime/orchestration/runtime-orchestration-contract.ts b/src/main/runtime/orchestration/runtime-orchestration-contract.ts
-index 0053ea16fc71cde1f85ed95447a402e2052b9c4a..fc2b2bb47d8b7756b8afc297ea23cab464ed04c7 100644
+index 1d54f9730e87a1bd3a07ae516b9d1c6b206f009d..0d05f2024624d1da05d9515a225defc39178b2dc 100644
 --- a/src/main/runtime/orchestration/runtime-orchestration-contract.ts
 +++ b/src/main/runtime/orchestration/runtime-orchestration-contract.ts
 @@ -3,6 +3,7 @@ import type { RpcSendParams } from '#shared/rpc-contract/rpc-send-params'
@@ -371,7 +370,7 @@ index 0053ea16fc71cde1f85ed95447a402e2052b9c4a..fc2b2bb47d8b7756b8afc297ea23cab4
  import type { RuntimeOrchestrationEnvelope } from '#shared/remote-runtime/rpc/runtime-rpc-envelope'
  import type { AgentUsageLimits } from '../agent-session/agent-usage-limits-contract'
  import type { RuntimeBots } from '../agent-session/runtime-bots-contract'
-@@ -74,6 +75,8 @@ export type RuntimeOrchestration = {
+@@ -76,6 +77,8 @@ export type RuntimeOrchestration = {
    /** For sync hooks that may create the database: writes now, or once its code has loaded. */
    withOrchestrationDb(write: (db: OrchestrationDb) => void): void
    getNestedWorkerMaxDepth(): number
@@ -407,10 +406,10 @@ index 29cb99044c4acfc8803f596c8bc069e05232ce74..23db070b9810c48894f31cde6d6dd6b6
      return this.deps.host.store?.getSettings?.()?.orchestrationCoordinatorApprovalsEnabled === true
    }
 diff --git a/src/main/runtime/orchestration/workers/agent-workers-controls.ts b/src/main/runtime/orchestration/workers/agent-workers-controls.ts
-index 16fa3a4657fa2144ad5ee36908e0d49245c0ce7d..857377d2dfdf3867079402ee88ad8c4214faa30a 100644
+index a02427f9e345f760a992867079fb72fb859141fa..5a06784d9982425f491550d3150399d746f4c528 100644
 --- a/src/main/runtime/orchestration/workers/agent-workers-controls.ts
 +++ b/src/main/runtime/orchestration/workers/agent-workers-controls.ts
-@@ -71,7 +71,7 @@ function createReportDeps({
+@@ -74,7 +74,7 @@ function createReportDeps({
        (mailbox) => mail.orchestrationMailboxDeliveryTarget.resolveTerminal(mailbox)
      ),
      coordinatorApprovals: () => orchestration.coordinatorApprovalsEnabled(),
@@ -420,10 +419,10 @@ index 16fa3a4657fa2144ad5ee36908e0d49245c0ce7d..857377d2dfdf3867079402ee88ad8c42
    return reportDeps
  }
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts b/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
-index c694fc1d6387a86c68c795ee236452e5f2dd1ec4..89c829c31091e370ca9668b08e2ec14a676d768e 100644
+index d9b6b3141e1c85766b7d0b929345805f460288cc..26727e7ded9b2eff6d210f9600ffb2f46a92e429 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
 +++ b/src/main/runtime/orchestration/workers/turn-stops/awaiting-worker-start-report.ts
-@@ -13,6 +13,7 @@ import {
+@@ -14,6 +14,7 @@ import {
  } from '../../db/worker-dispatch/restart-cut-worker-start'
  import { isWorkerAwaitingAgent } from '../../db/worker-dispatch/worker-awaiting-agent-stage'
  import { reportFailedWorkerStart } from './failed-worker-start-report'
@@ -431,7 +430,7 @@ index c694fc1d6387a86c68c795ee236452e5f2dd1ec4..89c829c31091e370ca9668b08e2ec14a
  import { isStructuredWorkerHandle } from '../../../../../shared/orchestration/workers/structured-worker-handle'
  import {
    closeStructuredAgentSessionChild,
-@@ -66,7 +67,8 @@ export async function reportBlockedWorkerStart(
+@@ -67,7 +68,8 @@ export async function reportBlockedWorkerStart(
    dispatchId: string,
    handle: string,
    reason: RuntimeTerminalWaitBlockedReason,
@@ -441,7 +440,7 @@ index c694fc1d6387a86c68c795ee236452e5f2dd1ec4..89c829c31091e370ca9668b08e2ec14a
  ): Promise<void> {
    const screen = await readWorkerStartScreen(runtime.parts.queries, handle)
    const dispatch = db.dispatches.getDispatchContextById(dispatchId)
-@@ -83,14 +85,19 @@ export async function reportBlockedWorkerStart(
+@@ -84,14 +86,19 @@ export async function reportBlockedWorkerStart(
        rest: {
          from: handle,
          reason: 'start-blocked',
@@ -687,7 +686,7 @@ index 0000000000000000000000000000000000000000..d72e257cc95f53cbd6741294cebb2c3c
 +  runtimeHandoffs.get(runtime)?.handoffs.releaseOwedMail()
 +}
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
-index cfa0e8dd47cc9fe4f600638779d36ffd77e225e7..8ca4cd7c1a8e49f2acbf47e69e2986f7e02e2c89 100644
+index 607cd709496cc6a520b51124106c4da6d45315ea..4d35a4066e8800f0a71be28c57e54a20f46e9d9c 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-host-deps.ts
 @@ -6,11 +6,14 @@ import {
@@ -708,15 +707,18 @@ index cfa0e8dd47cc9fe4f600638779d36ffd77e225e7..8ca4cd7c1a8e49f2acbf47e69e2986f7
  ): Pick<
    WorkerTurnStopReportDeps,
    | 'chatWaitsOnBackground'
-@@ -18,11 +21,13 @@ export function hostWorkerTurnStopDeps(
+@@ -18,6 +21,7 @@ export function hostWorkerTurnStopDeps(
    | 'chatSleepingUntil'
    | 'backgroundStopRequestedSince'
    | 'usageLimitStall'
 +  | 'agentFallback'
  > {
-   return {
-     ...backgroundWaitReportDeps(),
-     chatSleepingUntil: (id) => getStructuredAgentSessionHost()?.reads.sleepingUntil(id),
+   const background = backgroundWaitReportDeps()
+   const helperCommand = (id: string) =>
+@@ -39,7 +43,8 @@ export function hostWorkerTurnStopDeps(
+           ? sleep
+           : Math.max(sleep, commandEnd)
+     },
 -    usageLimitStall: usageLimitStallTimers(deps)
 +    usageLimitStall: usageLimitStallTimers(deps),
 +    agentFallback: (...args) => workerAgentFallbackHandOff(runtime)(...args)
@@ -724,7 +726,7 @@ index cfa0e8dd47cc9fe4f600638779d36ffd77e225e7..8ca4cd7c1a8e49f2acbf47e69e2986f7
  }
  
 diff --git a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
-index b4f7ee90e16c6a2154b2ff2092deb8bb6ce7dc2a..2e8d38e0b4a7bcb3d58694618f3ec65c66693829 100644
+index 8a7e70cbdd9edd196da27eceb0d00d9bb8d62584..9e213d5147803359f1764faedf912010aaef4459 100644
 --- a/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
 +++ b/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-report.ts
 @@ -66,7 +66,7 @@ export type WorkerTurnStop = {
@@ -734,9 +736,9 @@ index b4f7ee90e16c6a2154b2ff2092deb8bb6ce7dc2a..2e8d38e0b4a7bcb3d58694618f3ec65c
 -  blockedStart?: { screen: string; readyBy?: number }
 +  blockedStart?: { screen: string; readyBy?: number; signIn?: true }
    /** For `start-unconfirmed`: where the brief waits, which decides how to check it. */
-   startSurface?: 'terminal' | 'chat'
+   startSurface?: 'terminal' | 'chat' | 'argv'
    /** For `start-unconfirmed`: when the brief and its Enter went in, and what the terminal showed since. */
-@@ -149,6 +149,14 @@ export type WorkerTurnStopReportDeps = {
+@@ -156,6 +156,14 @@ export type WorkerTurnStopReportDeps = {
    bindPendingFallback?: (hasPendingFallback: (paneKey: string) => boolean) => void
    /** A chat worker's usage limit Orca promised to continue: its coordinator hears again if it never does. */
    usageLimitStall?: UsageLimitStallTimers
@@ -751,7 +753,7 @@ index b4f7ee90e16c6a2154b2ff2092deb8bb6ce7dc2a..2e8d38e0b4a7bcb3d58694618f3ec65c
  }
  
  export function workerTurnStopDispatchId(target: WorkerTurnStopDispatch): string {
-@@ -208,6 +216,16 @@ export function sendWorkerReport(
+@@ -215,6 +223,16 @@ export function sendWorkerReport(
    stored: () => void = () => {}
  ): boolean {
    const dispatchId = workerTurnStopDispatchId(target)
@@ -789,7 +791,7 @@ index e33d8beb4a69f4161dc529e79287df61490c0b93..28af4ad91cf5f024ec4f54883bc56bd9
        }
        // Workers' records go with their Dispatches: a kept-open worker chat is then read by its stamp.
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options.ts
-index 20eaff26ce49f0fb60d67c997a0272fe000f5194..d6240c196974f3f6f5444a069cf73fe9b9a6c1f9 100644
+index 6cf2c76038d640639181ec6de81d37e83a4250da..803e78ebea7cc3b79614760780b2a91b24d07647 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options.ts
 @@ -4,6 +4,7 @@ import { lazyZodSchema } from '../../../../../../../../shared/schema/lazy-zod-sc
@@ -800,16 +802,16 @@ index 20eaff26ce49f0fb60d67c997a0272fe000f5194..d6240c196974f3f6f5444a069cf73fe9
      resolvedWorktreeId: z.string().nullish(),
      launch: z
        .looseObject({
-@@ -32,6 +33,8 @@ export type RecordedWorkerLaunchOptions = {
+@@ -33,6 +34,8 @@ export type RecordedWorkerLaunchOptions = {
    effort?: string
-   effective?: { model?: string; effort?: string }
+   effective?: { agent?: string; model?: string; effort?: string }
    resolvedWorktreeId?: string
 +  /** The bot's chat gave the model; nobody named it for this worker. */
 +  modelFromBotChat?: true
  }
  
  const nonEmptyOption = (value: string | null | undefined): string | undefined =>
-@@ -60,7 +63,8 @@ export function parseRecordedWorkerLaunchOptions(raw: string): RecordedWorkerLau
+@@ -62,7 +65,8 @@ export function parseRecordedWorkerLaunchOptions(raw: string): RecordedWorkerLau
        model: nonEmptyOption(effective?.model),
        effort: nonEmptyOption(effective?.effort)
      },
@@ -820,11 +822,10 @@ index 20eaff26ce49f0fb60d67c997a0272fe000f5194..d6240c196974f3f6f5444a069cf73fe9
  }
  
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..9b8a50109080c9bea95f5c1117d9f0dbf58cf102 100644
+index 63cb3c18a0ccb9c91fdbb132ce21f9f48271be3c..c5424d5733b5bc3bab5f2a780d6c26a2a3532d5d 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-@@ -1,6 +1,14 @@
- import type { TuiAgent } from '../../../../../../../shared/agent-launch/catalog/tui-agent'
+@@ -1,5 +1,13 @@
 +import { isTuiAgent } from '../../../../../../../shared/agent-launch/catalog/tui-agent-config'
 +import type { OrcaRuntimeService } from '../../../../../orca-runtime'
  import type { AgentLaunchModeReceipt as WorkerStartModeReceipt } from '../../../../../../../shared/agent-launch/contracts/agent-launch-intent'
@@ -837,8 +838,8 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..9b8a50109080c9bea95f5c1117d9f0db
 +} from '../../../../../../../shared/orchestration/workers/worker-agent-fallback'
  import type { WorkerStartInput } from './worker-start-input'
  import type { startLocalWorker } from './local-worker-start'
- import { startingDispatchCreator } from '../../runs/dispatch-creator'
-@@ -10,6 +18,47 @@ import { prepareRetainedWorkerChat } from '../follow-up/worker-follow-up-placeme
+ import {
+@@ -14,6 +22,47 @@ import { prepareRetainedWorkerChat } from '../follow-up/worker-follow-up-placeme
  import { assertWorkerFollowUpUnclaimed } from '../../../../../orchestration/db/dispatch-context/worker-follow-up-lineage'
  import type { WorkerEffect } from './placement/worker-placement-topology'
  
@@ -855,7 +856,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..9b8a50109080c9bea95f5c1117d9f0db
 +      : readWorkerFallbackEntries(params.fallbackAgents, params.fallbackEntries)
 +  const list = resolveWorkerFallbackAgents({
 +    requested,
-+    shared: requested === undefined ? runtime.getSharedFallbackAgents() : [],
++    shared: requested === undefined ? runtime.parts.orchestration.getSharedFallbackAgents() : [],
 +    movedByFallback: params.agentFallbackFrom !== undefined,
 +    modelPinned: params.model !== undefined && !params.modelFromBotChat,
 +    reusedTerminal: Boolean(params.terminal),
@@ -886,7 +887,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..9b8a50109080c9bea95f5c1117d9f0db
  export function createLocalWorkerStartDispatch(
    {
      runtime,
-@@ -94,6 +143,7 @@ export function createLocalWorkerStartDispatch(
+@@ -112,6 +161,7 @@ export function createLocalWorkerStartDispatch(
      baseBranch: params.baseBranch ?? null,
      terminal: params.terminal ?? null,
      agent: agent ?? null,
@@ -894,7 +895,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..9b8a50109080c9bea95f5c1117d9f0db
      launch: launchReceipt,
      timeoutMs: params.timeoutMs ?? 60_000,
      setup: createsWorktree ? (params.setup ?? 'run') : 'not_applicable',
-@@ -125,6 +175,7 @@ export function createLocalWorkerStartDispatch(
+@@ -144,6 +194,7 @@ export function createLocalWorkerStartDispatch(
        : undefined,
      taskCreatedByRunGeneration: run.consumer_generation,
      retryOf: params.retryOf,
@@ -903,7 +904,7 @@ index 8d3a3674f877f29a6ce270b628b570a28f4fc2f5..9b8a50109080c9bea95f5c1117d9f0db
      runtimeEpoch: runtime.parts.host.getRuntimeId(),
      mutationReceipt: orchestrationMutation,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
-index cb319cf91d8fd9cd063fbfdffdd145b88ff6002a..86aeea186035599640582782501e15b98f48f470 100644
+index 39daf29fe23f58411b7dbf9cf641c9036d465950..24af824db3e1394d0cf2664cb71b1b50666a9882 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
 @@ -15,6 +15,7 @@ import {
@@ -914,7 +915,7 @@ index cb319cf91d8fd9cd063fbfdffdd145b88ff6002a..86aeea186035599640582782501e15b9
  import {
    freshLaunchPtyId,
    waitForWorkerAgentReady
-@@ -153,7 +154,8 @@ async function watch(
+@@ -155,7 +156,8 @@ async function watch(
        dispatchId,
        terminalHandle,
        reason,
@@ -1868,29 +1869,22 @@ index 0000000000000000000000000000000000000000..0e3e4d09aa86922182e833f3a4a43a97
 +  return receipt && typeof receipt === 'object' && 'state' in receipt ? receipt.state : undefined
 +}
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.ts
-index 75dcfca407af47d3e4d33454e27d4ac2506666bf..c14ce4afdd7ab5eda04439465b288daa2da83bd9 100644
+index 183f242766c90188099af0f475b14952fdc38241..fe014ca5ac8a9555a8921c89fca27bdab3f76370 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.ts
-@@ -53,7 +53,14 @@ export async function withRetryWorkerLaunchDefaults<
-   db: OrchestrationDb,
-   taskId: string | undefined,
-   params: T
--): Promise<T & { inheritedLaunchPreferences?: boolean; inheritedWorktree?: boolean }> {
-+): Promise<
-+  T & {
-+    inheritedLaunchPreferences?: boolean
-+    inheritedWorktree?: boolean
+@@ -59,6 +59,8 @@ export async function withRetryWorkerLaunchDefaults<
+     inheritedLaunchPreferences?: boolean
+     inheritedWorktree?: boolean
+     inheritedCustomAcpAgent?: boolean
 +    modelFromBotChat?: true
 +    effortFromBotChat?: true
-+  }
-+> {
-   if (!params.retryOf || params.terminal) {
-     return params
    }
-@@ -118,7 +125,16 @@ export async function withRetryWorkerLaunchDefaults<
-     ...params,
+ > {
+   if (!params.retryOf || params.terminal) {
+@@ -140,7 +142,16 @@ export async function withRetryWorkerLaunchDefaults<
      ...inherited,
      ...(agent !== undefined ? { agent } : {}),
+     ...(inheritedCustomAcpAgent ? { inheritedCustomAcpAgent: true } : {}),
 -    ...(inheritPreferences ? { model, effort, inheritedLaunchPreferences: true } : {})
 +    ...(inheritPreferences
 +      ? {
@@ -1906,7 +1900,7 @@ index 75dcfca407af47d3e4d33454e27d4ac2506666bf..c14ce4afdd7ab5eda04439465b288daa
  }
  
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
-index 7e24659d18c103a160d33ec1d3ca0199afd37b16..acd66c28cce3014d4229f35d23190bcbb55f1a4c 100644
+index bd07e65db5ed6b781d13c1180ee29e02d6889968..6164a827870629f15212c6a3ea1a345553fe88d4 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-start-input.ts
 @@ -14,6 +14,7 @@ import type { CoordinatorChatPermission } from './worker-chat-permission'
@@ -1917,8 +1911,8 @@ index 7e24659d18c103a160d33ec1d3ca0199afd37b16..acd66c28cce3014d4229f35d23190bcb
  import type { WorkerStartParams } from '../../../../../../../shared/rpc-contract/orchestration/orchestration-worker-start-params'
  
  export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
-@@ -27,6 +28,8 @@ export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
-   inheritedWorktree?: boolean
+@@ -29,6 +30,8 @@ export type WorkerStartInput = z.infer<typeof WorkerStartParams> & {
+   inheritedCustomAcpAgent?: boolean
    /** Set internally when `forQuestion` is the caller's only open question, never supplied by callers. */
    questionInferred?: boolean
 +  /** Set internally when Orca moves a Task to the next fallback agent, never supplied by callers. */
@@ -1926,41 +1920,8 @@ index 7e24659d18c103a160d33ec1d3ca0199afd37b16..acd66c28cce3014d4229f35d23190bcb
  }
  
  export type LocalWorkerStartRequest = {
-diff --git a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts b/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
-index a8c0fd4364eec960dd0fc6ed1412d5da9e123239..2a1e8a47945272dc1490ae8f5e5123a7d25a1520 100644
---- a/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
-+++ b/src/renderer/src/components/settings/agents/behavior/fallback-agents-copy.ts
-@@ -1,7 +1,7 @@
- import { translate } from '@/i18n/i18n'
- import type { Translate } from '@/i18n/use-translate'
- import type { SettingsSearchEntry } from '../../search/settings-search'
--import { translateSearchKeyword } from '../../search/settings-search-keywords'
-+import { searchKeywords } from '../../search/settings-search-keywords'
- 
- /** The Agents pane section holding the shared fallback-agent list. */
- export const AGENT_FALLBACK_AGENTS_SECTION_ID = 'agents-fallback-agents'
-@@ -33,12 +33,12 @@ export function getFallbackAgentsSearchEntry(): SettingsSearchEntry {
-     targetSectionId: AGENT_FALLBACK_AGENTS_SECTION_ID,
-     title: getFallbackAgentsTitle(),
-     description: getFallbackAgentsDescription(),
--    keywords: [
--      ...translateSearchKeyword('settings.fallbackAgents.searchLimit', 'usage limit'),
--      ...translateSearchKeyword('settings.fallbackAgents.searchBackup', 'backup agent'),
--      ...translateSearchKeyword('settings.fallbackAgents.searchQuota', 'quota'),
--      ...translateSearchKeyword('settings.fallbackAgents.searchWorkers', 'workers'),
--      ...translateSearchKeyword('settings.fallbackAgents.searchBots', 'bots')
--    ]
-+    keywords: searchKeywords([
-+      ['settings.fallbackAgents.searchLimit', 'usage limit'],
-+      ['settings.fallbackAgents.searchBackup', 'backup agent'],
-+      ['settings.fallbackAgents.searchQuota', 'quota'],
-+      ['settings.fallbackAgents.searchWorkers', 'workers'],
-+      ['settings.fallbackAgents.searchBots', 'bots']
-+    ])
-   }
- }
 diff --git a/src/shared/orchestration/orchestration-runtime-capabilities.ts b/src/shared/orchestration/orchestration-runtime-capabilities.ts
-index 4c688f8cb3f2b0a11623ac6672445e1f3778d587..76d25ee58e549e50a5d4d95cb4502a93ea4c9b7b 100644
+index 539ef14d0cf1ad6b3ebec686438a4cdaa144b2aa..d0f8961110ae7a06d1e2309e5be6567e27aacccd 100644
 --- a/src/shared/orchestration/orchestration-runtime-capabilities.ts
 +++ b/src/shared/orchestration/orchestration-runtime-capabilities.ts
 @@ -10,6 +10,12 @@ export const ORCHESTRATION_WORKER_STOP_HELPERS_RUNTIME_CAPABILITY =
@@ -1976,7 +1937,7 @@ index 4c688f8cb3f2b0a11623ac6672445e1f3778d587..76d25ee58e549e50a5d4d95cb4502a93
  export const ORCHESTRATION_FEDERATION_STRUCTURED_READ_RUNTIME_CAPABILITY =
    'orchestration.federation-structured-read.v1' as const
  export const ORCHESTRATION_FEDERATION_FLEET_SNAPSHOT_RUNTIME_CAPABILITY =
-@@ -115,6 +121,8 @@ export const ORCHESTRATION_RUNTIME_CAPABILITIES = [
+@@ -121,6 +127,8 @@ export const ORCHESTRATION_RUNTIME_CAPABILITIES = [
    ORCHESTRATION_WORKER_STOP_VERDICT_RUNTIME_CAPABILITY,
    ORCHESTRATION_WORKER_STOP_HELPERS_RUNTIME_CAPABILITY,
    ORCHESTRATION_WORKER_LAUNCH_PREFERENCES_RUNTIME_CAPABILITY,
@@ -2367,7 +2328,7 @@ index 0000000000000000000000000000000000000000..8f36a53600cde783b48e01b176e85eb3
 +    .max(WORKER_FALLBACK_AGENTS_MAX)
 +)
 diff --git a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
-index b849dc9f8ecb4b7f6e509e4339fe6119f0801757..a4723fdaa5b9b400e7a6a640c52247d9706c46c7 100644
+index e8de3b4bd18ba2a7ddbf5427ec065fbf5b226e6e..9db98586305e496011e5d5bcc0d41c86353ba756 100644
 --- a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
 +++ b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
 @@ -1,4 +1,6 @@
@@ -2390,7 +2351,7 @@ index b849dc9f8ecb4b7f6e509e4339fe6119f0801757..a4723fdaa5b9b400e7a6a640c52247d9
        retryOf: OptionalString,
        timeoutMs: OptionalFiniteNumber,
        devMode: z.boolean().optional(),
-@@ -82,5 +90,12 @@ export const WorkerStartParams = lazyZodSchema(() =>
+@@ -84,5 +92,12 @@ export const WorkerStartParams = lazyZodSchema(() =>
              '--retry-of needs --task <task_id> naming the failed Task; --spec creates a new one'
          })
        }
